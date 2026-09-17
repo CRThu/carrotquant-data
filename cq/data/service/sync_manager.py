@@ -24,7 +24,18 @@ class SyncManager:
         self.planner = TaskPlanner(self.metadata_mgr)
         self.provider_mgr = ProviderManager()
 
-    def sync(self, table_ids: list[str] | str, formats: list[str] | str, start_date: str = None, end_date: str = None, force_refresh: bool = False, batch_size: int = 100, symbol_limit: int = None, provider_kwargs: dict = None):
+    def sync(
+        self,
+        table_ids: list[str] | str,
+        formats: list[str] | str,
+        start_date: str = None,
+        end_date: str = None,
+        force_refresh: bool = False,
+        batch_size: int = None,
+        symbol_limit: int = None,
+        partition: str = None,
+        provider_kwargs: dict = None
+    ):
         """
         执行全自动化同步闭环。
         支持多表、多格式列表传入。
@@ -35,8 +46,9 @@ class SyncManager:
             start_date: 起始日期 (YYYY-MM-DD)
             end_date: 结束日期 (YYYY-MM-DD)
             force_refresh: 是否强制刷新水位线
-            batch_size: 批处理大小
+            batch_size: 批处理大小 (默认 100)
             symbol_limit: 限制同步的证券数量 (常用于生成测试数据)
+            partition: Parquet 分区策略 ('year', 'month', 'auto')
             provider_kwargs: 传递给 Provider 构造函数的额外参数 (如 TDXProvider 的 mode, vipdoc_dir)
         """
         if isinstance(table_ids, str):
@@ -45,12 +57,23 @@ class SyncManager:
             formats = [formats]
 
         time_info = f"range=[{start_date or 'epoch_start'} -> {end_date or 'latest_now'}]"
-        logger.info(f"[*] Starting orchestrated sync for {table_ids} into {formats} ({time_info}, batch_size={batch_size}, force_refresh={force_refresh}, symbol_limit={symbol_limit})...")
+        logger.info(f"[*] Starting orchestrated sync for {table_ids} into {formats} ({time_info}, batch_size={batch_size}, partition={partition}, force_refresh={force_refresh}, symbol_limit={symbol_limit})...")
 
         for table_id in table_ids:
-            self._sync_single_table(table_id, formats, start_date, end_date, force_refresh, batch_size, symbol_limit, provider_kwargs)
+            self._sync_single_table(table_id, formats, start_date, end_date, force_refresh, batch_size, symbol_limit, partition, provider_kwargs)
 
-    def _sync_single_table(self, table_id: str, formats: list[str], start_date: str, end_date: str, force_refresh: bool, batch_size: int, symbol_limit: int = None, provider_kwargs: dict = None):
+    def _sync_single_table(
+        self,
+        table_id: str,
+        formats: list[str],
+        start_date: str,
+        end_date: str,
+        force_refresh: bool,
+        batch_size: int = None,
+        symbol_limit: int = None,
+        partition: str = None,
+        provider_kwargs: dict = None
+    ):
         """
         单表同步逻辑：一次拉取，多处落地。
 
@@ -62,23 +85,49 @@ class SyncManager:
             force_refresh: 是否强制刷新
             batch_size: 批处理大小
             symbol_limit: 限制同步的证券数量 (常用于生成测试数据)
+            partition: 分区粒度
         """
         sync_tracker.start_task(table_id, message=f"正在准备同步 {table_id}...")
         storages = {}
 
         try:
-            # 1. 获取驱动
+            # 1. 契约化解析 effective_batch_size 与 effective_partition
+            if batch_size is not None:
+                effective_batch_size = batch_size
+            else:
+                effective_batch_size = 100
+
+            if partition is not None and partition.lower() != "auto":
+                effective_partition = partition.lower()
+            else:
+                old_meta = self.metadata_mgr.load(table_id, "parquet")
+                if old_meta and old_meta.get("partition") and old_meta.get("partition") not in ("none", "auto"):
+                    effective_partition = old_meta.get("partition")
+                else:
+                    # 探测物理磁盘是否存在既有分区布局 (兼容历史存量表及 metadata 无 partition 字段场景)
+                    table_pq_dir = Path(self.data_dir) / "parquet" / table_id
+                    if any(table_pq_dir.glob("year=*/month=*/*.parquet")) or any(table_pq_dir.glob("year=*/month=*")):
+                        effective_partition = "month"
+                    elif any(table_pq_dir.glob("year=*/data.parquet")):
+                        effective_partition = "year"
+                    else:
+                        is_high_freq = any(f in table_id for f in (".1m.", ".5m.", ".tick."))
+                        effective_partition = "month" if is_high_freq else "year"
+
+            # 2. 获取驱动与类别
             provider = self.provider_mgr.get_provider(table_id, **(provider_kwargs or {}))
-            # 获取类别
             category = provider.get_table_category(table_id)
             
-            # 2. 获取所有目标存储引擎并重置未提交暂存
-            storages = {fmt: StorageFactory.get_storage(fmt, self.data_dir, category=category) for fmt in formats}
+            # 3. 获取所有目标存储引擎并重置未提交暂存
+            storages = {
+                fmt: StorageFactory.get_storage(fmt, self.data_dir, category=category, partition=effective_partition if fmt == "parquet" else None)
+                for fmt in formats
+            }
             for storage in storages.values():
                 storage.category = category
                 storage.cleanup(table_id)
             
-            # 3. 自动发现全量代码
+            # 4. 自动发现全量代码
             symbols = provider.get_all_symbols(table_id)
             
             # 限制代码数量
@@ -86,7 +135,7 @@ class SyncManager:
                 symbols = symbols[:symbol_limit]
                 logger.info(f"[*] Symbol limit applied: {symbol_limit}")
             
-            # 4. 规划补丁
+            # 5. 规划补丁
             sync_tracker.update_progress(table_id, current=0, total=len(symbols), message=f"正在规划 {len(symbols)} 个代码的数据水位线...")
             tasks = self.planner.plan(table_id, formats, symbols, start_date, end_date, force_refresh=force_refresh)
             total_tasks = len(tasks)
@@ -99,17 +148,17 @@ class SyncManager:
             sync_tracker.update_progress(table_id, current=0, total=total_tasks, message=f"规划完成: 需补全 {total_tasks} 个代码 {time_range_desc}")
             logger.info(f"[*] Task planning finished for {table_id}. {total_tasks}/{len(symbols)} symbols need to be patched. Time range: {time_range_desc}")
             
-            # 5. 执行采集与落地循环
+            # 6. 执行采集与落地循环
             last_success_df = None
             success_count = 0
             data_written = False
             
-            # 将任务切分为批次
-            for batch_idx in range(0, total_tasks, batch_size):
-                batch_tasks = tasks[batch_idx : batch_idx + batch_size]
+            # 将任务切分为批次 (使用契约解析出的 effective_batch_size)
+            for batch_idx in range(0, total_tasks, effective_batch_size):
+                batch_tasks = tasks[batch_idx : batch_idx + effective_batch_size]
                 batch_dfs = []
                 
-                logger.info(f"[BATCH] Processing batch {batch_idx//batch_size + 1} ({len(batch_tasks)} symbols)")
+                logger.info(f"[BATCH] Processing batch {batch_idx//effective_batch_size + 1} ({len(batch_tasks)} symbols)")
                 
                 for j, task in enumerate(batch_tasks):
                     symbol = task['symbol']
@@ -261,12 +310,15 @@ class SyncManager:
         now_ms = int(time.time() * 1000)
         updated_at_str = ts_to_iso(now_ms)
 
+        # 规范化 partition 元信息：平铺布局权威为 "none"，Hive 布局直接遵循实际执行落盘的 storage.partition
+        effective_meta_partition = "none" if layout == "flat" else storage.partition
+
         # 补充存储元信息（平铺在第一级）
         metadata = {
             "table_id": table_id,
             "category": category,
             "format": format,
-            "partition": storage.partition,
+            "partition": effective_meta_partition,
             "layout": layout,
             "schema": schema_dict,
             "statistics": {} # 稍后填充
@@ -314,8 +366,9 @@ def sync(
     start_date: str = None,
     end_date: str = None,
     force_refresh: bool = False,
-    batch_size: int = 100,
+    batch_size: int = None,
     symbol_limit: int = None,
+    partition: str = None,
     data_dir: str = None,
     provider_kwargs: dict = None
 ):
@@ -328,8 +381,9 @@ def sync(
         start_date: 起始日期 ('YYYY-MM-DD')
         end_date: 结束日期 ('YYYY-MM-DD')
         force_refresh: 是否强制全量覆盖刷新
-        batch_size: 批处理数量
+        batch_size: 批处理数量 (默认 100)
         symbol_limit: 限制处理的证券数
+        partition: 分区策略 ('year', 'month', 'auto')
         data_dir: 自定义数据存储根目录
         provider_kwargs: 传递给 Provider 的选项字典
     """
@@ -342,5 +396,6 @@ def sync(
         force_refresh=force_refresh,
         batch_size=batch_size,
         symbol_limit=symbol_limit,
+        partition=partition,
         provider_kwargs=provider_kwargs
     )

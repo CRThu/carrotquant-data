@@ -155,17 +155,17 @@ SyncManager.sync()
 ### 4.1 接入层与配置 (Gateway & Config)
 - **`config/settings.py`**: 全局 `Settings` 配置管理，支持自动加载本地 `.env` 环境变量、通过 `cq.data.configure()` 加载 YAML 配置，或使用环境变量 `CQDATA_DATA_DIR`、`CQDATA_CONFIG_PATH`、`CQDATA_LOG_DIR` 与 `CQDATA_LOG_LEVEL`，并在初始化与动态配置变更时自动调用 `_refresh_logger()` 闭环挂载日志落盘句柄。完整 YAML 配置示例见 [config.yaml.sample](file:///d:/Quant/CarrotQuant.Data/config/config.yaml.sample)，`.env` 模板见 [.env.sample](file:///d:/Quant/carrotquant-data/.env.sample)。
 - **`accessors/` 包**: 提供 OOP 便捷访问层子包（`ashare.kline`, `aetf.kline`, `aindex.kline` 等）。遵循权责到表原则：数据源（`source`, `supported_sources`）与存储格式（`format`, `supported_formats`）严格收敛于具体表级独立管理并具备强类型防呆拦截；市场级（`ashare`, `aetf`, `aindex`）作为零状态纯净命名空间。默认 `raw` 极速零开销直读原始行情；显式 `adj="adj"` 时优先直读静态复权表，若无则平滑降级为 `raw + adj_factor` 动态后复权折算（因子缺失时严格抛错中断）；概念与行业板块（`ashare.concept`, `ashare.industry`）原生支持 `board_code` 精确定向过滤成分股。
-- **`python_api.py`**: 提供 SDK 高阶 API (`read`, `write`, `register_provider` 双模注册器/类装饰器, `list_sources`, `list_tables`, `sync`, `configure`, `get_schema`, `get_time_range` 等)，以磁盘物理 `metadata.json` 与动态 Provider 路由为基础，原生支持内置表与自定义外部表。
-- **`cli.py`**: 基于 Typer 的 CLI 工具 (`cqdata sync`, `cqdata import`, `cqdata sources`, `cqdata tables`, `cqdata info`, `cqdata server`, `cqdata wizard`)，`sync` 与 `server` 原生支持 `--log-dir` 与 `--log-level` 自定义日志参数，支持通过 `cqdata server --open` 自动唤醒系统浏览器访问内置 Web 终端，支持 `cqdata import` 导入外部 CSV/Parquet 文件。
+- **`python_api.py`**: 提供 SDK 高阶 API (`read`, `write`, `register_provider` 双模注册器/类装饰器, `list_sources`, `list_tables`, `sync`, `configure`, `get_schema`, `get_time_range` 等)，以磁盘物理 `metadata.json` 与动态 Provider 路由为基础，原生支持内置表与自定义外部表。`sync` 与 `write` 支持显式指定 `partition` 分区策略（`"year"` / `"month"`）与 `batch_size` 批次大小。
+- **`cli.py`**: 基于 Typer 的 CLI 工具 (`cqdata sync`, `cqdata import`, `cqdata sources`, `cqdata tables`, `cqdata info`, `cqdata server`, `cqdata wizard`)，`sync` 与 `server` 原生支持 `--log-dir` 与 `--log-level` 自定义日志参数，`sync` 支持 `--partition` (`-p`) 指定分区粒度并具备智能批次适配，支持通过 `cqdata server --open` 自动唤醒系统浏览器访问内置 Web 终端，支持 `cqdata import` 导入外部 CSV/Parquet 文件。
 - **`rest_api.py`**: 基于 FastAPI 的 RESTful HTTP 服务，挂载 CORS 跨域中间件，提供 `POST /api/v1/write` 写入、`GET /api/v1/sources` 数据源清单探查、`GET /api/v1/tables` 表元数据探查、`GET /api/v1/data/{market}/{category}` 通用动态业务语义切片查询（全自动智能路由 OOP 访问器与外部导入表，服务端开箱即用动态后复权折算）与 `GET /api/v1/query` 底层物理切片查询，以及 `GET /api/v1/sync/stream`（任务进度实时主动推流）与 `GET /api/v1/logs/stream`（系统日志实时推流），所有流均注入防代理缓冲响应头；数据切片端点均采用普通 `def` 函数声明派发至底层的 Worker 线程池并发处理，杜绝主事件循环卡顿，并内置托管 `cq/data/static/` 前端 SPA 静态资源。
 
 
 ### 4.2 业务服务层 (Service)
-- **`SyncManager`**: 数据同步总调度器，贯穿 Provider 拉取、批处理、Storage 写入与元数据盖章。
+- **`SyncManager`**: 数据同步总调度器，贯穿 Provider 拉取、批处理、Storage 写入与元数据盖章。支持显式 `partition` 与 `batch_size` 契约透传。**增量更新零篡改原则**：增量同步时严格遵循现有分区结构（优先继承 `metadata.json` 的 `partition`，若无元数据则直接探测磁盘物理既有布局 `year=*` 或 `year=*/month=*` 绝对保持原有结构，严禁强制篡改）；仅在**全新表初次全量同步**且调用方未指定时，才按表频度智能自适应推导（1m 推荐月度分区，1d 推荐年度分区，batch_size 统一默认 100）。
 - **`SyncProgressTracker` / `SyncBroadcaster`**: 任务状态机与实时广播单例。`SyncProgressTracker` 维护精准进度与错误状态，在状态跃迁时通过 `SyncBroadcaster` 使用 `loop.call_soon_threadsafe` 跨线程向 Web 客户端分发 `snapshot` 快照与 `progress` 增量推流，实现前端零 `setInterval` 轮询。
 - **`DataWriter`**: 统一外部数据写入服务，负责外部 DataFrame 标准化（默认 `timeseries` 时序契约、显式 `event` 事件表、补齐 `timestamp` 与 ISO `datetime`）、多格式持久化落盘与原子化元数据生成。
 
-- **`DataReader` / `MetadataReader`**: 提供多年份切片读取、按列投影选择与元数据探查。
+- **`DataReader` / `MetadataReader`**: 提供多级别切片读取、按列投影选择与元数据探查。在 Parquet 模式下依据元数据结构构建极简 Hive Pattern（0 日期算术推导与 0 磁盘 `exists` 串行探测），直接利用 Polars 全流式 `pl.scan_parquet` 计算图构建，由底层 Rust 原生多线程引擎自动执行谓词下推（Predicate Pushdown，基于 Parquet 页级/文件级 Footer Statistics 毫秒级跳过无用文件与 Row Group）与列投影下推（Projection Pushdown），实现跨年/月大规模时序数据的零内存膨胀极速切片读取。
 - **`DataAdjuster`**: 动态后复权计算引擎，基于 Polars 向量化实现 `[symbol, date]` 跨频与跨年份 Asof Join，具备历史截断前向填充、停牌保护与次新股 1.0 保底等边界防御。
 - **`TaskPlanner`**: 根据各格式的水位线（取保守交集）规划前向补全与后向拓展的任务区间（首次无水位且未指定 start_date 时默认 fallback 至 2020-01-01）。
 - **`MetadataManager`**: 负责 `metadata.json` 的原子化读写（`.tmp` -> `os.replace` -> `fsync`）。
@@ -178,10 +178,15 @@ SyncManager.sync()
 - **`TDXProvider`**: 通达信数据驱动，支持 `online` (TCP 在线) 与 `local` (vipdoc 离线) 两种模式，完整覆盖沪深主板、创业板、科创板与北交所（注：`online` 模式受云端 API 限制仅覆盖在交易股票，获取已退市股票建议使用 `local` 离线模式或 Baostock 驱动）。
 - **`StockDBProvider`**: StockDB 本地 LevelDB 时序引擎驱动（127.0.0.1:7899），支持 1m 超高频与 1d 全截面多因子、A 股个股与退市股全覆盖、场内 ETF 独立覆盖、同花顺概念与申万行业平铺映射。内置 `stockdb.pyd` 与 TCP Socket 快速探针。
   - **1m 高频单次大跨度查询源头截断铁律 (服务端内伤)**：StockDB 单次大跨度查询（如跨 2 年 ~10 万根）会因底层 LevelDB 迭代器跨 SSTable 游标上限与 Socket 发送缓冲区溢出而发生静默截断（如实测 `sh.510050` 单次拉取必丢 7,943 根，仅返回 89,874 根）；**重置连接对单次大查询完全无效**（因服务端在源头直接掐断传输并提前发送 EOF），必须严格采用自然月分段拉取（Monthly Chunking，单月 ~5,000 根），确保数据 100% 完整无损。
-  - **标的间 Socket 物理排空重置规范 (传输层外伤)**：单长连接 TCP Socket 在无间隔超高频循环调用（如 16 分钟内 80,000+ 次查询）时，因微小时延累积会导致操作系统接收缓冲区滞后粘包错位（多米诺骨牌效应：前数十只标的误报 0，后一只标的暴增吐出 18 万行）；必须在每次进入 1m 切片前由驱动层统一调用 `reset_connection()`（耗时 <0.8ms），由 OS 内核直接销毁旧连接残留缓冲区；**严禁隐式防抖重试与假容错**，纯粹依靠物理连接复位确保数据一次性绝对真实一致。
   - **严禁多线程与 Async 访问 StockDB 禁令 (并发红线)**：
     - 实测证据：对 8 只主流 ETF 压测证明，8 线程独立连接并发会导致服务端 LevelDB 游标多路竞争，**数据损毁率高达 87.5%**（`sh.588000` 丢 1.6 万行，`sz.159949` 丢 1 万行）；Async 8 路并发导致时序彻底颠倒，**损毁率 100%**；且并发因受限于单引擎磁盘扫描与 C 扩展 Mutex，耗时（~14.5s）**完全没有任何提速**。
     - 运行规范：对 StockDB 的所有访问**必须严格保持单连接串行流式**，坚决杜绝在外部引入 ThreadPool/ProcessPool 或协程并发。
+  - **长程同步 Socket 缓冲区粘包/半包污染（跨标的残渣陷阱）**：
+    - 实测证据：在全量 2,053 只 ETF 长程同步至第 674 只标的（`sh.530880`）结束时，上月最后一根 K 线的 JSON 尾部残渣（如 `' 0}'`）残留在 Socket 接收窗口；紧接着拉取第 675 只标的（`sh.551000`）时，首个元素直接读到脏字符导致 `strptime` 报错。
+    - 严禁标的间频密重连：频繁 close/init 会因 Windows 本地端口 `TIME_WAIT` 导致探针返空并直接漏掉整只标的（曾导致 8 只标的静默丢失）。
+    - 运行规范：探针解析必须采用结构断言过滤（严格校验 `parts >= 3` 与 8 位数字），跳过开头可能夹带的残渣字符。
+  - **不可直接绕过服务读取 LevelDB 物理文件**：
+    - `stockdb.exe` 运行时对 `data/LOCK` 施加单进程排他性互斥锁，外部进程（如 plyvel 等）直接读取会立即抛出资源占用错误；且底层 SSTable 包含私有前缀与自定义序列化编码，必须经由其服务进程读取。
   - **0.01s 物理最早日期探针**：在切片前利用底层游标 `limit=1`（升序首条）探查真实起始月份，智能裁掉 1970~2024 年 50 余年（660 个月）的历史真空期，单标的同步耗时从 17 秒缩减至 0.5 秒（提速 30 倍）。
   - **零空数据重试 (Zero retry_on_empty)**：彻底剔除 `retry_on_empty` 与强制 `sleep`，查空即合法无数据，严禁无谓重试引发任务卡死假象。
 - **`DataCleaner`**: 统一清洗时间轴，转换产生 `timestamp` (Int64 ms) 与 `datetime` (ISO8601) 标准列。
@@ -189,7 +194,7 @@ SyncManager.sync()
 
 ### 4.4 持久化存储层 (Storage)
 - **`StorageManager` (ABC)**: 存储抽象基类，统一规范 `read_series`, `read_event`, `write_series`, `write_event`, `finalize`, `cleanup` 接口契约，实现流式收敛与异常回滚能力。
-- **`ParquetStorage`**: 采用“分片暂存 + 统一流式收敛”架构。批次写入通过 `write_series` / `write_event` 直写 `.staging/` 独立分片（零读盘与零写放大）；所有批次完成后统一调度 `finalize()` 基于 Polars LazyFrame `sink_parquet` 流式管道执行多维去重、多列排序与原子替换落盘；发生异常通过 `cleanup()` 快速回滚未提交分片，彻底杜绝高频大数据下的内存溢出与写放大。
+- **`ParquetStorage`**: 采用“分片暂存 + 统一流式收敛”架构。原生支持年度分区（`partition="year"`）与月度 Hive 分区（`partition="month"`，路径 `year=YYYY/month=MM/data.parquet`，彻底消除 1m 超高频单表过大隐患）。批次写入通过 `write_series` / `write_event` 直写各分区 `.staging/` 独立分片（零读盘与零写放大）；所有批次完成后统一调度 `finalize()` 基于 Polars LazyFrame `sink_parquet` 流式管道独立执行各分区多维去重、多列排序与原子替换落盘；发生异常通过 `cleanup()` 快速递归排空未提交分片。物理巡检采用 Map-Reduce 分治算法提取去重时间戳，内存占用恒定 < 10MB。
 - **`CSVStorage`**: TS 数据按 `[symbol, year]` 分片 CSV；EV 数据按 `[year]` 或平铺存储，基于 `DataMerger` 执行行级别增量合并与文件覆盖。
 - **`DataMerger`**: 负责 CSVStorage 新旧 Polars DataFrame 的增量合并（`unique keep='last'`）与多维列排序。
 
@@ -230,14 +235,15 @@ SyncManager.sync()
 data/
 ├── csv/
 │   └── {table_id}/
-│       ├── year={yyyy}/{symbol}.csv   # TS (TimeSeries) 模式
-│       ├── year={yyyy}/data.csv       # EV (Event 有 timestamp) 模式
-│       ├── data.csv                   # EV (Event 无 timestamp) 平铺模式
+│       ├── year={yyyy}/{symbol}.csv            # TS (TimeSeries) 模式
+│       ├── year={yyyy}/data.csv                # EV (Event 有 timestamp) 模式
+│       ├── data.csv                            # EV (Event 无 timestamp) 平铺模式
 │       └── metadata.json
 └── parquet/
     └── {table_id}/
-        ├── year={yyyy}/data.parquet   # TS & EV (有 timestamp) 模式
-        ├── data.parquet               # EV (无 timestamp) 平铺模式
+        ├── year={yyyy}/data.parquet            # TS (年度分区) & EV (有 timestamp) 模式
+        ├── year={yyyy}/month={mm}/data.parquet  # TS (月度分区，如 1m 高频) 模式
+        ├── data.parquet                        # EV (无 timestamp) 平铺模式
         └── metadata.json
 ```
 
@@ -245,7 +251,8 @@ data/
 
 | 数据类型 | CSV 路径 | Parquet 路径 |
 |:---|:---|:---|
-| TimeSeries (TS) | `csv/{table_id}/year={yyyy}/{symbol}.csv` | `parquet/{table_id}/year={yyyy}/data.parquet` |
+| TimeSeries (TS) 年度分区 | `csv/{table_id}/year={yyyy}/{symbol}.csv` | `parquet/{table_id}/year={yyyy}/data.parquet` |
+| TimeSeries (TS) 月度分区 | - | `parquet/{table_id}/year={yyyy}/month={mm}/data.parquet` |
 | Event (EV) 有 timestamp | `csv/{table_id}/year={yyyy}/data.csv` | `parquet/{table_id}/year={yyyy}/data.parquet` |
 | Event (EV) 无 timestamp | `csv/{table_id}/data.csv` | `parquet/{table_id}/data.parquet` |
 | 元数据 | `{format}/{table_id}/metadata.json` | `{format}/{table_id}/metadata.json` |
@@ -261,7 +268,7 @@ data/
 
 | 维度 | TS (TimeSeries) | EV (Event) 有 timestamp | EV (Event) 无 timestamp |
 |:---|:---|:---|:---|
-| 分区模式 | CSV: `[symbol, year]` / PQ: `[year]` | 按 `[year]` | 平铺文件 |
+| 分区模式 | CSV: `[symbol, year]` / PQ: `[year]` 或 `[year, month]` | 按 `[year]` | 平铺文件 |
 | 去重策略 | `subset=["symbol", "timestamp"]` | 全行去重 `subset=None` | 全行去重 `subset=None` |
 | 默认排序 | CSV: `["timestamp"]` / PQ: `["symbol", "timestamp"]` | `["timestamp", "symbol"]` | 由 Provider `get_sort_keys()` 指定 |
 

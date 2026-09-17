@@ -45,12 +45,13 @@ def test_read_invalid_table_id_raises_error():
 
 
 def test_write_and_register_provider_delegation():
-    """测试 write 和 register_provider 快捷函数正确委托"""
+    """测试 write 和 register_provider 快捷函数正确委托 (包含 partition 透传)"""
     mock_df = pl.DataFrame({"symbol": ["test"], "timestamp": [1000], "val": [1]})
     with patch("cq.data.service.data_writer.DataWriter.write", return_value={"status": "success"}) as mock_write:
-        res = python_api.write("custom_table", mock_df)
+        res = python_api.write("custom_table", mock_df, partition="month")
         assert res["status"] == "success"
         assert mock_write.called
+        assert mock_write.call_args.kwargs["partition"] == "month"
 
     with patch("cq.data.provider.provider_manager.ProviderManager.register_provider") as mock_reg:
         mock_cls = MagicMock()
@@ -90,14 +91,16 @@ def test_list_and_get_metadata_functions():
 
 
 def test_sync_function_delegation():
-    """测试 sync 快捷函数正确转发至 SyncManager"""
+    """测试 sync 快捷函数正确转发至 SyncManager (包含 partition 与 batch_size 透传)"""
     with patch("cq.data.service.sync_manager.sync") as mock_sync:
-        python_api.sync("ashare.kline.1d.raw.baostock", formats="parquet", start_date="2024-01-01")
+        python_api.sync("ashare.kline.1m.raw.stockdb", formats="parquet", start_date="2024-01-01", batch_size=20, partition="month")
         assert mock_sync.called
         kwargs = mock_sync.call_args.kwargs
-        assert kwargs["table_ids"] == "ashare.kline.1d.raw.baostock"
+        assert kwargs["table_ids"] == "ashare.kline.1m.raw.stockdb"
         assert kwargs["formats"] == "parquet"
         assert kwargs["start_date"] == "2024-01-01"
+        assert kwargs["batch_size"] == 20
+        assert kwargs["partition"] == "month"
 
 
 def test_configure():

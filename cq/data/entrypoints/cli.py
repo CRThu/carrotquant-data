@@ -47,8 +47,9 @@ def sync_cmd(
     start: Optional[str] = typer.Option(None, "--start", "-s", help="起始日期 (YYYY-MM-DD)"),
     end: Optional[str] = typer.Option(None, "--end", "-e", help="结束日期 (YYYY-MM-DD)"),
     force: bool = typer.Option(False, "--force", help="是否强制全量覆盖刷新水位线"),
-    batch: int = typer.Option(100, "--batch", help="批处理聚合长度"),
+    batch: Optional[int] = typer.Option(None, "--batch", help="批处理聚合长度 (默认 100)"),
     limit: Optional[int] = typer.Option(None, "--limit", help="限制同步的证券数量 (常用于测试)"),
+    partition: Optional[str] = typer.Option(None, "--partition", "-p", help="指定 Parquet 分区策略：'year' (按年)、'month' (按月) 或 'auto' (自动推导)"),
     output: Optional[str] = typer.Option(None, "--output", "-o", help="自定义存储根目录"),
     log_dir: Optional[str] = typer.Option(None, "--log-dir", help="日志持久化落盘目录 (默认从 settings 或 logs 读取)"),
     log_level: Optional[str] = typer.Option(None, "--log-level", help="日志输出级别 (INFO/DEBUG/WARNING/ERROR)"),
@@ -83,6 +84,7 @@ def sync_cmd(
         force_refresh=force,
         batch_size=batch,
         symbol_limit=limit,
+        partition=partition,
         provider_kwargs=provider_kwargs
     )
 

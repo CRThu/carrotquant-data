@@ -58,7 +58,7 @@ class MockStockDBRd:
             "5": ["510300", "588000"],
         })
         self.retired_list = MockQueryResult(["600421", "000003"])
-        self.daily_kline = [
+        self.daily_kline = MockQueryResult([
             {
                 "code": "600000", "date": 20240102, "open": 6.63, "high": 6.65, "low": 6.60, "close": 6.60,
                 "volume": 22066700.0, "amount": 146066304.0, "turnover": 0.0752, "pct_chg": -0.302,
@@ -66,13 +66,13 @@ class MockStockDBRd:
                 "total_share": 29352176848.0, "float_share": 29352176848.0, "pe_ttm": 5.0064, "pb": 0.321,
                 "is_st": False, "vol_ratio": 0.99, "amplitude": 0.76
             }
-        ]
-        self.minute_kline = [
+        ])
+        self.minute_kline = MockQueryResult([
             {
                 "code": "600000", "date": 20250102093000, "open": 10.3, "high": 10.3, "low": 10.3, "close": 10.3,
                 "volume": 241900.0, "amount": 2491570.0
             }
-        ]
+        ])
         self.cum_factors = MockQueryResult([
             ["复权:000001:19910430", 1.41],
             ["复权:600000:20240102", 10.5],
@@ -98,7 +98,12 @@ class MockStockDBRd:
             return self.cum_factors
         elif args[0] == "板块*":
             return self.boards
-        return None
+        return MockQueryResult([])
+
+    def keys(self, *args):
+        if args[0] == "分钟k":
+            return MockQueryResult(["分钟k:600000:20250102093000"])
+        return MockQueryResult([])
 
     def vals(self, *args):
         if args[0] == "退市*":
@@ -107,7 +112,7 @@ class MockStockDBRd:
             return self.daily_kline
         elif args[0] == "分钟k":
             return self.minute_kline
-        return []
+        return MockQueryResult([])
 
     def get_data(self, code, start=None, end=None, frequency="1d", fq=None, **kwargs):
         if frequency == "1d":
@@ -121,8 +126,10 @@ class MockStockDBRd:
 def mock_stockdb_env():
     """Mock StockDB 的模块与底层 socket 探针"""
     mock_rd = MockStockDBRd()
+    mock_stockdb = MagicMock(rd=mock_rd)
+    mock_stockdb.init.return_value = mock_rd
     mock_sdk = MagicMock(rd=mock_rd)
-    with patch("cq.data.provider.stockdb.provider.stockdb", MagicMock(rd=mock_rd)), \
+    with patch("cq.data.provider.stockdb.provider.stockdb", mock_stockdb), \
          patch("cq.data.provider.stockdb.provider.stock_sdk", mock_sdk), \
          patch("cq.data.provider.stockdb.provider.check_stockdb_connection", return_value=True):
         yield mock_rd
@@ -313,7 +320,7 @@ class TestStockDBExceptionsAndEmptyData:
 
     def test_empty_kline_returns_standard_schema(self, mock_stockdb_env):
         """无数据时返回标准的空 DataFrame，且包含完整的 schema"""
-        mock_stockdb_env.daily_kline = []
+        mock_stockdb_env.daily_kline = MockQueryResult([])
         p = StockDBProvider()
         df = p.fetch("ashare.kline.1d.raw.stockdb", "sh.600000", "2024-01-01", "2024-01-05")
         assert df.is_empty()

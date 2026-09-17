@@ -285,12 +285,20 @@ class TestSafeTcpCall:
 
     def test_safe_tcp_call_success(self):
         from cq.data.provider.tdx_utils import _safe_tcp_call
+        import cq.data.provider.tdx_utils as tdx_utils
+        mock_api = MagicMock()
+        mock_api.client = MagicMock()
+        tdx_utils._cached_api = mock_api
         mock_fn = MagicMock(return_value=[{"date": "2024-01-01"}])
         res = _safe_tcp_call(mock_fn)
         assert res == [{"date": "2024-01-01"}]
 
     def test_safe_tcp_call_empty_list_allowed(self):
         from cq.data.provider.tdx_utils import _safe_tcp_call
+        import cq.data.provider.tdx_utils as tdx_utils
+        mock_api = MagicMock()
+        mock_api.client = MagicMock()
+        tdx_utils._cached_api = mock_api
         mock_fn = MagicMock(return_value=[])
         res = _safe_tcp_call(mock_fn)
         assert res == []

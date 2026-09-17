@@ -75,6 +75,7 @@ def write(
     formats: Union[List[str], str] = "parquet",
     mode: str = "append",
     sort_keys: Optional[List[str]] = None,
+    partition: Optional[str] = None,
     data_dir: Optional[Union[str, Path]] = None
 ) -> Dict[str, Any]:
     """
@@ -88,8 +89,8 @@ def write(
         formats: 存储格式 ('parquet', 'csv' 或 ['parquet', 'csv'])
         mode: 写入模式 ('append' 或 'overwrite')
         sort_keys: 事件表排序字段列表
+        partition: 分区策略 ('year', 'month', 'auto')
         data_dir: 自定义存储根目录 (可选)
-
 
     Returns:
         Dict[str, Any]: 包含 table_id, category, formats, rows_written 等信息的字典
@@ -101,7 +102,8 @@ def write(
         category=category,
         formats=formats,
         mode=mode,
-        sort_keys=sort_keys
+        sort_keys=sort_keys,
+        partition=partition
     )
 
 
@@ -197,8 +199,9 @@ def sync(
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     force_refresh: bool = False,
-    batch_size: int = 100,
+    batch_size: Optional[int] = None,
     symbol_limit: Optional[int] = None,
+    partition: Optional[str] = None,
     provider_kwargs: Optional[dict] = None
 ):
     """
@@ -210,8 +213,9 @@ def sync(
         start_date: 起始日期 ('YYYY-MM-DD')
         end_date: 结束日期 ('YYYY-MM-DD')
         force_refresh: 是否强制全量覆盖刷新
-        batch_size: 批处理数量
+        batch_size: 批处理数量 (默认 100)
         symbol_limit: 限制处理的证券数
+        partition: 分区策略 ('year', 'month', 'auto')
         provider_kwargs: 传递给 Provider 的选项字典
     """
     return sm.sync(
@@ -222,6 +226,7 @@ def sync(
         force_refresh=force_refresh,
         batch_size=batch_size,
         symbol_limit=symbol_limit,
+        partition=partition,
         provider_kwargs=provider_kwargs
     )
 

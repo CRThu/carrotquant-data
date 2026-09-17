@@ -1,3 +1,4 @@
+from pathlib import Path
 import pytest
 import polars as pl
 from unittest.mock import MagicMock, patch
@@ -120,10 +121,10 @@ def test_sync_manager_interrupted_batch_does_not_update_metadata(sync_manager):
 def test_sync_manager_real_parquet_staging_flow(tmp_path):
     """
     端到端集成测试：使用 tmp_path 隔离运行 SyncManager 真实落地，
-    验证多批次暂存落盘 -> 最终收敛流式合并 -> 无 staging 残留。
+    验证 1m 高频表在缺省 partition 参数时，智能自适应月度 Hive 分区落盘 (year=2025/month=01/data.parquet)，
+    并验证多批次暂存流式收敛合并成功、无 staging 残留。
     """
     from cq.data.service.sync_manager import SyncManager
-    from cq.data.storage.parquet_storage import ParquetStorage
 
     table_id = "test.kline.1m.raw.staging_real"
     symbols = ["sh.600001", "sh.600002", "sh.600003", "sh.600004"]
@@ -143,19 +144,131 @@ def test_sync_manager_real_parquet_staging_flow(tmp_path):
     })
 
     with patch.object(sm.provider_mgr, "get_provider", return_value=mock_provider):
-        # 4 只股票，batch_size=2，分成 2 批处理
+        # 4 只股票，batch_size=2，分成 2 批处理，缺省 partition (自动推导为 month)
         sm.sync(table_id, formats=["parquet"], batch_size=2)
 
-    final_file = tmp_path / "parquet" / table_id / "year=2025" / "data.parquet"
+    # 验证 1m 缺省落地为月度 Hive 分区
+    final_file = tmp_path / "parquet" / table_id / "year=2025" / "month=01" / "data.parquet"
     assert final_file.exists()
 
     # 验证暂存目录已完全清除
-    staging_dir = tmp_path / "parquet" / table_id / "year=2025" / ".staging"
+    staging_dir = tmp_path / "parquet" / table_id / "year=2025" / "month=01" / ".staging"
     assert not staging_dir.exists()
 
     # 验证最终数据包含全量 4 只股票
     res = pl.read_parquet(final_file)
     assert len(res) == 4
     assert sorted(res["symbol"].to_list()) == symbols
+
+
+def test_sync_manager_real_parquet_staging_flow_explicit_year(tmp_path):
+    """
+    端到端集成测试：验证即便是 1m 高频表，若调用方显式指定 partition='year'，
+    严格尊重外部契约，落地为年度分区 (year=2025/data.parquet)。
+    """
+    from cq.data.service.sync_manager import SyncManager
+
+    table_id = "test.kline.1m.raw.staging_real_year"
+    symbols = ["sh.600001", "sh.600002", "sh.600003", "sh.600004"]
+
+    sm = SyncManager(data_dir=str(tmp_path))
+
+    mock_provider = MagicMock()
+    mock_provider.get_all_symbols.return_value = symbols
+    mock_provider.get_table_category.return_value = "timeseries"
+    mock_provider.get_sort_keys.return_value = ["symbol", "timestamp"]
+    mock_provider.fetch.side_effect = lambda tid, sym, s, e: pl.DataFrame({
+        "symbol": [sym],
+        "timestamp": [1735689600000],
+        "datetime": ["2025-01-01T08:00:00+08:00"],
+        "close": [10.0]
+    })
+
+    with patch.object(sm.provider_mgr, "get_provider", return_value=mock_provider):
+        sm.sync(table_id, formats=["parquet"], batch_size=2, partition="year")
+
+    final_file = tmp_path / "parquet" / table_id / "year=2025" / "data.parquet"
+    assert final_file.exists()
+
+    staging_dir = tmp_path / "parquet" / table_id / "year=2025" / ".staging"
+    assert not staging_dir.exists()
+
+    res = pl.read_parquet(final_file)
+    assert len(res) == 4
+    assert sorted(res["symbol"].to_list()) == symbols
+
+
+def test_sync_manager_partition_and_batch_inference():
+    """
+    单元测试：验证 SyncManager 对 batch_size 与 partition 的科学推导与元数据继承决断链
+    1. 1m 高频表 + 无历史元数据 -> 默认推导 month 与 batch_size=100
+    2. 1d 低频表 + 无历史元数据 -> 默认推导 year 与 batch_size=100
+    3. 1m 高频表 + 历史元数据已有 partition='year' -> 优先继承已存粒度 'year'
+    4. 显式传入 partition 或 batch_size -> 外部契约具有最高优先级
+    """
+    with patch("cq.data.service.sync_manager.MetadataManager") as MockMetaMgr, \
+         patch("cq.data.service.sync_manager.TaskPlanner") as MockPlanner, \
+         patch("cq.data.service.sync_manager.ProviderManager") as MockProvMgr, \
+         patch("cq.data.service.sync_manager.StorageFactory") as MockStorageFactory:
+
+        sm = SyncManager()
+
+        # 模拟 Provider
+        provider = MagicMock()
+        provider.get_all_symbols.return_value = ["sh.600000"]
+        provider.get_table_category.return_value = "timeseries"
+        sm.provider_mgr.get_provider.return_value = provider
+
+        # 模拟 Storage
+        mock_storage = MagicMock()
+        mock_storage.get_total_bars.return_value = 0
+        mock_storage.get_global_time_range.return_value = (0, 0)
+        mock_storage.get_unique_timestamps.return_value = []
+        MockStorageFactory.get_storage.return_value = mock_storage
+
+        # 模拟 Planner
+        sm.planner.plan.return_value = []
+
+        # Case 1: 1m 表无元数据 -> 推导 month
+        sm.metadata_mgr.load.return_value = None
+        sm.sync("ashare.kline.1m.raw.stockdb", formats="parquet")
+        factory_kwargs = MockStorageFactory.get_storage.call_args.kwargs
+        assert factory_kwargs["partition"] == "month"
+
+        # Case 2: 1d 表无元数据 -> 推导 year
+        MockStorageFactory.reset_mock()
+        sm.sync("ashare.kline.1d.raw.baostock", formats="parquet")
+        factory_kwargs = MockStorageFactory.get_storage.call_args.kwargs
+        assert factory_kwargs["partition"] == "year"
+
+        # Case 3: 1m 表有历史元数据 partition='year' -> 继承 year
+        MockStorageFactory.reset_mock()
+        sm.metadata_mgr.load.return_value = {"partition": "year"}
+        sm.sync("ashare.kline.1m.raw.stockdb", formats="parquet")
+        factory_kwargs = MockStorageFactory.get_storage.call_args.kwargs
+        assert factory_kwargs["partition"] == "year"
+
+        # Case 4: 显式传入 partition='month' 覆盖 1d 表
+        MockStorageFactory.reset_mock()
+        sm.sync("ashare.kline.1d.raw.baostock", formats="parquet", partition="month")
+        factory_kwargs = MockStorageFactory.get_storage.call_args.kwargs
+        assert factory_kwargs["partition"] == "month"
+
+        # Case 5: 1m 表无元数据，但物理磁盘已存在 year=2024/data.parquet (存量旧表增量更新) -> 严格保持 physical 'year'
+        MockStorageFactory.reset_mock()
+        sm.metadata_mgr.load.return_value = None
+        with patch("pathlib.Path.glob") as mock_glob:
+            # 模拟磁盘上有 year=*/data.parquet
+            def fake_glob(pattern):
+                if pattern == "year=*/data.parquet":
+                    return [Path("fake/path/year=2024/data.parquet")]
+                return []
+            mock_glob.side_effect = fake_glob
+
+            sm.sync("ashare.kline.1m.raw.stockdb", formats="parquet")
+            factory_kwargs = MockStorageFactory.get_storage.call_args.kwargs
+            assert factory_kwargs["partition"] == "year"
+
+
 
 

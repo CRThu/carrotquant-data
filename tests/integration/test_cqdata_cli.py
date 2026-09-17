@@ -105,6 +105,24 @@ def test_cli_sync_command(mock_cli_storage, temp_data_dir):
         assert kwargs["symbol_limit"] == 10
 
 
+def test_cli_sync_partition_and_batch_options(mock_cli_storage, temp_data_dir):
+    """测试 cqdata sync 传递 --partition / -p 与 --batch 参数正确透传至 api_sync"""
+    with patch("cq.data.entrypoints.cli.api_sync") as mock_api_sync:
+        result = runner.invoke(app, [
+            "sync",
+            "-t", "ashare.kline.1m.raw.stockdb",
+            "-f", "parquet",
+            "-p", "month",
+            "--batch", "20"
+        ])
+        assert result.exit_code == 0
+        assert mock_api_sync.called
+        kwargs = mock_api_sync.call_args.kwargs
+        assert kwargs["table_ids"] == ["ashare.kline.1m.raw.stockdb"]
+        assert kwargs["partition"] == "month"
+        assert kwargs["batch_size"] == 20
+
+
 def test_cli_sync_command_with_log_options(mock_cli_storage, temp_data_dir):
     """测试 cqdata sync 传递 --log-dir 与 --log-level 参数生效"""
     custom_log_dir = temp_data_dir / "cli_logs"

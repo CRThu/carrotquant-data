@@ -119,6 +119,7 @@ class DataWriter:
         formats: Union[List[str], str] = "parquet",
         mode: str = "append",
         sort_keys: Optional[List[str]] = None,
+        partition: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         写入数据至指定的本地数据表
@@ -130,6 +131,7 @@ class DataWriter:
             formats: 存储格式 ('parquet', 'csv', 或 ['parquet', 'csv'])
             mode: 写入模式 ('append' 增量合并，'overwrite' 覆盖)
             sort_keys: 事件表排序键 (可选)
+            partition: 分区策略 ('year', 'month', 'auto')
             
         Returns:
             Dict[str, Any]: 写入结果元信息
@@ -150,8 +152,6 @@ class DataWriter:
         # 标准化 DataFrame
         normalized_df, resolved_category = self._normalize_dataframe(df, category)
 
-
-
         if normalized_df.is_empty():
             logger.warning(f"DataWriter: Attempting to write empty DataFrame to {table_id}. Skipping.")
             return {
@@ -164,10 +164,23 @@ class DataWriter:
 
         # 逐个格式落盘
         for fmt in target_formats:
+            effective_partition = partition
+            if fmt == "parquet" and (effective_partition is None or str(effective_partition).lower() == "auto"):
+                old_meta = self.meta_mgr.load(table_id, "parquet")
+                if old_meta and old_meta.get("partition") and old_meta.get("partition") not in ("none", "auto"):
+                    effective_partition = old_meta.get("partition")
+                else:
+                    table_pq_dir = self.data_dir / "parquet" / table_id
+                    if any(table_pq_dir.glob("year=*/month=*/*.parquet")) or any(table_pq_dir.glob("year=*/month=*")):
+                        effective_partition = "month"
+                    elif any(table_pq_dir.glob("year=*/data.parquet")):
+                        effective_partition = "year"
+
             storage = StorageFactory.get_storage(
                 storage_format=fmt,
                 data_dir=str(self.data_dir),
-                category=resolved_category
+                category=resolved_category,
+                partition=effective_partition
             )
 
             if resolved_category == "event":
@@ -215,11 +228,14 @@ class DataWriter:
         now_ms = int(time.time() * 1000)
         updated_at_str = ts_to_iso(now_ms)
 
+        # 规范化 partition 元信息：平铺布局权威为 "none"，Hive 布局直接遵循实际执行落盘的 storage.partition
+        effective_meta_partition = "none" if layout == "flat" else storage.partition
+
         metadata = {
             "table_id": table_id,
             "category": category,
             "format": format,
-            "partition": storage.partition,
+            "partition": effective_meta_partition,
             "layout": layout,
             "schema": schema_dict,
             "statistics": {}
@@ -263,6 +279,7 @@ def write(
     formats: Union[List[str], str] = "parquet",
     mode: str = "append",
     sort_keys: Optional[List[str]] = None,
+    partition: Optional[str] = None,
     data_dir: Optional[Union[str, Path]] = None
 ) -> Dict[str, Any]:
     """
@@ -275,6 +292,7 @@ def write(
         formats: 存储格式 ('parquet', 'csv' 或 ['parquet', 'csv'])
         mode: 写入模式 ('append' 或 'overwrite')
         sort_keys: 事件表排序字段
+        partition: 分区策略 ('year', 'month', 'auto')
         data_dir: 自定义数据存储根目录
     """
 
@@ -285,5 +303,6 @@ def write(
         category=category,
         formats=formats,
         mode=mode,
-        sort_keys=sort_keys
+        sort_keys=sort_keys,
+        partition=partition
     )

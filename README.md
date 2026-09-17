@@ -9,7 +9,7 @@
 ## 🛠️ 特性 (Features)
 
 - **多数据源支持**：内置 [Baostock](http://baostock.com/)、东方财富、[通达信 (tdxpy)](https://github.com/rainx/tdxPy)、[StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) 等金融数据源驱动，支持灵活扩展。
-- **灵活的存储格式**：原生支持 `csv` 与列式存储 `parquet` 格式。
+- **灵活的存储格式**：原生支持 `csv` 与列式存储 `parquet` 格式，支持年度与月度 Hive 分区（`year=YYYY/month=MM`，针对 1m 高频海量时序彻底消除内存与写放大隐患）。
 - **增量与全量同步**：基于时间戳水位线机制，支持断点续接（增量拉取）与全量覆盖更新。
 - **多接入方式**：
   - **React Web 终端**：基于 Bun + Vite + React 19 构建，集成 TradingView Lightweight Charts (3-Pane 图表)、多维搜索与数据管理面板。
@@ -120,9 +120,12 @@ graph TB
 | `ashare.adj_factor.stockdb` | EV | A 股复权因子 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) |
 | `ashare.concept.stockdb` | EV | 同花顺概念成分股 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) |
 | `ashare.industry.stockdb` | EV | 申万行业成分股 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) |
-| `aetf.kline.1d.raw.stockdb` | TS | 场内 ETF 日线 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) |
-| `aetf.kline.1m.raw.stockdb` | TS | 场内 ETF 1 分钟线 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) |
-| `aetf.adj_factor.stockdb` | EV | 场内 ETF 独立复权因子 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) |
+| `aetf.kline.1d.raw.stockdb` | TS | 场内 ETF 日线 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) ⚠️ |
+| `aetf.kline.1m.raw.stockdb` | TS | 场内 ETF 1 分钟线 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) ⚠️ |
+| `aetf.adj_factor.stockdb` | EV | 场内 ETF 独立复权因子 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) ⚠️ |
+
+> [!WARNING]
+> **StockDB 稳定性提示**：实测 StockDB (free-stockdb) 0.3.5 版本存在静默截断、TCP 通信丢包、半包粘包等底层数据异常及静默漏数据错误，**不推荐使用**。日线行情推荐首选 **Baostock** 或 **通达信 (TDX)**；高频 1m/5m 行情推荐首选 **通达信 (TDX)**（支持读取本地 `vipdoc` 物理文件，稳定可靠无网络损耗）。
 
 ## 🛠️ 安装指南 (Installation)
 
@@ -225,8 +228,8 @@ cq.data.write(
     formats=["parquet", "csv"]
 )
 
-# 6. 代码中触发全自动数据同步
-cq.data.sync(table_ids=["ashare.kline.1d.raw.baostock"], formats=["parquet"])
+# 6. 代码中触发全自动数据同步 (支持智能推导或显式指定 partition 与 batch_size)
+cq.data.sync(table_ids=["ashare.kline.1m.raw.stockdb"], formats=["parquet"], partition="month", batch_size=100)
 ```
 
 ### 方式二：使用统一 CLI 命令行工具 (`cqdata`)
@@ -297,6 +300,8 @@ cqdata sync -t ashare.concept.stockdb,ashare.industry.stockdb
 - `-t` / `--tables`: 必填，要同步的表 ID，多表用逗号分隔。
 - `-f` / `--formats`: 选填，保存格式（默认 `parquet,csv`）。
 - `-s` / `--start` & `-e` / `--end`: 选填，时间范围，留空则是自动接续水位线增量同步。
+- `-p` / `--partition`: 选填，Parquet 分区策略（默认 `auto` 智能自适应推导：高频 1m/5m 为 `month`，低频 1d 为 `year`；也可显式传入 `month` 或 `year`）。
+- `--batch`: 选填，批处理切分标的数量（默认自适应：高频 20，低频 100）。
 - `--force`: 选填，强制全量刷新覆盖。
 - `--limit`: 选填，限制同步代码数量（调试用）。
 - `--log-dir`: 选填，日志持久化存储目录（默认 `logs`）。

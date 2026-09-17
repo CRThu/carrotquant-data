@@ -182,6 +182,9 @@ class TestErrorCodeRetryAndRelogin:
         """验证 _relogin 失败时抛出 BaostockCallError（而不是 RuntimeError），能被 tenacity 正确捕获并重试。"""
         from cq.data.provider.baostock_provider import BaostockCallError
 
+        # 确保初始状态为已登录，以精准测试后续 API 失败触发的 re-login 逻辑
+        provider._logged_in = True
+
         # 模拟每次调用 API 都返回网络接收错误
         mock_fail_rs = MagicMock()
         mock_fail_rs.error_code = "10002007"
@@ -198,7 +201,7 @@ class TestErrorCodeRetryAndRelogin:
         with pytest.raises(BaostockCallError, match="Baostock re-login failed"):
             provider.fetch("ashare.kline.1d.raw.baostock", "sh.600000", "2024-01-01", "2024-01-05")
 
-        # 初始 1 次登录 + MAX_RETRIES (默认3次) 重重登录 = 4 次登录调用
+        # 3 次重试均触发 re-login
         assert mock_baostock.login.call_count >= 3
 
 

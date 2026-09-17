@@ -47,47 +47,87 @@ class BaostockProvider(BaseProvider):
 
     def __init__(self):
         """
-        初始化并登录 Baostock
+        初始化 Baostock 驱动实例 (采用惰性连接设计，__init__ 零网络 I/O，杜绝本地切片与测试被远程阻塞)。
         """
-        with self._lock:
-            with SuppressOutput():
-                self.lg = bs.login()
-                
-            if self.lg.error_code != '0':
-                logger.error(f"Baostock login failed: {self.lg.error_msg}")
-            else:
-                logger.info("Baostock login success")
+        self._logged_in = False
+        self.lg = None
 
     def __del__(self):
         """
-        析构时退出 Baostock
+        析构时若已登录则退出 Baostock 会话。
         """
         try:
             with self._lock:
-                with SuppressOutput():
-                    bs.logout()
-                logger.info("Baostock logout success")
+                if self._logged_in:
+                    with SuppressOutput():
+                        bs.logout()
+                    self._logged_in = False
+                    logger.info("Baostock logout success")
         except Exception as e:
             logger.warning(f"Baostock logout error: {e}")
 
-    def _relogin(self) -> None:
-        """重新登录 Baostock (连接断开时调用)。"""
+    def _ensure_login(self, timeout: float = 10.0) -> None:
+        """
+        惰性确保已成功建立 Baostock 登录会话，具备严密的全局 Socket 超时防御与即时熔断。
+        """
         with self._lock:
+            if self._logged_in:
+                return
+
+            old_timeout = socket.getdefaulttimeout()
+            try:
+                # 注入网络握手超时熔断，防止远程服务器故障时底层 TCP 握手无限挂死
+                socket.setdefaulttimeout(timeout)
+                with SuppressOutput():
+                    self.lg = bs.login()
+            except Exception as e:
+                logger.error(f"Baostock login socket exception: {e}")
+                raise BaostockCallError(f"Baostock login socket exception: {e}") from e
+            finally:
+                socket.setdefaulttimeout(old_timeout)
+
+            if self.lg is None or self.lg.error_code != '0':
+                err_msg = self.lg.error_msg if self.lg else "Unknown login failure"
+                logger.error(f"Baostock login failed: {err_msg}")
+                raise BaostockCallError(f"Baostock login failed: {err_msg}")
+
+            self._logged_in = True
+            logger.info("Baostock login success")
+
+    def _relogin(self, timeout: float = 10.0) -> None:
+        """重新登录 Baostock (连接断开或发生网络异常时调用)。"""
+        with self._lock:
+            self._logged_in = False
             try:
                 with SuppressOutput():
                     bs.logout()
             except Exception:
                 pass
-            with SuppressOutput():
-                result = bs.login()
-            if result.error_code != '0':
-                logger.error(f"Baostock re-login failed: {result.error_msg}")
-                # 抛出 BaostockCallError 替代 RuntimeError，确保 tenacity 重试机制捕获并执行指数退避重试
-                raise BaostockCallError(f"Baostock re-login failed: {result.error_msg}")
+
+            old_timeout = socket.getdefaulttimeout()
+            try:
+                socket.setdefaulttimeout(timeout)
+                with SuppressOutput():
+                    result = bs.login()
+            except Exception as e:
+                logger.error(f"Baostock re-login socket exception: {e}")
+                raise BaostockCallError(f"Baostock re-login failed: {e}") from e
+            finally:
+                socket.setdefaulttimeout(old_timeout)
+
+            if result is None or result.error_code != '0':
+                err_msg = result.error_msg if result else "Unknown failure"
+                logger.error(f"Baostock re-login failed: {err_msg}")
+                raise BaostockCallError(f"Baostock re-login failed: {err_msg}")
+
+            self.lg = result
+            self._logged_in = True
             logger.info("Baostock re-login success")
 
     def _safe_bs_call(self, func, *args, **kwargs):
         """Baostock 调用封装：网络异常及 API 返回错误码时 re-login 重试 (tenacity 指数退避)。"""
+        self._ensure_login()
+
         @retry(
             stop=stop_after_attempt(_BS_MAX_RETRIES),
             wait=wait_exponential(multiplier=1, min=0.5, max=5),

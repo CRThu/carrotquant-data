@@ -140,6 +140,36 @@ class DataReader:
             columns=columns,
             format=format
         )
+    def _resolve_parquet_source(
+        self,
+        table_id: str,
+        metadata: Optional[dict] = None,
+    ) -> Optional[str]:
+        """
+        确定 Parquet 扫描的数据源路径或通配符 Pattern。
+        根据 layout 与 partition 直接构造，0 冗余 I/O，0 日期推导算术。
+        """
+        table_dir = self.data_dir / "parquet" / table_id
+        if not table_dir.exists():
+            return None
+
+        if metadata is None:
+            metadata = self.meta_mgr.load(table_id, "parquet")
+
+        # 1. 平铺模式
+        if (metadata and metadata.get("layout") == "flat") or (table_dir / "data.parquet").exists():
+            flat_file = table_dir / "data.parquet"
+            return str(flat_file) if flat_file.exists() else None
+
+        # 2. Hive 分区模式 (依据 partition 决定通配层级，无元数据时兜底探测物理)
+        if metadata and metadata.get("partition") in ("month", "year"):
+            is_monthly = (metadata["partition"] == "month")
+        else:
+            is_monthly = any(table_dir.glob("year=*/month=*"))
+
+        if is_monthly:
+            return str(table_dir / "year=*" / "month=*" / "data.parquet")
+        return str(table_dir / "year=*" / "data.parquet")
 
     def _read_data(
         self,
@@ -151,7 +181,7 @@ class DataReader:
         columns: Optional[Union[str, List[str]]] = None,
         format: str = "auto"
     ):
-        """底层统一通用切片与加载核心实现"""
+        """底层统一通用切片与加载核心实现 (Parquet 全面采用 Polars Lazy 流式计算图与谓词/投影下推)"""
         # 1. 规范化 symbols 参数
         if isinstance(symbols, str):
             symbol_list = [symbols]
@@ -168,14 +198,68 @@ class DataReader:
         start_ts = parse_date_to_ts(start_date) if start_date else None
         end_ts = align_to_day_end(parse_date_to_ts(end_date)) if end_date else None
 
-        # 4. 获取 Storage Manager 实例
+        # 4. Parquet 极速流式 Lazy 分支 (0 内存积压，谓词与投影完全下推)
+        if fmt == "parquet":
+            table_dir = self.data_dir / "parquet" / table_id
+            if not table_dir.exists():
+                return pl.DataFrame()
+
+            metadata = self.meta_mgr.load(table_id, "parquet")
+            source = self._resolve_parquet_source(table_id, metadata=metadata)
+            if not source:
+                return pl.DataFrame()
+
+            # Schema 显式强类型对齐
+            polars_schema = None
+            if metadata and (schema_dict := metadata.get("schema")):
+                type_map = {
+                    "Int64": pl.Int64, "Float64": pl.Float64, "String": pl.String,
+                    "Boolean": pl.Boolean, "Date": pl.Date, "Datetime": pl.Datetime
+                }
+                polars_schema = {
+                    col: pl.Datetime if dtype_str.startswith("Datetime") else type_map.get(dtype_str, pl.String)
+                    for col, dtype_str in schema_dict.items()
+                }
+
+            try:
+                q = pl.scan_parquet(source, schema=polars_schema)
+            except Exception:
+                return pl.DataFrame()
+
+            # 谓词下推 1: symbol 过滤
+            if symbol_list and "symbol" in q.collect_schema().names():
+                q = q.filter(pl.col("symbol").is_in(symbol_list))
+
+            # 谓词下推 2: timestamp 时间范围过滤 (由 Polars 原生根据 Parquet 页级/文件级元数据跳过)
+            if "timestamp" in q.collect_schema().names():
+                if start_ts is not None:
+                    q = q.filter(pl.col("timestamp") >= start_ts)
+                if end_ts is not None:
+                    q = q.filter(pl.col("timestamp") <= end_ts)
+
+            # 排序
+            if category == "timeseries" and "timestamp" in q.collect_schema().names() and "symbol" in q.collect_schema().names():
+                q = q.sort(["symbol", "timestamp"])
+            elif "timestamp" in q.collect_schema().names():
+                q = q.sort("timestamp")
+
+            # 投影下推: 列挑选
+            if columns:
+                col_list = [columns] if isinstance(columns, str) else columns
+                valid_cols = [c for c in col_list if c in q.collect_schema().names()]
+                if valid_cols:
+                    q = q.select(valid_cols)
+
+            return q.collect()
+
+        # 5. CSV 存储分支逻辑
         storage = StorageFactory.get_storage(
             storage_format=fmt,
             data_dir=str(self.data_dir),
             category=category
         )
 
-        # 5. 决定涉及的年份
+        # 5. 决定涉及的年份 (CSV 模式)
         years = None
         if start_date and end_date:
             try:
@@ -211,18 +295,11 @@ class DataReader:
                         if not df_part.is_empty():
                             dfs.append(df_part)
                 else:
-                    if fmt == "parquet":
-                        path = storage._get_series_path(table_id, y)
-                        if path.exists():
-                            df_part = storage._read_with_schema(table_id, path)
-                            if not df_part.is_empty():
-                                dfs.append(df_part)
-                    else: # CSV
-                        all_syms = storage.get_all_symbols(table_id)
-                        for sym in all_syms:
-                            df_part = storage.read_series(table_id, sym, y)
-                            if not df_part.is_empty():
-                                dfs.append(df_part)
+                    all_syms = storage.get_all_symbols(table_id)
+                    for sym in all_syms:
+                        df_part = storage.read_series(table_id, sym, y)
+                        if not df_part.is_empty():
+                            dfs.append(df_part)
         else: # Event
             if storage._is_flat_event(table_id):
                 df_part = storage.read_event(table_id)

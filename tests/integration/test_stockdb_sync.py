@@ -40,12 +40,58 @@ def mock_stockdb_context(mock_rd):
     """默认全流程 Mock StockDB 模块与网络探针，保证测试与 CI 零外部进程依赖、纯净确定运行"""
     mock_mod = MagicMock()
     mock_mod.rd = mock_rd
+    mock_mod.init.return_value = mock_rd
     mock_sdk = MagicMock()
     mock_sdk.rd = mock_rd
+
+    # 包装 mock_rd 的 get / vals / keys，保证其返回支持 .do() 的对象
+    orig_get = mock_rd.get
+    orig_vals = mock_rd.vals
+    orig_keys = getattr(mock_rd, "keys", None)
+
+    class DoWrapper:
+        def __init__(self, val):
+            self.val = val
+        def do(self):
+            return self.val
+        def __iter__(self):
+            return iter(self.val)
+        def __getitem__(self, item):
+            return self.val[item]
+        def __bool__(self):
+            return bool(self.val)
+        def __len__(self):
+            return len(self.val)
+
+    def wrapped_get(*args, **kwargs):
+        res = orig_get(*args, **kwargs)
+        if hasattr(res, "do"):
+            return res
+        return DoWrapper(res)
+
+    def wrapped_vals(*args, **kwargs):
+        res = orig_vals(*args, **kwargs)
+        if hasattr(res, "do"):
+            return res
+        return DoWrapper(res)
+
+    def wrapped_keys(*args, **kwargs):
+        if orig_keys and not isinstance(orig_keys, MagicMock):
+            res = orig_keys(*args, **kwargs)
+            if hasattr(res, "do"):
+                return res
+            return DoWrapper(res)
+        # 默认返回包含一个时间的 key，以供 1m 探针正常解析
+        return DoWrapper(["分钟k:mock:20200101000000"])
+
+    mock_rd.get = wrapped_get
+    mock_rd.vals = wrapped_vals
+    mock_rd.keys = wrapped_keys
+
     with patch("cq.data.provider.stockdb.provider.stockdb", mock_mod), \
          patch("cq.data.provider.stockdb.provider.stock_sdk", mock_sdk), \
          patch("cq.data.provider.stockdb.provider.check_stockdb_connection", return_value=True):
-        yield
+        yield mock_rd
 
 
 class TestStockDBSyncIntegration:
@@ -92,6 +138,7 @@ class TestStockDBSyncIntegration:
         mock_cum = [["复权:159919:20240101", 2.0]]
         mock_rd = MagicMock()
         mock_rd.get_data.return_value = mock_kline
+        mock_rd.vals.return_value = mock_kline
         mock_rd.get.side_effect = lambda *args: MagicMock(do=lambda: {"1": ["159919"]}) if args[0] == "股票代码" else MagicMock(do=lambda: mock_cum)
 
         with mock_stockdb_context(mock_rd), \

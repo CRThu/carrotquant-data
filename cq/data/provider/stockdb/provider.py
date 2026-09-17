@@ -90,16 +90,8 @@ class StockDBProvider(BaseProvider):
                 f"无法连接至 StockDB 服务端 ({self.host}:{self.port})。请先启动 stockdb.exe 后再执行同步。"
             )
         if self._rd is None:
-            # 显式初始化底层的连接与 socket_timeout=60（逻辑无限，防止极端情况下因默认 1s 超时触发静默空包）
-            stock_sdk.init(self.host, self.port, socket_timeout=self.timeout, warm=False)
-            self._rd = stock_sdk.rd
-
-    def reset_connection(self):
-        """显式重置并排空底层 TCP 连接，清除 OS 接收缓冲区残留 (单次耗时 <1ms)"""
-        if stock_sdk is not None:
-            stock_sdk.init(self.host, self.port, socket_timeout=self.timeout, warm=False)
-            self._rd = stock_sdk.rd
-
+            # 直接使用原生二进制 C++ 客户端与 socket_timeout=60，彻底绕过 stock_sdk 高层封装
+            self._rd = stockdb.init(self.host, self.port, socket_timeout=self.timeout)
 
     def _safe_query(
         self,
@@ -273,14 +265,17 @@ class StockDBProvider(BaseProvider):
         s_val = start_date.replace("-", "") if start_date else None
         e_val = end_date.replace("-", "") if end_date else None
 
+        if s_val and e_val:
+            query_str = f"{s_val}>{e_val}"
+        elif s_val:
+            query_str = f"{s_val}>99991231"
+        elif e_val:
+            query_str = f"19700101>{e_val}"
+        else:
+            query_str = "*"
+
         raw_records = self._safe_query(
-            self._rd.get_data,
-            raw_code,
-            start=s_val,
-            end=e_val,
-            frequency="1d",
-            fq=None,
-            max_retries=3,
+            lambda: self._rd.vals("日k", raw_code, query_str).do(),
             desc=f"拉取日K线 [{symbol}] {start_date}~{end_date}",
         ) or []
         records = [r for r in raw_records if isinstance(r, dict)]
@@ -322,73 +317,12 @@ class StockDBProvider(BaseProvider):
         """
         拉取 1 分钟线高频行情。
         
-        遵从官方公开 rd.get_data 接口；针对 1m 超高频数据按自然月（Monthly Chunking）分段拉取，
+        遵从原生二进制 C++ 游标接口；针对 1m 超高频数据按自然月（Monthly Chunking）分段拉取，
         彻底消除底层 LevelDB 迭代器跨季度/跨年份的单次游标截断缺陷。
         时间戳格式为 14 位整数 (YYYYMMDDHHMMSS)，直接通过 time_shift_hours=0 标准化。
         """
-        # 进入超高频月度切片前物理重置连接，彻底排空 OS TCP 接收缓冲区，杜绝跨标的粘包与时序错位
-        self.reset_connection()
-
         raw_code = strip_symbol_prefix(symbol)
         norm_symbol = normalize_symbol(symbol)
-
-        s_dt = datetime.strptime(start_date[:10], "%Y-%m-%d") if start_date else datetime(1970, 1, 1)
-        e_dt = datetime.strptime(end_date[:10], "%Y-%m-%d") if end_date else datetime.now()
-
-        # 快速探针：探查底层真实最早记录，无数据时保持 month_ranges 为空直接由函数末端出口统一返回
-        earliest_item = self._safe_query(
-            self._rd.get_data,
-            raw_code,
-            limit=1,
-            frequency="1m",
-            fq=None,
-            desc=f"探测最早1m记录 [{symbol}]",
-        ) or []
-
-        month_ranges = []
-        if earliest_item and isinstance(earliest_item, list) and earliest_item[0].get("date"):
-            earliest_date_str = str(earliest_item[0]["date"])[:8]
-            earliest_dt = datetime.strptime(earliest_date_str, "%Y%m%d")
-            if earliest_dt > s_dt:
-                s_dt = earliest_dt
-
-            curr = datetime(s_dt.year, s_dt.month, 1)
-            while curr <= e_dt:
-                if curr.year == s_dt.year and curr.month == s_dt.month:
-                    q_s = s_dt.strftime("%Y%m%d")
-                else:
-                    q_s = curr.strftime("%Y%m01")
-
-                if curr.month == 12:
-                    next_month = datetime(curr.year + 1, 1, 1)
-                else:
-                    next_month = datetime(curr.year, curr.month + 1, 1)
-
-                month_end = next_month - timedelta(days=1)
-                if month_end > e_dt:
-                    q_e = e_dt.strftime("%Y%m%d")
-                else:
-                    q_e = month_end.strftime("%Y%m%d")
-
-                month_ranges.append((q_s, q_e))
-                curr = next_month
-
-        raw_records = []
-        for q_s, q_e in month_ranges:
-            chunk = self._safe_query(
-                self._rd.get_data,
-                raw_code,
-                start=q_s,
-                end=q_e,
-                frequency="1m",
-                fq=None,
-                max_retries=3,
-                desc=f"拉取 1m K线 [{symbol}] {q_s}~{q_e}",
-            ) or []
-            if chunk:
-                raw_records.extend(chunk)
-
-        records = [r for r in raw_records if isinstance(r, dict)]
 
         raw_schema = {
             "date": pl.String,
@@ -399,6 +333,56 @@ class StockDBProvider(BaseProvider):
             "volume": pl.Float64,
             "amount": pl.Float64,
         }
+
+        s_dt = datetime.strptime(start_date[:10], "%Y-%m-%d") if start_date else datetime(1970, 1, 1)
+        e_dt = datetime.strptime(end_date[:10], "%Y-%m-%d") if end_date else datetime.now()
+
+        # 原生轻量键探针：用 .do() 提取 Key 清单，仅取首条 Key 精准定位物理起始日期
+        k_list = self._safe_query(
+            lambda: self._rd.keys("分钟k", raw_code, "*").do(),
+            desc=f"探测最早1m记录 [{symbol}]",
+        ) or []
+
+        month_ranges = []
+        if k_list:
+            first_k = str(k_list[0])
+            earliest_date_str = first_k.split(":")[-1][:8]
+            earliest_dt = datetime.strptime(earliest_date_str, "%Y%m%d")
+            if earliest_dt > s_dt:
+                s_dt = earliest_dt
+
+            curr = datetime(s_dt.year, s_dt.month, 1)
+            while curr <= e_dt:
+                if curr.year == s_dt.year and curr.month == s_dt.month:
+                    q_s = s_dt.strftime("%Y%m%d000000")
+                else:
+                    q_s = curr.strftime("%Y%m01000000")
+
+                if curr.month == 12:
+                    next_month = datetime(curr.year + 1, 1, 1)
+                else:
+                    next_month = datetime(curr.year, curr.month + 1, 1)
+
+                month_end = next_month - timedelta(days=1)
+                if month_end > e_dt:
+                    q_e = e_dt.strftime("%Y%m%d235959")
+                else:
+                    q_e = month_end.strftime("%Y%m%d235959")
+
+                month_ranges.append((q_s, q_e))
+                curr = next_month
+
+        raw_records = []
+        for q_s, q_e in month_ranges:
+            query_str = f"{q_s}>{q_e}"
+            chunk = self._safe_query(
+                lambda q=query_str: self._rd.vals("分钟k", raw_code, q).do(),
+                desc=f"拉取 1m K线 [{symbol}] {q_s}~{q_e}",
+            ) or []
+            if chunk:
+                raw_records.extend(chunk)
+
+        records = [r for r in raw_records if isinstance(r, dict)]
 
         df = pl.DataFrame(records, schema=raw_schema)
         df = df.with_columns(pl.lit(norm_symbol).cast(pl.String).alias("symbol"))
