@@ -6,9 +6,35 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 # 将当前根目录加入系统路径
-sys.path.append(os.getcwd())
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.append(str(PROJECT_ROOT))
 
 from cq.data.config.settings import settings
+
+@pytest.fixture(scope="session")
+def project_root() -> Path:
+    """单一权威事实来源：工程根目录 Path"""
+    return PROJECT_ROOT
+
+@pytest.fixture(scope="session")
+def config_dir(project_root: Path) -> Path:
+    """公共配置目录 Path"""
+    return project_root / "config"
+
+@pytest.fixture(scope="session")
+def examples_dir(project_root: Path) -> Path:
+    """样例脚本目录 Path"""
+    return project_root / "examples"
+
+@pytest.fixture(scope="session")
+def fixtures_dir(project_root: Path) -> Path:
+    """静态测试桩与样本目录 Path"""
+    return project_root / "tests" / "fixtures"
+
+@pytest.fixture(scope="session")
+def tdx_vipdoc_dir(fixtures_dir: Path) -> Path:
+    """通达信微型测试 vipdoc 目录 Path"""
+    return fixtures_dir / "tdx" / "vipdoc"
 
 @pytest.fixture
 def temp_data_dir(tmp_path):

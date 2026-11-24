@@ -23,8 +23,10 @@ from cq.data.provider.tdx_utils import (
 )
 from cq.data.provider.provider_manager import ProviderManager
 
-# 通达信默认安装路径
-_VIPDOC_DIR = Path(r"C:\new_tdx\vipdoc")
+from tests.conftest import PROJECT_ROOT
+
+# 工程内置微型通达信测试桩路径（权威定义，跨平台与 CI/CD 100% 真实执行）
+_VIPDOC_DIR = PROJECT_ROOT / "tests" / "fixtures" / "tdx" / "vipdoc"
 
 
 # ---------------------------------------------------------------------------
@@ -43,15 +45,8 @@ def _reset_provider_manager():
 
 @pytest.fixture
 def provider():
-    """创建 TDXProvider 实例 (使用已下载的测试数据)。"""
-    if not _VIPDOC_DIR.exists():
-        pytest.skip("vipdoc 目录不存在，跳过测试")
+    """创建 TDXProvider 实例 (使用内置微型测试数据)。"""
     return TDXProvider(mode="local", vipdoc_dir=str(_VIPDOC_DIR))
-
-
-def _skip_if_no_vipdoc():
-    if not _VIPDOC_DIR.exists():
-        pytest.skip("vipdoc 目录不存在，跳过测试")
 
 
 # ---------------------------------------------------------------------------
@@ -144,11 +139,17 @@ class TestTdxCodeConversion:
 class TestTdxpyReader:
     """测试 tdxpy reader 解析本地 vipdoc 文件。"""
 
-    def test_read_daily_file(self):
-        _skip_if_no_vipdoc()
-        records = read_tdx_file_from_local(_VIPDOC_DIR, "sh600000", freq="1d")
-        assert len(records) > 0
-        r = records[0]
+    @pytest.fixture(scope="class")
+    def daily_records(self):
+        return read_tdx_file_from_local(_VIPDOC_DIR, "sh600000", freq="1d")
+
+    @pytest.fixture(scope="class")
+    def minute_records(self):
+        return read_tdx_file_from_local(_VIPDOC_DIR, "sh600000", freq="1m")
+
+    def test_read_daily_file(self, daily_records):
+        assert len(daily_records) > 0
+        r = daily_records[0]
         assert "date" in r
         assert "open" in r
         assert "high" in r
@@ -157,58 +158,46 @@ class TestTdxpyReader:
         assert "volume" in r
         assert "amount" in r
 
-    def test_read_daily_file_date_format(self):
-        _skip_if_no_vipdoc()
-        records = read_tdx_file_from_local(_VIPDOC_DIR, "sh600000", freq="1d")
-        assert len(records) > 0
-        assert records[0]["date"] == "1999-11-10"
+    def test_read_daily_file_date_format(self, daily_records):
+        assert len(daily_records) > 0
+        assert daily_records[0]["date"] == "1999-11-10"
 
-    def test_read_daily_file_values(self):
-        _skip_if_no_vipdoc()
-        records = read_tdx_file_from_local(_VIPDOC_DIR, "sh600000", freq="1d")
-        assert len(records) > 0
-        r = records[0]
+    def test_read_daily_file_values(self, daily_records):
+        assert len(daily_records) > 0
+        r = daily_records[0]
         assert r["open"] == 29.50
         assert r["high"] == 29.80
         assert r["low"] == 27.00
         assert r["close"] == 27.75
 
-    def test_read_minute_file(self):
-        _skip_if_no_vipdoc()
-        records = read_tdx_file_from_local(_VIPDOC_DIR, "sh600000", freq="1m")
-        assert len(records) > 0
-        r = records[0]
+    def test_read_minute_file(self, minute_records):
+        assert len(minute_records) > 0
+        r = minute_records[0]
         assert "datetime" in r
         assert "date" in r
         assert "time" in r
         assert "open" in r
         assert "close" in r
 
-    def test_read_minute_file_datetime_format(self):
-        _skip_if_no_vipdoc()
-        records = read_tdx_file_from_local(_VIPDOC_DIR, "sh600000", freq="1m")
-        assert len(records) > 0
-        assert records[0]["datetime"] == "2025-01-02 09:31:00"
-        assert records[0]["date"] == "2025-01-02"
-        assert records[0]["time"] == "09:31:00"
+    def test_read_minute_file_datetime_format(self, minute_records):
+        assert len(minute_records) > 0
+        assert minute_records[0]["datetime"] == "2025-01-02 09:31:00"
+        assert minute_records[0]["date"] == "2025-01-02"
+        assert minute_records[0]["time"] == "09:31:00"
 
-    def test_read_minute_file_values(self):
-        _skip_if_no_vipdoc()
-        records = read_tdx_file_from_local(_VIPDOC_DIR, "sh600000", freq="1m")
-        assert len(records) > 0
-        r = records[0]
+    def test_read_minute_file_values(self, minute_records):
+        assert len(minute_records) > 0
+        r = minute_records[0]
         assert r["open"] == 10.30
         assert r["high"] == 10.42
         assert r["low"] == 10.29
         assert r["close"] == 10.38
 
     def test_read_nonexistent_file_returns_empty(self):
-        _skip_if_no_vipdoc()
         records = read_tdx_file_from_local(_VIPDOC_DIR, "sh999999", freq="5m")
         assert records == []
 
     def test_read_unsupported_freq_raises(self):
-        _skip_if_no_vipdoc()
         with pytest.raises(ValueError, match="不支持的频率"):
             read_tdx_file_from_local(_VIPDOC_DIR, "sh600000", freq="2m")
 
@@ -217,13 +206,11 @@ class TestDiscoverSymbolsLocal:
     """测试从本地 vipdoc 发现证券代码。"""
 
     def test_discover_all_symbols(self):
-        _skip_if_no_vipdoc()
         symbols = discover_tdx_symbols_from_local(_VIPDOC_DIR)
         assert len(symbols) > 0
         assert all(len(s) >= 4 for s in symbols)
 
     def test_discover_sh_symbols(self):
-        _skip_if_no_vipdoc()
         symbols = discover_tdx_symbols_from_local(_VIPDOC_DIR, market="sh")
         assert len(symbols) > 0
         assert all(s.startswith("sh") for s in symbols)
@@ -282,6 +269,11 @@ class TestFetchData:
 
 class TestSafeTcpCall:
     """测试 _safe_tcp_call 的网络故障拦截与异常重试逻辑。"""
+
+    @pytest.fixture(autouse=True)
+    def _fast_retry(self):
+        with patch("time.sleep"):
+            yield
 
     def test_safe_tcp_call_success(self):
         from cq.data.provider.tdx_utils import _safe_tcp_call

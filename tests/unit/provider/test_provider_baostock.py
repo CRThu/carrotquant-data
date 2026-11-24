@@ -127,6 +127,12 @@ class TestEmptyDataDefense:
 class TestErrorCodeRetryAndRelogin:
     """测试 error_code != '0' 时的自动 _relogin 重试与异常断言。"""
 
+    @pytest.fixture(autouse=True)
+    def _fast_retry(self):
+        from unittest.mock import patch
+        with patch("time.sleep"):
+            yield
+
     def test_safe_bs_call_retries_on_error_code_and_relogins(self, provider, mock_baostock):
         """当 API 返回 error_code != '0' (如网络接收错误) 时，应自动调用 _relogin 重试并成功。"""
         from cq.data.provider.baostock_provider import BaostockCallError

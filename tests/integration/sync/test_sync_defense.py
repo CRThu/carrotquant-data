@@ -21,7 +21,7 @@ def test_baostock_provider_error_fetch(mock_baostock):
     mock_rs.error_msg = "用户未登录"
     mock_baostock.query_history_k_data_plus.return_value = mock_rs
     
-    with pytest.raises(RuntimeError) as exc_info:
+    with patch("time.sleep"), pytest.raises(RuntimeError) as exc_info:
         provider.fetch(table_id, "sh.600000", "2024-01-01", "2024-01-02")
     
     assert "Baostock API Error" in str(exc_info.value)

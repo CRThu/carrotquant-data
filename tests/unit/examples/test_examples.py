@@ -20,9 +20,9 @@ import polars as pl
     "06_metadata_inspection.py",
     "07_custom_table_demo.py"
 ])
-def test_example_scripts_import_and_execution(example_name, temp_data_dir):
+def test_example_scripts_import_and_execution(example_name, temp_data_dir, examples_dir):
     """测试 examples 脚本能被成功加载与运行 (Mock 模拟数据 IO)"""
-    example_path = Path(__file__).parent.parent.parent / "examples" / example_name
+    example_path = examples_dir / example_name
     assert example_path.exists(), f"Example script {example_name} not found"
 
     mock_df = pl.DataFrame({
