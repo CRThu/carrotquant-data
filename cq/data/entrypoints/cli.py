@@ -39,6 +39,9 @@ app = typer.Typer(
 tdx_app = typer.Typer(help="通达信数据源专属操作命令")
 app.add_typer(tdx_app, name="tdx")
 
+from cq.data.living.cli import living_app
+app.add_typer(living_app, name="living")
+
 
 @app.command(name="sync")
 def sync_cmd(

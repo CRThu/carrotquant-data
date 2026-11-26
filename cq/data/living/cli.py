@@ -1,0 +1,156 @@
+"""
+cq/data/living/cli.py
+
+Living 模块 Typer 命令行控制台接口定义。
+支持 run, probe, status 等子命令。
+"""
+
+import asyncio
+from typing import Optional
+
+import typer
+
+from cq.data.config import settings
+from cq.data.living.config.models import LivingConfig, ServerConfig, load_living_config
+from cq.data.living.provider import LivingProviderRegistry, ProbeResult
+from cq.data.living.runtime import LivingRuntime
+from cq.data.living.server import LivingWSServer
+from cq.data.utils.logger_utils import setup_logger
+
+living_app = typer.Typer(
+    help="Living 实时行情数据服务命令组",
+    add_completion=False,
+)
+
+
+async def _serve_living(
+    cfg: LivingConfig,
+    *,
+    stream_filter: Optional[str] = None,
+) -> None:
+    """构建 LivingRuntime 与纯 WebSocket 网关并阻塞运行直至收到退出信号。"""
+    runtime = LivingRuntime(
+        cfg,
+        stream_filter=stream_filter,
+    )
+    server = LivingWSServer(runtime, cfg.server)
+    await server.serve_forever()
+
+
+async def _probe_streams(
+    cfg: LivingConfig,
+    *,
+    stream_filter: Optional[str] = None,
+) -> bool:
+    """逐流逐源执行真实网络连通性与单包格式探针，返回是否全部健康。"""
+    all_ok = True
+    matched = [s for s in cfg.streams if stream_filter is None or s.table == stream_filter or s.name == stream_filter]
+    if stream_filter is not None and not matched:
+        raise typer.BadParameter(f"未在配置中找到匹配的数据流: {stream_filter}", param_hint="--stream")
+
+    for s in matched:
+        typer.echo(f"--- 数据流 [{s.table}] ---")
+        for p in s.providers:
+            try:
+                provider = LivingProviderRegistry.create(p, table=s.table)
+                async with provider:
+                    res: ProbeResult = await provider.probe()
+            except Exception as exc:
+                res = ProbeResult(
+                    ok=False,
+                    latency_ms=0.0,
+                    provider=p.name,
+                    table=s.table,
+                    sample_count=0,
+                    error=str(exc),
+                )
+
+            if res.ok:
+                typer.secho(
+                    f"  [OK]   {res.provider:<14} 优先级: {p.priority:<2} "
+                    f"延迟: {res.latency_ms:>6.1f}ms 样本数: {res.sample_count}",
+                    fg=typer.colors.GREEN,
+                )
+            else:
+                all_ok = False
+                typer.secho(
+                    f"  [FAIL] {res.provider:<14} 优先级: {p.priority:<2} "
+                    f"延迟: {res.latency_ms:>6.1f}ms 错误: {res.error or 'unknown'}",
+                    fg=typer.colors.RED,
+                )
+    return all_ok
+
+
+@living_app.command(name="run")
+def run_cmd(
+    config: str = typer.Option("config/living.yaml", "--config", "-c", help="配置文件路径 (YAML/JSON)"),
+    stream: Optional[str] = typer.Option(None, "--stream", "-s", help="指定运行的数据流表名或别名 (默认启动所有流)"),
+    ws: Optional[str] = typer.Option(None, "--ws", help="覆盖 WebSocket 监听地址 (如 ws://0.0.0.0:8765/ws)"),
+    token: Optional[str] = typer.Option(None, "--token", help="覆盖 WebSocket 鉴权令牌"),
+    log_dir: Optional[str] = typer.Option(None, "--log-dir", help="日志持久化落盘目录"),
+    log_level: Optional[str] = typer.Option(None, "--log-level", help="日志输出级别 (INFO/DEBUG/WARNING/ERROR)"),
+):
+    """
+    前台启动 Living 实时行情采集与 WebSocket 广播守护进程
+    """
+    if log_dir:
+        settings.log_dir = log_dir
+    if log_level:
+        settings.log_level = log_level.upper()
+    setup_logger(log_level=settings.log_level, log_dir=settings.log_dir, log_file_prefix="living")
+
+    cfg = load_living_config(config)
+    if ws is not None or token is not None:
+        cfg.server = ServerConfig(
+            ws=ws if ws is not None else cfg.server.ws,
+            token=token if token is not None else cfg.server.token,
+        )
+
+    active_streams = [s for s in cfg.streams if stream is None or s.table == stream or s.name == stream]
+    if stream is not None and not active_streams:
+        raise typer.BadParameter(f"未在配置中找到匹配的数据流: {stream}", param_hint="--stream")
+
+    typer.secho("[*] 正在初始化 CarrotQuant Living 实时服务...", fg=typer.colors.CYAN)
+    typer.echo(f"[*] 配置文件: {config}")
+    typer.echo(f"[*] WebSocket 实时协议端点: {cfg.server.ws}")
+    typer.echo(f"[*] 接入鉴权: {'已启用 Token 校验' if cfg.server.token else '未启用 (仅本机调试推荐)'}")
+    typer.secho(f"[*] 激活数据流数量: {len(active_streams)}", fg=typer.colors.GREEN)
+    for s in active_streams:
+        typer.echo(f"    - [{s.table}] 采样周期: {s.interval}, 驱动源数量: {len(s.providers)}")
+
+    try:
+        asyncio.run(
+            _serve_living(
+                cfg,
+                stream_filter=stream,
+            )
+        )
+    except KeyboardInterrupt:
+        typer.secho("\n[*] 收到中断信号，CarrotQuant Living 服务已停止。", fg=typer.colors.YELLOW)
+
+
+@living_app.command(name="probe")
+def probe_cmd(
+    config: str = typer.Option("config/living.yaml", "--config", "-c", help="配置文件路径"),
+    stream: Optional[str] = typer.Option(None, "--stream", "-s", help="指定测试的数据流表名或别名"),
+):
+    """
+    执行各数据源的网络连通性、单包响应延迟与数据格式健康检查
+    """
+    cfg = load_living_config(config)
+    typer.secho("[*] 启动数据源探针健康检测...", fg=typer.colors.CYAN)
+    all_ok = asyncio.run(_probe_streams(cfg, stream_filter=stream))
+    if not all_ok:
+        raise typer.Exit(code=1)
+
+
+@living_app.command(name="status")
+def status_cmd(
+    config: str = typer.Option("config/living.yaml", "--config", "-c", help="配置文件路径"),
+):
+    """
+    查询 Living 守护服务当前运行状态与统计指标
+    """
+    cfg = load_living_config(config)
+    typer.echo(f"Living 服务配置地址: {cfg.server.ws}")
+    typer.echo(f"已定义数据流数: {len(cfg.streams)}")

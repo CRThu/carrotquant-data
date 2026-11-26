@@ -1,0 +1,251 @@
+"""
+tests/unit/living/test_living_framework.py
+
+CarrotQuant Living 架构骨架单元测试。
+测试日历显式复用 (Calendar = TradeDates + Sessions)、日历源与行情驱动字典展开与归一化、A 股个股与指数快照序列化及 CLI 挂载。
+"""
+
+from pathlib import Path
+import pytest
+from typer.testing import CliRunner
+
+from cq.data.living.config.models import (
+    LivingConfig,
+    StreamConfig,
+    ProviderConfig,
+    ServerConfig,
+    CalendarConfig,
+    SourceItemConfig,
+    SymbolsConfig,
+    FlushConfig,
+    FallbackConfig,
+    load_living_config,
+    parse_duration,
+    parse_session,
+)
+from cq.data.living.model.frame import (
+    AShareSnapshotFrame,
+    AIndexSnapshotFrame,
+)
+from cq.data.entrypoints.cli import app
+
+runner = CliRunner()
+
+
+def test_parse_duration():
+    """测试人性化时间跨度解析"""
+    assert parse_duration("3s") == 3.0
+    assert parse_duration("10m") == 600.0
+    assert parse_duration("1.5h") == 5400.0
+    assert parse_duration(5) == 5.0
+
+
+def test_parse_session():
+    """测试开盘时段区间字符串解析与跨日判定"""
+    s1 = parse_session("09:30-11:30")
+    assert s1.start == "09:30:00"
+    assert s1.end == "11:30:00"
+    assert not s1.cross_midnight
+
+    s2 = parse_session("21:00-02:30")
+    assert s2.start == "21:00:00"
+    assert s2.end == "02:30:00"
+    assert s2.cross_midnight
+
+
+def test_living_config_defaults_and_expansion():
+    """测试配置默认值、日历复用、日历源展开与驱动字典展开支持"""
+    cfg = LivingConfig(
+        server=ServerConfig(ws="ws://127.0.0.1:9000/custom-ws", token="secret-tok"),
+        calendars={
+            "cn_stock": CalendarConfig(
+                file="config/trade_calendar.json",
+                sources=[
+                    "szse",
+                    {"name": "baostock", "timeout": "5s", "retry": 3},
+                ],
+                sessions=["09:30-11:30", "13:00-15:00"],
+            )
+        },
+        streams=[
+            StreamConfig(
+                table="test.snapshot",
+                calendar="cn_stock",
+                providers=[
+                    "eastmoney",
+                    ProviderConfig(name="tencent", timeout="2s", batch_size=500),
+                    "sina",
+                ],
+            )
+        ],
+    )
+    assert cfg.server.ws == "ws://127.0.0.1:9000/custom-ws"
+    assert cfg.server.host == "127.0.0.1"
+    assert cfg.server.port == 9000
+    assert cfg.server.ws_path == "/custom-ws"
+    assert cfg.server.token == "secret-tok"
+    assert cfg.server.ws_url == "ws://127.0.0.1:9000/custom-ws"
+    cal = cfg.get_calendar("cn_stock")
+    assert cal is not None
+    assert len(cal.parsed_sessions) == 2
+    assert cal.parsed_sessions[0].start == "09:30:00"
+
+    # 验证 sources 展开、顺位优先级与属性获取
+    assert len(cal.sources) == 2
+    assert cal.sources[0].name == "szse"
+    assert cal.sources[0].priority == 1
+    assert cal.sources[1].name == "baostock"
+    assert cal.sources[1].priority == 2
+    assert cal.sources[1].timeout == "5s"
+    assert cal.sources[1].retry == 3
+    assert cal.sources[1].get("retry") == 3
+    assert cal.sources[1].get("nonexistent", 999) == 999
+
+    stream = cfg.get_stream("test.snapshot")
+    assert stream is not None
+    assert stream.table == "test.snapshot"
+    assert stream.calendar == "cn_stock"
+    assert stream.interval_seconds == 3.0
+    assert stream.flush.chunk == "10m"
+    assert stream.flush.archive == "15:05"
+    assert stream.fallback.max_failures == 2
+    assert stream.fallback.health_check_seconds == 30.0
+
+    # 验证 providers 按顺序自动赋予优先级
+    assert [p.name for p in stream.providers] == ["eastmoney", "tencent", "sina"]
+    assert [p.priority for p in stream.providers] == [1, 2, 3]
+    # 验证字典展开项的属性
+    assert stream.providers[1].timeout_seconds == 2.0
+    assert stream.providers[1].batch_size == 500
+    assert stream.providers[1].get("batch_size") == 500
+
+
+def test_load_living_yaml(config_dir):
+    """测试从实际 yaml 文件载入配置"""
+    yaml_path = config_dir / "living.yaml"
+    assert yaml_path.exists(), f"config/living.yaml not found at {yaml_path}"
+
+    cfg = load_living_config(yaml_path)
+    assert cfg.server.ws == "ws://127.0.0.1:8765/ws"
+    assert cfg.server.host == "127.0.0.1"
+    assert cfg.server.port == 8765
+    assert cfg.server.ws_path == "/ws"
+    assert cfg.server.token is None
+    assert cfg.server.ws_url == "ws://127.0.0.1:8765/ws"
+    assert "cn_stock" in cfg.calendars
+    assert "cn_ashare" in cfg.symbols
+    assert "cn_aindex" in cfg.symbols
+    assert "eastmoney" in cfg.limiters
+    assert cfg.limiters["eastmoney"].concurrency == 1
+    assert cfg.limiters["eastmoney"].min_interval == 1.0
+    assert cfg.limiters["eastmoney"].rpm == 45
+    assert len(cfg.streams) >= 2
+
+    cal = cfg.get_calendar("cn_stock")
+    assert cal is not None
+    assert cal.update_at == "08:30"
+    assert len(cal.parsed_sessions) == 2
+    assert [s.name for s in cal.sources] == ["szse", "baostock"]
+
+    ashare_pool = cfg.get_symbols("cn_ashare")
+    assert ashare_pool is not None
+    assert ashare_pool.kind == "ashare"
+    assert ashare_pool.update_at == "09:15"
+    assert [s.name for s in ashare_pool.sources] == ["eastmoney", "sina"]
+
+    stock_stream = cfg.get_stream("ashare.snapshot")
+    assert stock_stream is not None
+    assert stock_stream.table == "ashare.snapshot"
+    assert stock_stream.calendar == "cn_stock"
+    assert stock_stream.symbols == "cn_ashare"
+    assert len(stock_stream.providers) == 5
+    assert [p.name for p in stock_stream.providers] == [
+        "tencent",
+        "sina",
+        "wallstreetcn",
+        "xueqiu",
+        "eastmoney",
+    ]
+    assert stock_stream.providers[0].priority == 1
+    assert stock_stream.providers[-1].get("min_poll_interval") == 60.0
+
+    index_stream = cfg.get_stream("aindex.snapshot")
+    assert index_stream is not None
+    assert index_stream.table == "aindex.snapshot"
+    assert index_stream.calendar == "cn_stock"
+    assert len(index_stream.providers) == 5
+    assert index_stream.providers[0].name == "sina"
+
+
+def test_ashare_snapshot_frame_to_dict():
+    """测试 A 股个股快照帧序列化与字段展平 (对齐 ashare.snapshot)"""
+    frame = AShareSnapshotFrame(
+        symbol="sh.600000",
+        timestamp=1764034260000,
+        datetime="2026-11-24 09:31:00",
+        date="2026-11-24",
+        time="09:31:00",
+        price=10.69,
+        open=10.62,
+        high=10.75,
+        low=10.45,
+        close=10.69,
+        pre_close=10.75,
+        volume=1250000.0,
+        amount=13320000.0,
+        bids=[(10.68, 500.0), (10.67, 300.0)],
+        asks=[(10.69, 400.0), (10.70, 600.0)],
+        high_limit=11.83,
+        low_limit=9.68,
+    )
+    d = frame.to_dict()
+    assert d["symbol"] == "sh.600000"
+    assert d["price"] == 10.69
+    assert d["bid1"] == 10.68
+    assert d["bid_vol1"] == 500.0
+    assert d["bid3"] == 0.0
+    assert d["high_limit"] == 11.83
+    assert d["low_limit"] == 9.68
+
+
+def test_aindex_snapshot_frame_to_dict():
+    """测试 A 股指数快照帧序列化 (对齐 aindex.snapshot)"""
+    frame = AIndexSnapshotFrame(
+        symbol="sh.000001",
+        timestamp=1764034260000,
+        datetime="2026-11-24 09:31:00",
+        date="2026-11-24",
+        time="09:31:00",
+        price=3380.50,
+        open=3375.20,
+        high=3385.10,
+        low=3370.00,
+        close=3380.50,
+        pre_close=3372.00,
+        volume=450000000.0,
+        amount=620000000000.0,
+    )
+    d = frame.to_dict()
+    assert d["symbol"] == "sh.000001"
+    assert d["price"] == 3380.50
+    assert d["volume"] == 450000000.0
+    assert d["amount"] == 620000000000.0
+    assert "bid1" not in d
+    assert "high_limit" not in d
+
+
+def test_cli_living_commands(config_dir):
+    """测试 CLI 挂载与命令执行"""
+    yaml_path = config_dir / "living.yaml"
+
+    # 1. 帮助命令
+    result = runner.invoke(app, ["living", "--help"])
+    assert result.exit_code == 0
+    assert "Living 实时行情数据服务命令组" in result.output
+
+    # 2. probe 测试
+    result_probe = runner.invoke(app, ["living", "probe", "--config", str(yaml_path)])
+    assert result_probe.exit_code == 0
+    assert "启动数据源探针健康检测" in result_probe.output
+    assert "ashare.snapshot" in result_probe.output
+    assert "aindex.snapshot" in result_probe.output

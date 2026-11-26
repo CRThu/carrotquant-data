@@ -1,0 +1,313 @@
+# CarrotQuant Living 实时数据守护模块开发与使用指南 (living.md)
+
+`living` 是 `carrotquant-data` 子系统下**面向实盘交易与日内高频行情的通用多模态数据采集、广播与分级落盘守护进程 (Daemon)**。
+
+本文档详细说明 `living` 模块的系统架构、配置规范、数据帧物理对齐、存储生命周期以及 CLI 控制台操作。
+
+---
+
+## 目录
+- [一、系统架构与设计哲学](#一系统架构与设计哲学)
+- [二、配置文件契约规范 (living.yaml)](#二配置文件契约规范-livingyaml)
+- [三、核心内存数据帧 (Frame) 与存储表对齐](#三核心内存数据帧-frame-与存储表对齐)
+- [四、存储生命周期与二级落盘机制](#四存储生命周期与二级落盘机制)
+- [五、断路器与驱动顺位回退机制](#五断路器与驱动顺位回退机制)
+- [六、通信协议 (CarrotQuant Realtime Protocol v1)](#六通信协议-carrotquant-realtime-protocol-v1)
+- [七、CLI 命令行控制台使用手册](#七cli-命令行控制台使用手册)
+
+---
+
+## 一、系统架构与设计哲学
+
+传统批量数据同步专注于盘后历史清洗与 EOD 归档。`living` 模块则专注于**盘中低延迟采集与分级落盘**：
+
+1. **显式日历复用与约定优于配置 (Calendar Explicit Reuse & Conventions)**：
+   * 各市场的交易日历（如 A 股日历 `cn_stock` 包含交易日比对源与 `09:30-11:30, 13:00-15:00` 开盘时段）在顶层 `calendars` 单点权威定义（SSOT）；
+   * 各数据流通道显式声明 `calendar: cn_stock` 进行复用，彻底消灭每个通道重复手写开盘时段，杜绝黑盒隐式逻辑；
+   * 工业级参数（如 3s 采样、10m 微批分块、15:05 盘后归档、2次连续失败顺位回退）全部作为内置默认值，支持在 YAML 中按需显式覆写。
+2. **渐进式披露与多源双模态 (Progressive Disclosure)**：
+   * 行情驱动与日历校验源均支持纯字符串简写（如 `providers: [eastmoney, tencent, sina]`，`sources: [szse, baostock]`）；
+   * 需要专业柜台连接参数（如 OpenCTP）或独立调优（如 `timeout: 2s`, `batch_size: 500`, `retry: 3`）的源支持就地展开为字典配置，无缝兼顾极简与专业扩展。
+3. **内存极致紧凑与强类型边界**：
+   * 采用 Python `@dataclass(slots=True)` 消除实例动态字典 `__dict__`，节省 50%+ 内存并提速属性访问；
+   * 杜绝弱类型动态字典反模式，所有快照与目标 Parquet 表的 Schema 保持 1:1 强类型物理映射。
+4. **局部自包含二级落盘**：
+   * 盘中毫秒级增量暂存至表内隐藏微批目录（`.staging/`）；
+   * 盘后定时原子合并压缩归档，兼顾盘中零丢数据与盘后单文件高效读取。
+5. **纯 WebSocket 实时网关 (CarrotQuant Realtime Protocol v1)**：
+   * 通过 `server.ws`（默认 `ws://127.0.0.1:8765/ws`）提供多表订阅推流、按需单次点查（`snapshot`）、健康诊断（`health`）与可选 Token 握手鉴权（`Authorization: Bearer <token>` 或 `?token=<token>`），按目标表完整 Schema 无损透传。
+
+---
+
+## 二、配置文件契约规范 (living.yaml)
+
+配置文件单一事实来源（SSOT）位于 `config/living.yaml`。
+
+### 1. 显式复用与自解释结构示例
+
+```yaml
+living:
+  # WebSocket 实时服务配置 (CarrotQuant Realtime Protocol v1 - Pure WS)
+  server:
+    ws: "ws://127.0.0.1:8765/ws"
+    # token: null                   # 可选鉴权令牌 (Header Authorization: Bearer <token> 或 ?token=<token>)
+
+  # 市场交易日历定义库 (统筹各市场交易日比对源与日内开盘时段)
+  calendars:
+    cn_stock:
+      file: "config/trade_calendar.json"
+      update_at: "08:30"
+      sources:
+        - szse
+        - baostock
+      sessions:
+        - "09:30-11:30"
+        - "13:00-15:00"
+
+  # 标的代码池定义库 (每日盘前全量发现与缓存，供 streams 显式复用)
+  symbols:
+    cn_ashare:
+      kind: "ashare"
+      file: "config/symbols_ashare.json"
+      update_at: "09:15"
+      sources:
+        - eastmoney
+        - sina
+
+    cn_aindex:
+      kind: "aindex"
+      file: "config/symbols_aindex.json"
+      update_at: "09:15"
+      sources:
+        - sina
+        - eastmoney
+
+  # 源级共享限流策略定义库 (按源名自动匹配，或通过 limiter 字段显式引用)
+  limiters:
+    eastmoney:
+      concurrency: 1
+      min_interval: 1.0
+      jitter: [0.1, 0.5]
+      rpm: 45
+
+  # 实时数据流通道定义 (Streams)
+  streams:
+    # 1. A 股个股连续快照流 (当前核心)
+    - table: ashare.snapshot
+      calendar: cn_stock              # 显式复用 cn_stock 交易日历 (日历 + 开盘时段)
+      symbols: cn_ashare              # 显式复用 cn_ashare 标的代码池
+      # 报价驱动顺位列表 (书写顺序即为顺位优先级，第一个为主力源)
+      # 东财单请求限流由 limiters.eastmoney 控制，min_poll_interval 为单流整轮冷却
+      providers:
+        - tencent
+        - sina
+        - wallstreetcn
+        - xueqiu
+        - name: eastmoney
+          min_poll_interval: 60.0
+
+      # --- [如需针对特定源微调，原生支持字典展开] ---
+      # providers:
+      #   - tencent
+      #   - name: sina
+      #     timeout: 2s
+      #     batch_size: 800
+
+      # --- [可选高级参数，未声明时自动采用以下默认值] ---
+      # interval: 3s                  # 采样轮询周期，默认 3s
+      # flush:
+      #   chunk: 10m                  # 盘中微批分块暂存周期，默认 10m
+      #   archive: "15:05"            # 盘后终局原子合并归档触发时间，默认 15:05
+      # fallback:
+      #   max_failures: 2             # 连续失败切换顺位阈值，默认 2
+      #   health_check: 30s           # 断路器探测主力源恢复的心跳间隔，默认 30s
+
+    # 2. A 股大盘与行业指数连续快照流 (当前核心)
+    - table: aindex.snapshot
+      calendar: cn_stock              # 显式复用 cn_stock 交易日历
+      symbols: cn_aindex              # 显式复用 cn_aindex 标的代码池
+      providers:
+        - sina
+        - tencent
+        - wallstreetcn
+        - xueqiu
+        - name: eastmoney
+          min_poll_interval: 60.0
+      # interval: 3s
+```
+
+### 2. 字段详细契约表
+
+| 字段路径 | 类型 | 缺省默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `living.server.ws` | `string` | `"ws://127.0.0.1:8765/ws"` | WebSocket 服务完整地址（自动解析 `host`、`port`、`ws_path`）。 |
+| `living.server.token` | `string \| null` | `null` | 可选握手鉴权令牌（支持 `Authorization: Bearer <token>` 或 `?token=<token>`）。 |
+| `living.calendars` | `dict` | `{"cn_stock": ...}` | 市场交易日历定义库（统筹交易日历与交易时段）。 |
+| `calendars.<key>.file` | `string` | `"config/trade_calendar.json"` | 本地日历缓存文件路径。 |
+| `calendars.<key>.update_at` | `string \| null` | `"08:30"` | 每日定时刷新时间（`HH:MM`）；设为 `null` 关闭自动更新。 |
+| `calendars.<key>.sources` | `list` | `["szse", "baostock"]` | 日历顺位回退源列表（书写顺序即优先级）。支持字符串或字典展开混写。 |
+| `calendars.<key>.sessions` | `list` | `["09:30-11:30", "13:00-15:00"]` | 开盘交易时段列表，支持自动跨日判定。 |
+| `calendars.<key>.timezone` | `string` | `"Asia/Shanghai"` | 所属市场时区（国内市场为 `Asia/Shanghai`，美股为 `America/New_York`）。 |
+| `living.symbols` | `dict` | `{}` | 标的代码池定义库（全市场代码发现与本地缓存）。 |
+| `symbols.<key>.kind` | `string` | `"ashare"` | 标的类别标识（如 `ashare`、`aindex`）。 |
+| `symbols.<key>.file` | `string` | `"config/symbols.json"` | 本地标的池缓存文件路径。 |
+| `symbols.<key>.update_at` | `string \| null` | `"09:15"` | 每日全量刷新时间（`HH:MM`）；超 7 天未更新视为缓存失效。 |
+| `symbols.<key>.sources` | `list` | `[]` | 标的池顺位发现数据源列表。 |
+| `living.limiters` | `dict` | `{}` | 源级共享限流策略库（按源名自动匹配或由 `limiter` 字段引用）。 |
+| `limiters.<key>.concurrency` | `int \| null` | `null` | 最大并发请求数。 |
+| `limiters.<key>.min_interval` | `float` | `0.0` | 相邻请求最小间隔（秒）。 |
+| `limiters.<key>.jitter` | `tuple[float, float]` | `(0.0, 0.0)` | 随机附加抖动区间（秒）。 |
+| `limiters.<key>.rpm` | `int \| null` | `null` | 60s 滑动窗口最大请求数。 |
+| `living.streams` | `list` | `[]` | 实时行情流定义列表。 |
+| `streams[].table` | `string` | **必填** | 目标物理存储表标识（如 `ashare.snapshot`, `aindex.snapshot`）。 |
+| `streams[].calendar` | `string` | `"cn_stock"` | 显式绑定的市场交易日历标识（对应 `calendars` 中的键）。 |
+| `streams[].symbols` | `string \| null` | `null` | 显式绑定的标的代码池标识（对应 `symbols` 中的键）。 |
+| `streams[].providers` | `list` | `[]` | 数据源顺位列表。支持字符串或展开字典混写，顺序即为优先级。 |
+| `streams[].interval` | `string` | `"3s"` | 轮询采样周期。支持人性化时间字符串（如 `3s`, `1s`）或浮点数。 |
+| `streams[].flush.chunk` | `string` | `"10m"` | 盘中微批写入 `.staging/` 的刷新周期（Phase 4 规划）。 |
+| `streams[].flush.archive` | `string` | `"15:05"` | 每日收盘后触发 `.staging` 原子合并归档为单文件的挂钟时间（Phase 4 规划）。 |
+| `streams[].fallback.max_failures` | `int` | `2` | 主力源连续请求失败触发顺位回退的容错阈值。 |
+| `streams[].fallback.health_check` | `string` | `"30s"` | 降级期间断路器心跳探测主力源是否恢复的间隔。 |
+
+### 3. 日历源与行情驱动展开范例
+
+#### (1) 日历源展开 (sources)
+```yaml
+sources:
+  - szse                              # 纯字符串简写，使用默认抓取参数
+  - name: baostock                    # 展开覆盖连接超时与重试参数
+    timeout: 5s
+    retry: 3
+```
+
+#### (2) 行情驱动源展开 (providers)
+```yaml
+providers:
+  - eastmoney                         # 纯字符串简写，内部常量自包含
+  - name: tencent                     # 展开覆盖通用通信参数
+    timeout: 2s
+    batch_size: 500
+  - name: openctp                     # 展开专有柜台认证参数 (extra='allow' 自动透传)
+    front_url: "tcp://180.168.146.187:10131"
+    broker_id: "9999"
+    user: "my_user"
+    password: "pwd"
+```
+
+---
+
+## 三、核心内存数据帧 (Frame) 与存储表对齐
+
+为保证量化回测与实盘数据的纯净性，系统对**个股**与**指数**进行严格物理隔离：
+
+### 1. A 股个股快照 (`AShareSnapshotFrame` ➔ `ashare.snapshot`)
+包含个股特有的五档买卖盘口与涨跌停价，直接构造单字典，1:1 对齐 Parquet 列：
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `symbol` | `string` | 标的代码（如 `sh.600000`） |
+| `datetime` | `string` | ISO8601 带时区偏移字符串（如 `2026-11-24T09:31:00.000+08:00`） |
+| `timestamp`| `int64`  | UTC-0 毫秒时间戳 |
+| `date`, `time` | `string` | 挂钟日期与时间 |
+| `price`, `open`, `high`, `low`, `close`, `pre_close` | `float64` | 最新价与基准量价 |
+| `volume`, `amount` | `float64` | 今日累计成交量（手）与成交额（元） |
+| `bid1` ~ `bid5`, `bid_vol1` ~ `bid_vol5` | `float64` | 买一至买五档位价格与量 |
+| `ask1` ~ `ask5`, `ask_vol1` ~ `ask_vol5` | `float64` | 卖一至卖五档位价格与量 |
+| `high_limit`, `low_limit` | `float64` | 今日涨停价与跌停价 |
+
+### 2. A 股指数快照 (`AIndexSnapshotFrame` ➔ `aindex.snapshot`)
+指数属于统计点位，**无买卖订单簿盘口与涨跌停限制**。存储表杜绝假盘口数据，仅保留纯净时序字段：
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `symbol` | `string` | 指数代码（如 `sh.000001` 上证指数） |
+| `datetime`, `timestamp`, `date`, `time` | - | 时间维度字段 |
+| `price`, `open`, `high`, `low`, `close`, `pre_close` | `float64` | 指数最新点位与开高低收基准 |
+| `volume`, `amount` | `float64` | 全市场成分股汇总成交量（手）与成交额（元） |
+
+---
+
+## 四、存储生命周期与二级落盘机制
+
+高频行情如果盘中每次请求都落盘，会导致极高的 IO 碎片；如果全存内存，进程异常退出会导致数据丢失。系统采用**局部二级分层持久化**保障“零数据丢失”与“高效存储”：
+
+```
+data/parquet/
+├── ashare.snapshot/
+│   └── year=2026/
+│       └── month=11/
+│           ├── .staging/                        # 盘中微批隐藏暂存区
+│           │   └── date=20261124/
+│           │       ├── chunk_0940.parquet       # 每 10 分钟写入一块 (~9.6MB)
+│           │       ├── chunk_0950.parquet
+│           │       └── chunk_1500.parquet
+│           └── data_20261124.parquet            # 15:05 原子归档终局单文件 (ZSTD-7)
+│
+└── aindex.snapshot/
+    └── year=2026/
+        └── month=11/
+            ├── .staging/
+            └── data_20261124.parquet
+```
+
+1. **盘中微批暂存 (Intraday Staging)**：
+   * 内存维护最新快照状态；
+   * 每隔 `flush.chunk`（默认 10 分钟），将增量快照极速刷盘写入 `.staging/date=YYYYMMDD/chunk_HHMM.parquet`（耗时仅 ~20ms）；
+   * 进程收到 `SIGINT` 或正常退出时，触发强制 Flush，保证零数据丢失。
+2. **盘后原子归档 (EOD Compaction)**：
+   * 到达 `flush.archive`（默认 15:05），后台触发原子归档；
+   * 读取当日所有分块，排序去重后以 ZSTD Level 7 紧凑写入 `data_YYYYMMDD.parquet`；
+   * 校验无误后安全清除临时 `.staging/date=YYYYMMDD/` 目录，杜绝文件冗余。
+
+---
+
+## 五、断路器与驱动顺位回退机制
+
+针对公网与专线数据源的网络波动，采用**极简线性顺位回退与心跳探针机制 (Fallback)**：
+
+1. **单一活动源原则**：
+   * 正常情况下 100% 信任第一顺位主力源（如 `eastmoney`）；
+2. **毫秒级顺位回退**：
+   * 若主力源连续调用失败达到 `fallback.max_failures`（默认 2 次），断路器熔断，立即毫秒级顺位回退到第二顺位源（如 `tencent`）；
+3. **静默心跳探测与自动复归**：
+   * 在降级运行期间，后台探针以 `fallback.health_check`（默认 30s）周期向主力源发起轻量 Canary Ping；
+   * 一旦探测到主力源网络恢复正常，自动平滑切回主力源。
+
+---
+
+## 六、通信协议 (CarrotQuant Realtime Protocol v1 - Pure WebSocket)
+
+对外在 `server.ws`（默认 `ws://127.0.0.1:8765/ws`）提供统一纯 WebSocket 长连接入口，支持可选 Token 握手鉴权（Header `Authorization: Bearer <token>` 或 `?token=<token>`），按操作指令复用同一通道：
+
+| 上行操作 (`op`) | 下行响应/推送 (`type`) | 说明 |
+| :--- | :--- | :--- |
+| `subscribe` | `ack` + `snapshot` / `status` | 支持 `tables`（或 `["*"]`）、`symbols`、`interval_ms`（`0` 为每帧即时推流，默认 `3000`） |
+| `unsubscribe` | `ack` | 取消指定表或全部（`["*"]`）订阅推流 |
+| `snapshot` | `snapshot` | 按 `table`（单表）或 `tables`（多表 `results` 字典）执行一次性截面点查，与 `/api/v1/query` 历史查询正交 |
+| `health` | `health` | 返回服务状态、版本、在线 WS 客户端数、运行时长及各流当前活跃源统计 |
+| `ping` | `pong` | 心跳保活探测 |
+
+> 协议下发的 `columns` 与上表 `AShareSnapshotFrame`（35 列）/ `AIndexSnapshotFrame`（13 列）保持 1:1 完整对齐（统一返回 `columns` + 二维 `data` 矩阵），不裁剪五档盘口或时间字段；慢消费者采用有界队列（默认 32 帧）优先丢弃最旧未发快照，保障最新行情不堆积 OOM。详细报文示例见根目录 [LIVING_DESIGN.md](../LIVING_DESIGN.md)。
+
+---
+
+## 七、CLI 命令行控制台使用手册
+
+`living` 命令挂载于 `cqdata` 根命令下：
+
+```bash
+# 查看命令帮助
+uv run cqdata living --help
+
+# 1. 前台启动实时守护进程 (加载默认 config/living.yaml)
+uv run cqdata living run
+
+# 指定配置文件、流过滤、WS 地址或鉴权覆写
+uv run cqdata living run -c config/living.yaml -s ashare.snapshot --ws ws://127.0.0.1:8765/ws --token secret
+
+# 2. 执行所有配置数据源的连通性与健康探针检测
+uv run cqdata living probe
+
+# 3. 查看当前配置与流状态摘要
+uv run cqdata living status
+```

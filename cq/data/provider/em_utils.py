@@ -44,12 +44,20 @@ PUSH2_URLS = [
     "https://push2.eastmoney.com/weblogin/api/qt/clist/get",
     "https://push2.eastmoney.com/api/qt/clist/get",
 ]
+PUSH2_ULIST_URLS = [
+    "https://push2.eastmoney.com/webguest/api/qt/ulist.np/get",
+    "https://push2.eastmoney.com/weblogin/api/qt/ulist.np/get",
+    "https://push2.eastmoney.com/api/qt/ulist.np/get",
+]
+EM_REFERER = "https://quote.eastmoney.com/center/gridlist.html"
+EM_UT = "fa5fd1943c7b386f172d6893dbfba10b"
 
 # ---------------------------------------------------------------------------
 # 东财防封：TLS 指纹 + 节流 + 自动重试
 # ---------------------------------------------------------------------------
 
-_MIN_INTERVAL = float(os.environ.get("EM_MIN_INTERVAL", "1.0"))
+EM_MIN_INTERVAL = float(os.environ.get("EM_MIN_INTERVAL", "1.0"))
+_MIN_INTERVAL = EM_MIN_INTERVAL
 _MAX_RETRIES = int(os.environ.get("MAX_RETRIES", "3"))
 _last_call = [0.0]
 
@@ -59,7 +67,8 @@ _SESSION.headers.update({
     "Accept-Language": "zh-CN,zh;q=0.9",
 })
 # 代理：优先读环境变量 EM_PROXY，否则走系统代理
-_EM_PROXY = os.environ.get("EM_PROXY", "")
+EM_PROXY = os.environ.get("EM_PROXY", "")
+_EM_PROXY = EM_PROXY
 if _EM_PROXY:
     _SESSION.proxies = {"http": _EM_PROXY, "https": _EM_PROXY}
 

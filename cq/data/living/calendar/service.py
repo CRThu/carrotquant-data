@@ -1,0 +1,307 @@
+"""
+cq/data/living/calendar/service.py
+
+交易日历顺位回退更新、原子化本地 JSON 缓存与 O(1) 内存时段判定服务。
+遵循单一活动源原则：按配置顺位依次请求，主力源成功即采信返回，异常时自动顺位回退。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from bisect import bisect_left, bisect_right
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Set, Union
+from zoneinfo import ZoneInfo
+
+from loguru import logger
+
+from cq.data.living.calendar.base import BaseCalendarSource
+from cq.data.living.calendar.sources import CalendarSourceRegistry
+from cq.data.living.config.models import CalendarConfig
+from cq.data.living.utils import atomic_write_json, should_refresh_daily_cache
+from cq.data.utils.time_utils import ts_to_iso
+
+
+class TradeCalendarService:
+    """
+    通用市场交易日历服务：
+    - sync(): 严格遵循 CalendarConfig.sources 优先级顺位拉取，成功即止，故障时自动顺位回退，并原子落盘至本地 JSON；
+    - 运行期纯内存 O(1) 查询交易日与开盘时段 (支持跨日夜盘与多时区)。
+    """
+
+    def __init__(
+        self,
+        config: Optional[CalendarConfig] = None,
+        *,
+        sources: Optional[Sequence[BaseCalendarSource]] = None,
+        market: str = "cn_stock",
+        refresh_retry_seconds: float = 300.0,
+    ):
+        self.config = config or CalendarConfig()
+        self.market = market
+        self._tz = ZoneInfo(self.config.timezone)
+        self._explicit_sources = list(sources) if sources is not None else None
+        self._refresh_retry_seconds = max(0.0, float(refresh_retry_seconds))
+        self._last_refresh_attempt_mono: Optional[float] = None
+        self._trading_days_set: Set[str] = set()
+        self._trading_days_sorted: List[str] = []
+        self._covered_start: Optional[str] = None
+        self._covered_end: Optional[str] = None
+        self._active_source: Optional[str] = None
+        self._updated_at: Optional[str] = None
+
+    @property
+    def cache_path(self) -> Path:
+        return Path(self.config.file)
+
+    @property
+    def trading_days(self) -> List[str]:
+        return list(self._trading_days_sorted)
+
+    @property
+    def active_source(self) -> Optional[str]:
+        return self._active_source
+
+    def _set_trading_days(
+        self,
+        days: Sequence[str],
+        *,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+    ) -> None:
+        sorted_days = sorted({str(d).strip() for d in days if str(d).strip()})
+        self._trading_days_sorted = sorted_days
+        self._trading_days_set = set(sorted_days)
+        self._covered_start = start_date or (sorted_days[0] if sorted_days else None)
+        self._covered_end = end_date or (sorted_days[-1] if sorted_days else None)
+
+    def load(self) -> bool:
+        """从本地 JSON 缓存载入交易日历；文件不存在时返回 False。"""
+        path = self.cache_path
+        if not path.is_file():
+            return False
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        days = data.get("trading_days") or []
+        self._active_source = data.get("source")
+        self._updated_at = data.get("updated_at")
+        self._set_trading_days(
+            days,
+            start_date=data.get("start_date"),
+            end_date=data.get("end_date"),
+        )
+        return True
+
+    def _is_within_coverage(self, now: Optional[datetime] = None) -> bool:
+        """检查当前日期是否处于已加载日历的 ``[start_date, end_date]`` 覆盖范围内。"""
+        if not (self._trading_days_sorted and self._covered_start and self._covered_end):
+            return False
+        today_str = self._to_date_str(now)
+        return self._covered_start <= today_str <= self._covered_end
+
+    def is_cache_valid(self, now: Optional[datetime] = None) -> bool:
+        """判断本地日历缓存是否有效（非空且覆盖当前日期）。"""
+        return self._is_within_coverage(now=now)
+
+    def needs_refresh(self, now: Optional[datetime] = None) -> bool:
+        """基于覆盖区间与 update_at 判断本地日历缓存是否需要执行刷新。"""
+        if not self._is_within_coverage(now=now):
+            return True
+        return should_refresh_daily_cache(
+            self._updated_at,
+            self.config.update_at,
+            self.config.timezone,
+            now=now,
+        )
+
+    async def ensure_ready(self, *, save: bool = True, now: Optional[datetime] = None) -> bool:
+        """
+        确保本地日历已加载且在有效期内；需要刷新时自动执行同步，返回是否触发了同步。
+        无有效缓存或已超出覆盖范围时，全源失败直接抛错；有效期内例行刷新失败打 error 日志并按冷却间隔重试。
+        """
+        if not self._trading_days_sorted:
+            self.load()
+        has_valid_cache = self.is_cache_valid(now=now)
+        if not (self.needs_refresh(now=now) or not has_valid_cache):
+            return False
+
+        now_mono = time.monotonic()
+        if (
+            has_valid_cache
+            and self._last_refresh_attempt_mono is not None
+            and (now_mono - self._last_refresh_attempt_mono) < self._refresh_retry_seconds
+        ):
+            return False
+
+        self._last_refresh_attempt_mono = now_mono
+        try:
+            await self.sync(save=save)
+            self._last_refresh_attempt_mono = None
+            return True
+        except Exception as exc:
+            if not has_valid_cache:
+                raise
+            logger.error(
+                f"[Calendar:{self.market}] 例行刷新失败，继续沿用本地旧缓存 "
+                f"(将在 {self._refresh_retry_seconds:.0f}s 后重试): {exc}"
+            )
+            return False
+
+    async def sync(
+        self,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        *,
+        save: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        按配置顺位优先级依次请求日历源；首个健康返回非空结果即采信并停止继续请求。
+        默认拉取当前年份全年 ('YYYY-01-01' 至 'YYYY-12-31')。
+        """
+        now_local = datetime.now(self._tz)
+        s_date = start_date or f"{now_local.year:04d}-01-01"
+        e_date = end_date or f"{now_local.year:04d}-12-31"
+
+        if self._explicit_sources is not None:
+            ordered_sources = list(self._explicit_sources)
+            should_close = False
+        else:
+            sorted_cfgs = sorted(self.config.sources, key=lambda c: c.priority)
+            ordered_sources = [CalendarSourceRegistry.create(cfg) for cfg in sorted_cfgs]
+            should_close = True
+
+        if not ordered_sources:
+            raise ValueError("CalendarConfig.sources must not be empty")
+
+        errors: List[str] = []
+        chosen_name: Optional[str] = None
+        chosen_map: Dict[str, bool] = {}
+
+        for src in ordered_sources:
+            try:
+                if should_close:
+                    async with src:
+                        day_map = await src.fetch_range(s_date, e_date)
+                else:
+                    day_map = await src.fetch_range(s_date, e_date)
+
+                if not day_map:
+                    raise RuntimeError("Empty calendar response")
+
+                chosen_name = src.name
+                chosen_map = day_map
+                break
+            except Exception as exc:
+                errors.append(f"{src.name}: {exc}")
+                logger.warning(f"[Calendar] 源 '{src.name}' 拉取失败，尝试下一顺位备源: {exc}")
+
+        if chosen_name is None:
+            raise RuntimeError(f"All calendar sources failed: {errors}")
+
+        self._active_source = chosen_name
+        trading_days = [d for d, is_open in sorted(chosen_map.items()) if is_open]
+        self._set_trading_days(trading_days, start_date=s_date, end_date=e_date)
+
+        updated_at = ts_to_iso(
+            int(datetime.now(self._tz).timestamp() * 1000),
+            self.config.timezone,
+        )
+        self._updated_at = updated_at
+        payload = {
+            "version": 1,
+            "market": self.market,
+            "timezone": self.config.timezone,
+            "updated_at": updated_at,
+            "source": chosen_name,
+            "start_date": s_date,
+            "end_date": e_date,
+            "total_trading_days": len(trading_days),
+            "trading_days": trading_days,
+        }
+        if save:
+            atomic_write_json(self.cache_path, payload)
+        return payload
+
+    def _to_date_str(self, target: Optional[Union[date, datetime, str]]) -> str:
+        if target is None:
+            return datetime.now(self._tz).strftime("%Y-%m-%d")
+        if isinstance(target, datetime):
+            dt = target.astimezone(self._tz) if target.tzinfo else target.replace(tzinfo=self._tz)
+            return dt.strftime("%Y-%m-%d")
+        if isinstance(target, date):
+            return target.strftime("%Y-%m-%d")
+        return str(target).strip()[:10]
+
+    def is_trading_day(self, target: Optional[Union[date, datetime, str]] = None) -> bool:
+        """O(1) 判断目标日期是否为交易日。"""
+        return self._to_date_str(target) in self._trading_days_set
+
+    def is_in_session(self, dt: Optional[datetime] = None) -> bool:
+        """
+        判断给定时刻是否处于配置开盘时段内 (支持跨日夜盘)。
+        - 常规时段 (start <= end): 要求当日是交易日且 start <= time <= end；
+        - 跨日夜盘 (end < start):
+          - time >= start: 要求当日是交易日；
+          - time <= end: 要求前一个自然日是交易日 (夜盘延续)。
+        """
+        if dt is None:
+            local_dt = datetime.now(self._tz)
+        elif dt.tzinfo is None:
+            local_dt = dt.replace(tzinfo=self._tz)
+        else:
+            local_dt = dt.astimezone(self._tz)
+
+        today_str = local_dt.strftime("%Y-%m-%d")
+        prev_str = (local_dt.date() - timedelta(days=1)).strftime("%Y-%m-%d")
+        cur_time = local_dt.strftime("%H:%M:%S")
+
+        for sess in self.config.parsed_sessions:
+            if not sess.cross_midnight:
+                if today_str in self._trading_days_set and sess.start <= cur_time <= sess.end:
+                    return True
+            else:
+                if cur_time >= sess.start and today_str in self._trading_days_set:
+                    return True
+                if cur_time <= sess.end and prev_str in self._trading_days_set:
+                    return True
+        return False
+
+    def get_trading_days(
+        self,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+    ) -> List[str]:
+        """按可选起止日期过滤返回已加载的交易日列表。"""
+        days = self._trading_days_sorted
+        if start_date:
+            idx = bisect_left(days, start_date)
+            days = days[idx:]
+        if end_date:
+            idx = bisect_right(days, end_date)
+            days = days[:idx]
+        return list(days)
+
+    def get_next_trading_day(
+        self,
+        target: Optional[Union[date, datetime, str]] = None,
+    ) -> Optional[str]:
+        """返回严格晚于 target 的下一个交易日。"""
+        d_str = self._to_date_str(target)
+        idx = bisect_right(self._trading_days_sorted, d_str)
+        if idx < len(self._trading_days_sorted):
+            return self._trading_days_sorted[idx]
+        return None
+
+    def get_prev_trading_day(
+        self,
+        target: Optional[Union[date, datetime, str]] = None,
+    ) -> Optional[str]:
+        """返回严格早于 target 的上一个交易日。"""
+        d_str = self._to_date_str(target)
+        idx = bisect_left(self._trading_days_sorted, d_str)
+        if idx > 0:
+            return self._trading_days_sorted[idx - 1]
+        return None

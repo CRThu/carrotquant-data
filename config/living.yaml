@@ -1,0 +1,155 @@
+# ==============================================================================
+# CarrotQuant Living 实时数据守护进程配置文件 (SSOT)
+# ==============================================================================
+living:
+  # WebSocket 实时服务配置 (CarrotQuant Realtime Protocol v1 - Pure WS)
+  server:
+    ws: "ws://127.0.0.1:8765/ws"
+    # token: null                   # 可选鉴权令牌 (Header Authorization: Bearer <token> 或 ?token=<token>)
+
+  # ----------------------------------------------------------------------------
+  # 市场交易日历定义库 (统筹各市场日历与开盘时段，供 streams 显式声明复用)
+  # ----------------------------------------------------------------------------
+  calendars:
+    # A 股股票与指数交易日历
+    cn_stock:
+      file: "config/trade_calendar.json"
+      update_at: "08:30"
+      # 日历顺位回退数据源 (书写顺序即优先级，主力源健康时直接采信，异常时顺位回退)
+      sources:
+        - szse
+        - baostock
+
+      # --- [如需针对特定日历源微调参数，原生支持字典展开] ---
+      # sources:
+      #   - szse
+      #   - name: baostock
+      #     timeout: 5s
+      #     retry: 3
+
+      # 开盘时段区间列表
+      sessions:
+        - "09:30-11:30"
+        - "13:00-15:00"
+
+    # [规划待实现] 国内期货交易日历 (复用交易日历，但开盘更早且包含跨日夜盘)
+    # cn_futures:
+    #   file: "config/trade_calendar.json"
+    #   sources:
+    #     - cffex
+    #     - shfe
+    #   sessions:
+    #     - "09:00-10:15"
+    #     - "10:30-11:30"
+    #     - "13:30-15:00"
+    #     - "21:00-02:30" # 自动识别跨日夜盘
+
+    # [规划待实现] 美股交易日历 (独立美股日历与美东时区)
+    # us_stock:
+    #   file: "config/trade_calendar_us.json"
+    #   timezone: "America/New_York"
+    #   sources:
+    #     - nyse
+    #     - nasdaq
+    #   sessions:
+    #     - "09:30-16:00"
+
+  # ----------------------------------------------------------------------------
+  # 标的代码池定义库 (统筹各品种标的列表与每日盘前全量刷新，供 streams 显式复用)
+  # ----------------------------------------------------------------------------
+  symbols:
+    cn_ashare:
+      kind: "ashare"
+      file: "config/symbols_ashare.json"
+      update_at: "09:15"
+      sources:
+        - eastmoney
+        - sina
+
+    cn_aindex:
+      kind: "aindex"
+      file: "config/symbols_aindex.json"
+      update_at: "09:15"
+      sources:
+        - sina
+        - eastmoney
+
+  # ----------------------------------------------------------------------------
+  # 源级共享限流策略定义库 (按源名自动匹配，或通过 limiter 字段显式引用)
+  # ----------------------------------------------------------------------------
+  limiters:
+    eastmoney:
+      concurrency: 1
+      min_interval: 1.0
+      jitter: [0.1, 0.5]
+      rpm: 45
+
+  # ----------------------------------------------------------------------------
+  # 实时行情流通道定义 (Streams)
+  # ----------------------------------------------------------------------------
+  streams:
+    # --------------------------------------------------------------------------
+    # 1. A 股个股连续快照流 (当前核心)
+    # --------------------------------------------------------------------------
+    - table: ashare.snapshot
+      calendar: cn_stock              # 显式复用顶层定义的 cn_stock 交易日历
+      symbols: cn_ashare              # 显式复用顶层定义的 cn_ashare 标的代码池
+      # 报价驱动顺位列表 (书写顺序即优先级)；东财限流由 limiters.eastmoney 控制，min_poll_interval 为单流整轮冷却
+      providers:
+        - tencent
+        - sina
+        - wallstreetcn
+        - xueqiu
+        - name: eastmoney
+          min_poll_interval: 60.0
+
+      # --- [如需针对特定源展开微调参数，原生支持字典展开] ---
+      # providers:
+      #   - tencent
+      #   - name: sina
+      #     timeout: 2s
+      #     batch_size: 800
+
+      # --- [可选高级参数，未声明时自动采用以下默认值] ---
+      # interval: 3s                  # 采样轮询周期，默认 3s
+      # flush:
+      #   chunk: 10m                  # 盘中微批分块暂存周期，默认 10m
+      #   archive: "15:05"            # 盘后终局原子合并归档触发时间，默认 15:05
+      # fallback:
+      #   max_failures: 2             # 连续失败切换顺位阈值，默认 2
+      #   health_check: 30s           # 断路器探测主力源恢复的心跳间隔，默认 30s
+
+    # --------------------------------------------------------------------------
+    # 2. A 股大盘与行业指数连续快照流 (当前核心)
+    # --------------------------------------------------------------------------
+    - table: aindex.snapshot
+      calendar: cn_stock              # 显式复用 cn_stock 交易日历
+      symbols: cn_aindex              # 显式复用 cn_aindex 标的代码池
+      providers:
+        - sina
+        - tencent
+        - wallstreetcn
+        - xueqiu
+        - name: eastmoney
+          min_poll_interval: 60.0
+      # interval: 3s
+
+    # --------------------------------------------------------------------------
+    # 3. [规划待实现] A 股场内基金与 ETF 快照流
+    # --------------------------------------------------------------------------
+    # - table: aetf.snapshot
+    #   calendar: cn_stock
+    #   providers:
+    #     - eastmoney
+    #     - tencent
+    #     - sina
+    #   interval: 3s
+
+    # --------------------------------------------------------------------------
+    # 4. [规划待实现] 国内商品与股指期货行情流 (复用 cn_futures 日历)
+    # --------------------------------------------------------------------------
+    # - table: cfutures.snapshot
+    #   calendar: cn_futures
+    #   providers:
+    #     - openctp
+    #   interval: 1s

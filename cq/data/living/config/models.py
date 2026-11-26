@@ -1,0 +1,353 @@
+"""
+cq/data/living/config/models.py
+
+Living 模块强类型配置模型体系 (Pydantic v2)。
+严格遵循约定优于配置与单一事实来源 (SSOT) 原则，零冗余兼容垫片。
+"""
+
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple, Union
+from urllib.parse import urlsplit
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from cq.data.living.utils import parse_update_at
+
+
+def parse_duration(val: Union[str, float, int]) -> float:
+    """
+    解析人性化时间跨度字符串为秒数浮点数。
+    支持 '3s', '10m', '1h' 或纯数字。
+    """
+    if isinstance(val, (int, float)):
+        return float(val)
+    s = str(val).strip().lower()
+    if s.endswith("ms"):
+        return float(s[:-2]) / 1000.0
+    elif s.endswith("s"):
+        return float(s[:-1])
+    elif s.endswith("m"):
+        return float(s[:-1]) * 60.0
+    elif s.endswith("h"):
+        return float(s[:-1]) * 3600.0
+    return float(s)
+
+
+class SessionItem(BaseModel):
+    """单一时段区间解析对象"""
+    start: str
+    end: str
+    cross_midnight: bool = False
+
+
+def parse_session(s: str) -> SessionItem:
+    """
+    解析字符串时段区间 (如 '09:30-11:30' 或 '21:00-02:30')。
+    """
+    parts = s.split("-")
+    start = parts[0].strip()
+    end = parts[1].strip()
+    if len(start) == 5:
+        start += ":00"
+    if len(end) == 5:
+        end += ":00"
+    return SessionItem(start=start, end=end, cross_midnight=(end < start))
+
+
+class SourceItemConfig(BaseModel):
+    """
+    元数据顺位数据源配置（供 calendars 与 symbols 共用）。
+    支持纯字符串简写或展开为带有专有参数的字典对象。
+    """
+    name: str = Field(..., description="数据源标识 (如 szse, baostock, eastmoney, sina)")
+    priority: int = Field(default=1, ge=1, description="顺位优先级 (数值越小优先级越高)")
+
+    model_config = ConfigDict(extra="allow")
+
+    def get(self, key: str, default: Any = None) -> Any:
+        """便捷获取专有扩展参数"""
+        if hasattr(self, key):
+            return getattr(self, key)
+        if self.__pydantic_extra__ and key in self.__pydantic_extra__:
+            return self.__pydantic_extra__[key]
+        return default
+
+
+def _normalize_source_items(data: Any) -> Any:
+    """将纯字符串或字典混写的 sources 列表统一归一化为带顺位 priority 的配置项。"""
+    if isinstance(data, dict) and isinstance(data.get("sources"), list):
+        norm = []
+        for idx, s in enumerate(data["sources"]):
+            if isinstance(s, str):
+                norm.append({"name": s, "priority": idx + 1})
+            elif isinstance(s, dict):
+                item = dict(s)
+                if "priority" not in item:
+                    item["priority"] = idx + 1
+                norm.append(item)
+            elif isinstance(s, SourceItemConfig):
+                if "priority" not in s.model_fields_set:
+                    s.priority = idx + 1
+                norm.append(s)
+            else:
+                norm.append(s)
+        data["sources"] = norm
+    return data
+
+
+class CachedSourceConfig(BaseModel):
+    """带本地 JSON 缓存、每日定时刷新 (update_at) 与顺位回退数据源的公共配置基类。"""
+    file: str = Field(..., description="本地缓存文件路径")
+    update_at: Optional[str] = Field(default="08:30", description="每日自动刷新时间 (HH:MM)；设为 null 关闭自动更新")
+    timezone: str = Field(default="Asia/Shanghai", description="所属市场 IANA 时区")
+    sources: List[SourceItemConfig] = Field(default_factory=list, description="顺位回退数据源列表")
+
+    @field_validator("update_at")
+    @classmethod
+    def validate_update_at(cls, value: Optional[str]) -> Optional[str]:
+        return parse_update_at(value)
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_sources(cls, data: Any) -> Any:
+        return _normalize_source_items(data)
+
+
+class CalendarConfig(CachedSourceConfig):
+    """
+    市场交易日历配置。
+    统筹本地日历缓存、顺位回退数据源 (sources) 与日内开盘时段 (sessions)。
+    """
+    file: str = Field(default="config/trade_calendar.json", description="本地日历缓存文件路径")
+    update_at: Optional[str] = Field(default="08:30", description="每日自动刷新时间 (HH:MM)；设为 null 关闭自动更新")
+    sources: List[SourceItemConfig] = Field(
+        default_factory=lambda: [
+            SourceItemConfig(name="szse", priority=1),
+            SourceItemConfig(name="baostock", priority=2),
+        ],
+        description="日历顺位回退数据源列表 (书写顺序即优先级，支持纯字符串与展开字典混写)"
+    )
+    sessions: List[str] = Field(
+        default_factory=lambda: ["09:30-11:30", "13:00-15:00"],
+        description="开盘时段区间列表 (如 ['09:30-11:30', '13:00-15:00'])"
+    )
+
+    @property
+    def parsed_sessions(self) -> List[SessionItem]:
+        """解析为结构化时段对象列表"""
+        return [parse_session(s) for s in self.sessions]
+
+
+class SymbolsConfig(CachedSourceConfig):
+    """
+    标的代码池配置。
+    支持本地缓存与每日盘前顺位发现刷新 (sources)。
+    """
+    kind: str = Field(default="ashare", description="标的类别标识 (如 ashare, aindex)")
+    file: str = Field(default="config/symbols.json", description="本地标的池缓存文件路径")
+    update_at: Optional[str] = Field(default="09:15", description="每日自动刷新时间 (HH:MM)；设为 null 关闭自动更新")
+    sources: List[SourceItemConfig] = Field(default_factory=list, description="标的池顺位发现数据源列表")
+
+
+class ProviderConfig(BaseModel):
+    """
+    单一行情驱动数据源配置。
+    支持基础通信属性与驱动专有扩展参数 (extra='allow')。
+    """
+    name: str = Field(..., description="驱动标识 (如 eastmoney, tencent, sina, openctp)")
+    timeout: Optional[Union[float, str]] = Field(default=None, description="单次请求超时")
+    batch_size: Optional[int] = Field(default=None, ge=1, description="单批打包标的数量 (None 为由驱动内部决定)")
+    priority: int = Field(default=1, ge=1, description="顺位优先级 (数值越小优先级越高)")
+
+    model_config = ConfigDict(extra="allow")
+
+    def get(self, key: str, default: Any = None) -> Any:
+        """便捷获取专有扩展参数"""
+        if hasattr(self, key):
+            return getattr(self, key)
+        if self.__pydantic_extra__ and key in self.__pydantic_extra__:
+            return self.__pydantic_extra__[key]
+        return default
+
+    @property
+    def timeout_seconds(self) -> float:
+        """超时时间转换为秒数"""
+        return parse_duration(self.timeout) if self.timeout is not None else 1.0
+
+
+class FlushConfig(BaseModel):
+    """存储分级落盘周期配置"""
+    chunk: str = Field(default="10m", description="盘中微批分块暂存周期")
+    archive: str = Field(default="15:05", description="盘后原子合并归档触发时间 (HH:MM)")
+
+
+class FallbackConfig(BaseModel):
+    """驱动顺位回退与恢复心跳配置"""
+    max_failures: int = Field(default=2, ge=1, description="连续失败切换阈值")
+    health_check: str = Field(default="30s", description="心跳探测主力源恢复间隔")
+
+    @property
+    def health_check_seconds(self) -> float:
+        """心跳探测周期转换为秒数"""
+        return parse_duration(self.health_check)
+
+
+class StreamConfig(BaseModel):
+    """
+    独立行情流通道配置。
+    物理对应单一目标数据表，显式关联市场交易日历与驱动顺位回退链。
+    """
+    table: str = Field(..., description="目标物理存储表标识 (如 ashare.snapshot, aindex.snapshot)")
+    calendar: str = Field(default="cn_stock", description="显式关联的市场日历标识 (对应顶层 calendars 中的定义)")
+    symbols: Optional[str] = Field(default=None, description="显式关联的标的代码池标识 (对应顶层 symbols 中的定义)")
+    name: Optional[str] = Field(default=None, description="流通道别名 (默认等于 table)")
+    providers: List[ProviderConfig] = Field(default_factory=list, description="驱动源顺位列表")
+    interval: str = Field(default="3s", description="轮询采样周期")
+    flush: FlushConfig = Field(default_factory=FlushConfig, description="分级落盘配置")
+    fallback: FallbackConfig = Field(default_factory=FallbackConfig, description="顺位回退配置")
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            # 归一化 providers: 支持纯字符串、字典与 ProviderConfig 实例混写，自动按序赋予 priority
+            if "providers" in data and isinstance(data["providers"], list):
+                normalized = []
+                for idx, p in enumerate(data["providers"]):
+                    if isinstance(p, str):
+                        item = {"name": p, "priority": idx + 1}
+                    elif isinstance(p, dict):
+                        item = dict(p)
+                        if "priority" not in item:
+                            item["priority"] = idx + 1
+                    elif isinstance(p, ProviderConfig):
+                        if "priority" not in p.model_fields_set:
+                            p.priority = idx + 1
+                        item = p
+                    else:
+                        item = p
+                    normalized.append(item)
+                data["providers"] = normalized
+
+            if not data.get("name") and data.get("table"):
+                data["name"] = data["table"]
+        return data
+
+    @property
+    def interval_seconds(self) -> float:
+        """采样周期转换为秒数"""
+        return parse_duration(self.interval)
+
+
+class ServerConfig(BaseModel):
+    """Living WebSocket 服务监听与鉴权配置 (CarrotQuant Realtime Protocol v1)"""
+    ws: str = Field(
+        default="ws://127.0.0.1:8765/ws",
+        description="WebSocket 服务监听地址 (如 ws://127.0.0.1:8765/ws)",
+    )
+    token: Optional[str] = Field(default=None, description="可选 WebSocket 鉴权令牌 (Authorization Bearer / ?token=...)")
+
+    @field_validator("ws")
+    @classmethod
+    def validate_and_normalize_ws(cls, value: str) -> str:
+        raw = str(value).strip()
+        parsed = urlsplit(raw)
+        if parsed.scheme.lower() != "ws":
+            raise ValueError(f"WebSocket 地址必须以 ws:// 开头: {value!r}")
+        if not parsed.hostname:
+            raise ValueError(f"WebSocket 地址缺少主机名: {value!r}")
+        if parsed.query or parsed.fragment:
+            raise ValueError(f"服务端监听地址不应包含查询参数或片段: {value!r}")
+
+        port = parsed.port if parsed.port is not None else 8765
+        if port < 0 or port > 65535:
+            raise ValueError(f"WebSocket 端口超出合法范围 (0-65535): {port}")
+
+        path = parsed.path.strip() or "/ws"
+        if not path.startswith("/"):
+            path = "/" + path
+        return f"ws://{parsed.hostname}:{port}{path}"
+
+    @property
+    def host(self) -> str:
+        """解析后的服务监听主机名。"""
+        return urlsplit(self.ws).hostname or "127.0.0.1"
+
+    @property
+    def port(self) -> int:
+        """解析后的服务监听端口。"""
+        parsed_port = urlsplit(self.ws).port
+        return parsed_port if parsed_port is not None else 8765
+
+    @property
+    def ws_path(self) -> str:
+        """解析后的 WebSocket 接入路径。"""
+        return urlsplit(self.ws).path or "/ws"
+
+    @property
+    def ws_url(self) -> str:
+        """WebSocket 服务统一接入端点 URI。"""
+        return self.ws
+
+
+class LimiterConfig(BaseModel):
+    """源级共享限流策略配置，供 symbols 与 streams 跨数据集复用。"""
+    concurrency: Optional[int] = Field(default=None, ge=1, description="最大并发请求数")
+    min_interval: float = Field(default=0.0, ge=0.0, description="单次 HTTP 请求最小间隔 (秒)")
+    jitter: Tuple[float, float] = Field(default=(0.0, 0.0), description="随机防指纹抖动范围 [min, max] (秒)")
+    rpm: Optional[int] = Field(default=None, ge=1, description="每分钟最大请求数 (滑动窗口上限)")
+
+
+class LivingConfig(BaseModel):
+    """Living 守护服务全局配置聚合根"""
+    server: ServerConfig = Field(default_factory=ServerConfig, description="WebSocket 服务监听与鉴权配置")
+    calendars: Dict[str, CalendarConfig] = Field(
+        default_factory=lambda: {"cn_stock": CalendarConfig()},
+        description="市场交易日历定义库 (供 streams 显式复用)"
+    )
+    symbols: Dict[str, SymbolsConfig] = Field(
+        default_factory=dict,
+        description="标的代码池定义库 (供 streams 显式复用)"
+    )
+    limiters: Dict[str, LimiterConfig] = Field(
+        default_factory=dict,
+        description="源级共享限流策略定义库 (按源名自动匹配或通过 limiter 字段显式引用)"
+    )
+    streams: List[StreamConfig] = Field(default_factory=list, description="多流通道配置列表")
+
+    def get_calendar(self, name: str) -> Optional[CalendarConfig]:
+        """获取指定标识的市场日历配置"""
+        return self.calendars.get(name)
+
+    def get_symbols(self, name: str) -> Optional[SymbolsConfig]:
+        """获取指定标识的标的代码池配置"""
+        return self.symbols.get(name)
+
+    def get_limiter(self, name: str) -> Optional[LimiterConfig]:
+        """获取指定标识的限流策略配置"""
+        return self.limiters.get(name)
+
+    def get_stream(self, table_or_name: str) -> Optional[StreamConfig]:
+        """按表名或流通道别名获取对应配置"""
+        for s in self.streams:
+            if s.table == table_or_name or s.name == table_or_name:
+                return s
+        return None
+
+
+def load_living_config(config_path: Union[str, Path]) -> LivingConfig:
+    """
+    从 YAML 或 JSON 文件加载并校验 LivingConfig
+    """
+    path = Path(config_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Living configuration file not found: {path}")
+
+    with open(path, "r", encoding="utf-8") as f:
+        raw_dict = yaml.safe_load(f)
+
+    if not isinstance(raw_dict, dict):
+        raise ValueError(f"Invalid configuration format in {path}, expected dictionary")
+
+    root_data = raw_dict.get("living", raw_dict)
+    return LivingConfig.model_validate(root_data)

@@ -1,0 +1,583 @@
+"""
+cq/data/living/runtime.py
+
+Living 异步流式调度运行时：
+- 基于 TradeCalendarService 进行交易时段门控（盘中采集、非盘中零请求休眠）
+- 自动发现支持全市场代码的源为纯点查源补齐标的池
+- 基于 FallbackConfig 执行主备源熔断降级、周期探针恢复与 StatusEvent 状态广播
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence
+
+from loguru import logger
+
+from cq.data import __version__
+from cq.data.living.calendar.service import TradeCalendarService
+from cq.data.living.config.models import (
+    CalendarConfig,
+    LivingConfig,
+    ProviderConfig,
+    StreamConfig,
+    SymbolsConfig,
+)
+from cq.data.living.limiter import RateLimiterRegistry
+from cq.data.living.provider.base import BaseQuoteProvider
+from cq.data.living.provider.registry import LivingProviderRegistry
+from cq.data.living.store import SnapshotStore, now_ms
+from cq.data.living.symbols import SymbolPoolService
+
+ProviderFactory = Callable[[ProviderConfig, str], BaseQuoteProvider]
+CalendarFactory = Callable[[CalendarConfig, str], TradeCalendarService]
+SymbolPoolFactory = Callable[[SymbolsConfig, str], SymbolPoolService]
+SnapshotListener = Callable[[str, int], Awaitable[None]]
+StatusListener = Callable[["StatusEvent"], Awaitable[None]]
+
+
+@dataclass(slots=True)
+class StatusEvent:
+    """主备源故障切换、恢复或全量断连时发出的运行状态事件。"""
+
+    table: str
+    connected: bool
+    active_provider: Optional[str]
+    reason: str
+    ts: int = field(default_factory=now_ms)
+    source: str = "cqdata"
+
+    def to_ws_dict(self) -> Dict[str, Any]:
+        """转换为 CarrotQuant Realtime Protocol v1 下行 ``status`` 帧。"""
+        return {
+            "type": "status",
+            "source": self.source,
+            "table": self.table,
+            "connected": self.connected,
+            "active_provider": self.active_provider,
+            "reason": self.reason,
+            "ts": self.ts,
+        }
+
+
+@dataclass
+class _ProviderSlot:
+    """单个数据流内按优先级排列的驱动槽位状态。"""
+
+    config: ProviderConfig
+    provider: BaseQuoteProvider
+    consecutive_failures: int = 0
+    tripped_at: Optional[float] = None
+    last_probe_at: float = 0.0
+    last_error: Optional[str] = None
+
+    @property
+    def name(self) -> str:
+        return self.config.name
+
+    @property
+    def is_tripped(self) -> bool:
+        return self.tripped_at is not None
+
+
+class StreamRunner:
+    """
+    单条实时行情流调度器。
+    管理驱动链优先级顺位、标的池发现、周期采样与故障熔断/探活恢复。
+    """
+
+    def __init__(
+        self,
+        stream: StreamConfig,
+        calendar: TradeCalendarService,
+        store: SnapshotStore,
+        *,
+        symbol_pool: Optional[SymbolPoolService] = None,
+        provider_factory: Optional[ProviderFactory] = None,
+        idle_sleep_seconds: float = 5.0,
+        initial_symbols: Optional[Sequence[str]] = None,
+        on_snapshot: Optional[SnapshotListener] = None,
+        on_status: Optional[StatusListener] = None,
+    ) -> None:
+        self.stream = stream
+        self.table = stream.table
+        self.calendar = calendar
+        self.store = store
+        self._symbol_pool = symbol_pool
+        self._provider_factory = provider_factory or self._default_provider_factory
+        self._idle_sleep_seconds = max(0.05, idle_sleep_seconds)
+        self._symbols: List[str] = list(dict.fromkeys(initial_symbols)) if initial_symbols else []
+        self._on_snapshot = on_snapshot
+        self._on_status = on_status
+
+        self._slots: List[_ProviderSlot] = []
+        self._active_idx: int = 0
+        self._connected: bool = False
+        self._opened: bool = False
+        self._last_error: Optional[str] = None
+        self._last_in_session: Optional[bool] = None
+
+        self.store.register_table(self.table)
+
+    @staticmethod
+    def _default_provider_factory(cfg: ProviderConfig, table: str) -> BaseQuoteProvider:
+        return LivingProviderRegistry.create(cfg, table=table)
+
+    @property
+    def active_slot(self) -> Optional[_ProviderSlot]:
+        if not self._slots or self._active_idx < 0 or self._active_idx >= len(self._slots):
+            return None
+        return self._slots[self._active_idx]
+
+    @property
+    def active_provider_name(self) -> Optional[str]:
+        slot = self.active_slot
+        return slot.name if (self._connected and slot is not None) else None
+
+    @property
+    def is_connected(self) -> bool:
+        return self._connected
+
+    def is_in_session(self) -> bool:
+        """当前流是否处于可采集交易时段窗口。"""
+        return self.calendar.is_in_session()
+
+    async def open(self) -> None:
+        """初始化并打开所有配置的驱动连接；全部不可用时显式抛错。"""
+        if self._opened:
+            return
+
+        slots: List[_ProviderSlot] = []
+        open_errors: List[str] = []
+        now = time.monotonic()
+
+        for pcfg in self.stream.providers:
+            try:
+                provider = self._provider_factory(pcfg, self.table)
+                await provider.open()
+                slots.append(_ProviderSlot(config=pcfg, provider=provider))
+            except Exception as exc:
+                err_msg = f"{pcfg.name}: {exc}"
+                open_errors.append(err_msg)
+                logger.warning(f"[Living:{self.table}] 驱动初始化失败 ({err_msg})")
+
+        if not slots:
+            joined = "; ".join(open_errors) or "未配置可用驱动"
+            raise RuntimeError(f"流 {self.table} 所有驱动均初始化失败: {joined}")
+
+        self._slots = slots
+        self._active_idx = 0
+        self._slots[0].last_probe_at = now
+        self._connected = True
+        self._opened = True
+
+    async def close(self) -> None:
+        """优雅关闭所有驱动会话。"""
+        for slot in self._slots:
+            try:
+                await slot.provider.close()
+            except Exception as exc:
+                logger.warning(f"[Living:{self.table}] 关闭驱动 {slot.name} 异常: {exc}")
+        self._connected = False
+        self._opened = False
+
+    async def _emit_status(self, *, connected: bool, active_provider: Optional[str], reason: str) -> None:
+        if self._on_status is None:
+            return
+        event = StatusEvent(
+            table=self.table,
+            connected=connected,
+            active_provider=active_provider,
+            reason=reason,
+        )
+        await self._on_status(event)
+
+    async def _resolve_symbols(self) -> List[str]:
+        """从显式覆盖列表或独立 SymbolPoolService 获取标的池，必要时执行每日刷新。"""
+        if self._symbols:
+            return self._symbols
+        if self._symbol_pool is not None:
+            await self._symbol_pool.ensure_ready(save=True)
+            return self._symbol_pool.symbols
+        raise RuntimeError(f"流 {self.table} 未配置标的池 (symbols)，无法为按标的查询的驱动提供代码列表")
+
+    async def _probe_slot(self, idx: int, now: float) -> bool:
+        slot = self._slots[idx]
+        slot.last_probe_at = now
+        try:
+            res = await slot.provider.probe()
+        except Exception as exc:
+            slot.last_error = str(exc)
+            return False
+
+        if res.ok:
+            slot.consecutive_failures = 0
+            slot.tripped_at = None
+            slot.last_error = None
+            return True
+
+        slot.last_error = res.error or "probe returned ok=False"
+        return False
+
+    async def _try_recover_higher_priority(self, now: float) -> None:
+        """
+        当处于降级备源或全断连状态时，按 health_check 间隔探测高优先级熔断源；
+        一旦最高顺位健康恢复，立即切回并触发 status 事件。
+        """
+        health_check_s = self.stream.fallback.health_check_seconds
+        upper_bound = len(self._slots) if not self._connected else self._active_idx
+
+        for idx in range(upper_bound):
+            slot = self._slots[idx]
+            if (now - slot.last_probe_at) < health_check_s:
+                continue
+            if await self._probe_slot(idx, now):
+                prev_name = self.active_slot.name if (self._connected and self.active_slot) else None
+                self._active_idx = idx
+                self._connected = True
+                self._last_error = None
+                reason = (
+                    f"recovered primary provider {slot.name}"
+                    if prev_name is None
+                    else f"failback from {prev_name} to {slot.name}"
+                )
+                logger.info(f"[Living:{self.table}] {reason}")
+                await self._emit_status(
+                    connected=True,
+                    active_provider=slot.name,
+                    reason=reason,
+                )
+                return
+
+    async def _handle_slot_failure(self, slot: _ProviderSlot, error_msg: str, now: float) -> bool:
+        """
+        累计失败次数并在达到 ``max_failures`` 时熔断切换至下一可用备源。
+        返回值表示是否成功切换到了另一个备用源（可用于同轮补采）。
+        """
+        slot.consecutive_failures += 1
+        slot.last_error = error_msg
+        self._last_error = error_msg
+        max_failures = self.stream.fallback.max_failures
+
+        logger.warning(
+            f"[Living:{self.table}] 源 {slot.name} 采集失败 "
+            f"({slot.consecutive_failures}/{max_failures}): {error_msg}"
+        )
+
+        if slot.consecutive_failures < max_failures:
+            return False
+
+        slot.tripped_at = now
+        slot.last_probe_at = now
+
+        # 按配置顺位寻找下一个尚未熔断的驱动
+        for candidate_idx in range(len(self._slots)):
+            if candidate_idx == self._active_idx:
+                continue
+            candidate = self._slots[candidate_idx]
+            if not candidate.is_tripped:
+                self._active_idx = candidate_idx
+                self._connected = True
+                reason = f"failover from {slot.name}: {error_msg}"
+                logger.warning(f"[Living:{self.table}] {reason} -> active={candidate.name}")
+                await self._emit_status(
+                    connected=True,
+                    active_provider=candidate.name,
+                    reason=reason,
+                )
+                return True
+
+        # 所有源均已被熔断
+        self._connected = False
+        reason = f"all providers tripped; last failure on {slot.name}: {error_msg}"
+        logger.error(f"[Living:{self.table}] {reason}")
+        await self._emit_status(
+            connected=False,
+            active_provider=None,
+            reason=reason,
+        )
+        return False
+
+    async def poll_once(self) -> int:
+        """
+        执行单次采样周期：包含高优先级探活恢复、必要时的标的发现、行情拉取与缓冲区更新。
+        返回本轮写入缓冲区的记录条数。
+        """
+        if not self._opened:
+            await self.open()
+
+        now = time.monotonic()
+        await self._try_recover_higher_priority(now)
+        if not self._connected:
+            return 0
+
+        # 允许在同一次轮询中完成单步降级补采，避免切换瞬间留空一帧
+        max_attempts = len(self._slots)
+        for _ in range(max_attempts):
+            slot = self.active_slot
+            if slot is None or not self._connected:
+                return 0
+
+            try:
+                symbols_arg: Optional[List[str]] = None
+                if slot.provider.requires_symbols or not slot.provider.supports_full_market:
+                    symbols_arg = await self._resolve_symbols()
+
+                frames = await slot.provider.fetch_quotes(symbols_arg)
+                slot.consecutive_failures = 0
+                slot.last_error = None
+                self._last_error = None
+                self._connected = True
+
+                update_ts = now_ms()
+                count = self.store.update(self.table, frames, source=slot.name, ts=update_ts)
+                if count > 0 and self._on_snapshot is not None:
+                    await self._on_snapshot(self.table, update_ts)
+                return count
+            except Exception as exc:
+                switched = await self._handle_slot_failure(slot, str(exc), time.monotonic())
+                if not switched:
+                    return 0
+
+        return 0
+
+    async def run(self, stop_event: asyncio.Event) -> None:
+        """
+        持续运行调度主循环直至收到 ``stop_event``。
+        非交易时段保持静默休眠，不发高频公网行情请求。
+        """
+        await self.open()
+        interval_s = self.stream.interval_seconds
+
+        await self.calendar.ensure_ready(save=True)
+        if self._symbol_pool is not None:
+            await self._symbol_pool.ensure_ready(save=True)
+
+        while not stop_event.is_set():
+            await self.calendar.ensure_ready(save=True)
+            in_session = self.is_in_session()
+            if in_session != self._last_in_session:
+                self._last_in_session = in_session
+                state_desc = "进入交易时段，开始采集" if in_session else "非交易时段，进入休眠"
+                logger.info(f"[Living:{self.table}] {state_desc}")
+
+            if not in_session:
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=self._idle_sleep_seconds)
+                except asyncio.TimeoutError:
+                    continue
+                break
+
+            tick_start = time.monotonic()
+            try:
+                await self.poll_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                # 防止单次意外异常导致后台流任务静默死亡
+                self._last_error = str(exc)
+                logger.exception(f"[Living:{self.table}] 轮询发生未预期异常: {exc}")
+
+            elapsed = time.monotonic() - tick_start
+            wait_s = max(0.0, interval_s - elapsed)
+            if wait_s > 0:
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=wait_s)
+                except asyncio.TimeoutError:
+                    continue
+                break
+
+    def get_status(self) -> Dict[str, Any]:
+        """返回用于 ``health`` 操作的当前流健康与统计摘要。"""
+        row_count, source, last_ts = self.store.get_table_meta(self.table)
+        slot = self.active_slot
+        return {
+            "connected": self._connected,
+            "active_provider": self.active_provider_name or source,
+            "symbols": row_count if row_count > 0 else len(self._symbols),
+            "in_session": self.is_in_session(),
+            "last_update_ts": last_ts,
+            "consecutive_failures": slot.consecutive_failures if slot else 0,
+            "last_error": self._last_error,
+        }
+
+
+class LivingRuntime:
+    """
+    Living 服务总调度协调器。
+    统一装配日历服务、快照缓冲与各流调度器生命周期，并对外广播快照与状态事件。
+    """
+
+    def __init__(
+        self,
+        config: LivingConfig,
+        *,
+        store: Optional[SnapshotStore] = None,
+        provider_factory: Optional[ProviderFactory] = None,
+        calendar_factory: Optional[CalendarFactory] = None,
+        symbol_pool_factory: Optional[SymbolPoolFactory] = None,
+        idle_sleep_seconds: float = 5.0,
+        stream_filter: Optional[str] = None,
+        symbols_override: Optional[Dict[str, Sequence[str]]] = None,
+    ) -> None:
+        self.config = config
+        for limiter_name, limiter_cfg in config.limiters.items():
+            RateLimiterRegistry.configure(
+                limiter_name,
+                concurrency=limiter_cfg.concurrency,
+                min_interval=limiter_cfg.min_interval,
+                jitter_range=limiter_cfg.jitter,
+                rpm=limiter_cfg.rpm,
+            )
+        self.store = store or SnapshotStore()
+        self._provider_factory = provider_factory
+        self._calendar_factory = calendar_factory or self._default_calendar_factory
+        self._symbol_pool_factory = symbol_pool_factory or self._default_symbol_pool_factory
+        self._idle_sleep_seconds = idle_sleep_seconds
+        self._symbols_override = symbols_override or {}
+
+        self._snapshot_listeners: List[SnapshotListener] = []
+        self._status_listeners: List[StatusListener] = []
+
+        self._calendars: Dict[str, TradeCalendarService] = {}
+        self._symbol_pools: Dict[str, SymbolPoolService] = {}
+        self.runners: Dict[str, StreamRunner] = {}
+
+        selected_streams = [
+            s for s in config.streams
+            if stream_filter is None or s.table == stream_filter or s.name == stream_filter
+        ]
+        if stream_filter is not None and not selected_streams:
+            raise ValueError(f"未在配置中找到匹配的流: {stream_filter}")
+
+        for stream in selected_streams:
+            cal_service = self._get_or_create_calendar(stream.calendar)
+            symbol_pool = self._get_or_create_symbol_pool(stream.symbols) if stream.symbols else None
+            runner = StreamRunner(
+                stream=stream,
+                calendar=cal_service,
+                store=self.store,
+                symbol_pool=symbol_pool,
+                provider_factory=self._provider_factory,
+                idle_sleep_seconds=self._idle_sleep_seconds,
+                initial_symbols=self._symbols_override.get(stream.table),
+                on_snapshot=self._dispatch_snapshot,
+                on_status=self._dispatch_status,
+            )
+            self.runners[stream.table] = runner
+
+        self._stop_event: Optional[asyncio.Event] = None
+        self._tasks: List[asyncio.Task[None]] = []
+        self._started_at: Optional[float] = None
+
+    @staticmethod
+    def _default_calendar_factory(cal_cfg: CalendarConfig, market: str) -> TradeCalendarService:
+        return TradeCalendarService(config=cal_cfg, market=market)
+
+    @staticmethod
+    def _default_symbol_pool_factory(sym_cfg: SymbolsConfig, pool_name: str) -> SymbolPoolService:
+        return SymbolPoolService(config=sym_cfg, pool_name=pool_name)
+
+    def _get_or_create_calendar(self, name: str) -> TradeCalendarService:
+        if name not in self._calendars:
+            cal_cfg = self.config.get_calendar(name)
+            self._calendars[name] = self._calendar_factory(cal_cfg, name)
+        return self._calendars[name]
+
+    def _get_or_create_symbol_pool(self, name: str) -> SymbolPoolService:
+        if name not in self._symbol_pools:
+            sym_cfg = self.config.get_symbols(name)
+            if sym_cfg is None:
+                raise ValueError(f"未在 symbols 配置中找到标的池定义: {name}")
+            self._symbol_pools[name] = self._symbol_pool_factory(sym_cfg, name)
+        return self._symbol_pools[name]
+
+    def add_snapshot_listener(self, listener: SnapshotListener) -> None:
+        """注册快照更新异步回调（由 WS 广播管理器订阅）。"""
+        self._snapshot_listeners.append(listener)
+
+    def add_status_listener(self, listener: StatusListener) -> None:
+        """注册驱动状态变更异步回调（由 WS 广播管理器订阅）。"""
+        self._status_listeners.append(listener)
+
+    async def _dispatch_snapshot(self, table: str, ts: int) -> None:
+        for listener in list(self._snapshot_listeners):
+            await listener(table, ts)
+
+    async def _dispatch_status(self, event: StatusEvent) -> None:
+        for listener in list(self._status_listeners):
+            await listener(event)
+
+    async def prepare(self) -> None:
+        """加载所有关联交易日历与标的池；缓存缺失或到达 update_at 时触发每日全量刷新。"""
+        for name, cal_service in self._calendars.items():
+            if await cal_service.ensure_ready(save=True):
+                logger.info(f"[Living] 交易日历 {name} 已完成顺位同步")
+
+        for name, pool_service in self._symbol_pools.items():
+            if await pool_service.ensure_ready(save=True):
+                logger.info(f"[Living] 标的池 {name} 已完成顺位同步")
+
+    async def start(self) -> None:
+        """启动所有激活数据流的异步调度任务。"""
+        if self._tasks:
+            return
+        await self.prepare()
+        self._stop_event = asyncio.Event()
+        self._started_at = time.monotonic()
+
+        # 先行打开驱动，便于在进入循环或非交易时段前尽早暴露配置/初始化错误
+        for runner in self.runners.values():
+            await runner.open()
+
+        for table, runner in self.runners.items():
+            task = asyncio.create_task(
+                runner.run(self._stop_event),
+                name=f"living-stream-{table}",
+            )
+            self._tasks.append(task)
+        logger.info(f"[Living] 运行时已启动 {len(self._tasks)} 条数据流")
+
+    async def stop(self) -> None:
+        """发送停机信号并等待所有调度任务与驱动优雅关闭。"""
+        if self._stop_event is not None:
+            self._stop_event.set()
+
+        if self._tasks:
+            for task in self._tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+            self._tasks.clear()
+
+        for runner in self.runners.values():
+            await runner.close()
+        logger.info("[Living] 运行时已优雅停止")
+
+    @property
+    def uptime_seconds(self) -> float:
+        if self._started_at is None:
+            return 0.0
+        return round(max(0.0, time.monotonic() - self._started_at), 2)
+
+    def get_health(self, *, ws_clients: int = 0) -> Dict[str, Any]:
+        """构造符合 CarrotQuant Realtime Protocol v1 的 ``health`` 响应载荷。"""
+        streams_status: Dict[str, Any] = {}
+        overall_status = "ok"
+
+        for table, runner in self.runners.items():
+            st = runner.get_status()
+            streams_status[table] = st
+            if not st["connected"] and st["last_error"]:
+                overall_status = "degraded"
+
+        return {
+            "status": overall_status,
+            "service": "carrotquant-living",
+            "version": __version__,
+            "ws_clients": ws_clients,
+            "uptime_s": self.uptime_seconds,
+            "streams": streams_status,
+        }

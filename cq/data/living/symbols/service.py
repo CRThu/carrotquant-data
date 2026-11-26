@@ -1,0 +1,193 @@
+"""
+cq/data/living/symbols/service.py
+
+标的代码池顺位发现、本地原子化 JSON 缓存与每日定时全量覆盖服务。
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
+from zoneinfo import ZoneInfo
+
+from loguru import logger
+
+from cq.data.living.config.models import SymbolsConfig
+from cq.data.living.symbols.base import BaseSymbolSource
+from cq.data.living.symbols.sources import SymbolSourceRegistry
+from cq.data.living.utils import atomic_write_json, is_cache_expired, should_refresh_daily_cache
+from cq.data.utils.time_utils import ts_to_iso
+
+
+class SymbolPoolService:
+    """
+    标的代码池管理服务：
+    - 支持本地 JSON 缓存载入与每日 update_at 全量原子覆盖；
+    - sync() 严格按 SymbolsConfig.sources 顺位回退，首个返回非空列表的源即采信。
+    """
+
+    def __init__(
+        self,
+        config: Optional[SymbolsConfig] = None,
+        *,
+        pool_name: str = "default",
+        sources: Optional[Sequence[BaseSymbolSource]] = None,
+        refresh_retry_seconds: float = 300.0,
+        max_stale_days: Optional[int] = 7,
+    ):
+        self.config = config or SymbolsConfig()
+        self.pool_name = pool_name
+        self._tz = ZoneInfo(self.config.timezone)
+        self._explicit_sources = list(sources) if sources is not None else None
+        self._refresh_retry_seconds = max(0.0, float(refresh_retry_seconds))
+        self._max_stale_days = max_stale_days
+        self._last_refresh_attempt_mono: Optional[float] = None
+        self._symbols: List[str] = []
+        self._active_source: Optional[str] = None
+        self._updated_at: Optional[str] = None
+
+    @property
+    def cache_path(self) -> Path:
+        return Path(self.config.file)
+
+    @property
+    def symbols(self) -> List[str]:
+        return list(self._symbols)
+
+    @property
+    def active_source(self) -> Optional[str]:
+        return self._active_source
+
+    def load(self) -> bool:
+        """载入本地 JSON 缓存；缓存不存在时返回 False。"""
+        path = self.cache_path
+        if not path.is_file():
+            return False
+
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        raw_symbols = data.get("symbols") or []
+        self._symbols = sorted({str(s).strip() for s in raw_symbols if str(s).strip()})
+        self._active_source = data.get("source")
+        self._updated_at = data.get("updated_at")
+        return bool(self._symbols)
+
+    def is_cache_valid(self, now: Optional[datetime] = None) -> bool:
+        """判断本地标的池缓存是否有效（非空且未超过 ``max_stale_days`` 失效上限）。"""
+        if not self._symbols:
+            return False
+        if self.config.update_at is None:
+            return True
+        return not is_cache_expired(
+            self._updated_at,
+            self._max_stale_days,
+            self.config.timezone,
+            now=now,
+        )
+
+    def needs_refresh(self, now: Optional[datetime] = None) -> bool:
+        """基于 update_at 判断本地标的池缓存是否需要执行每日全量刷新。"""
+        return should_refresh_daily_cache(
+            self._updated_at,
+            self.config.update_at,
+            self.config.timezone,
+            now=now,
+        )
+
+    async def ensure_ready(self, *, save: bool = True, now: Optional[datetime] = None) -> bool:
+        """
+        确保本地标的池已加载且在有效期内；空池、超期或到达刷新时间时自动执行同步，返回是否触发了同步。
+        无有效缓存或已超 ``max_stale_days`` 失效时，全源失败直接抛错；未超期例行刷新失败打 error 日志并按冷却间隔重试。
+        """
+        if not self._symbols:
+            self.load()
+        has_valid_cache = self.is_cache_valid(now=now)
+        if not (self.needs_refresh(now=now) or not has_valid_cache):
+            return False
+
+        now_mono = time.monotonic()
+        if (
+            has_valid_cache
+            and self._last_refresh_attempt_mono is not None
+            and (now_mono - self._last_refresh_attempt_mono) < self._refresh_retry_seconds
+        ):
+            return False
+
+        self._last_refresh_attempt_mono = now_mono
+        try:
+            await self.sync(save=save)
+            self._last_refresh_attempt_mono = None
+            return True
+        except Exception as exc:
+            if not has_valid_cache:
+                raise
+            logger.error(
+                f"[Symbols:{self.pool_name}] 例行刷新失败，继续沿用本地旧缓存 "
+                f"(将在 {self._refresh_retry_seconds:.0f}s 后重试): {exc}"
+            )
+            return False
+
+    async def sync(self, *, save: bool = True) -> Dict[str, Any]:
+        """按配置顺位依次拉取全市场标的池；首个成功返回非空列表即采信并全量原子覆盖本地缓存。"""
+        if self._explicit_sources is not None:
+            ordered_sources = list(self._explicit_sources)
+            should_close = False
+        else:
+            sorted_cfgs = sorted(self.config.sources, key=lambda c: c.priority)
+            ordered_sources = [SymbolSourceRegistry.create(cfg, self.config.kind) for cfg in sorted_cfgs]
+            should_close = True
+
+        if not ordered_sources:
+            raise ValueError(f"SymbolsConfig '{self.pool_name}' sources must not be empty")
+
+        errors: List[str] = []
+        chosen_name: Optional[str] = None
+        chosen_symbols: List[str] = []
+
+        for src in ordered_sources:
+            src_name = getattr(src, "name", None) or getattr(src, "source_name", "unknown")
+            try:
+                if should_close:
+                    async with src:
+                        fetched = await src.fetch_symbols()
+                else:
+                    fetched = await src.fetch_symbols()
+
+                unique = sorted({str(s).strip() for s in (fetched or []) if str(s).strip()})
+                if not unique:
+                    raise RuntimeError("Empty symbol list")
+
+                chosen_name = src_name
+                chosen_symbols = unique
+                break
+            except Exception as exc:
+                errors.append(f"{src_name}: {exc}")
+                logger.warning(f"[Symbols:{self.pool_name}] 源 '{src_name}' 拉取失败，尝试下一顺位备源: {exc}")
+
+        if chosen_name is None:
+            raise RuntimeError(f"All symbol sources failed for '{self.pool_name}': {errors}")
+
+        self._symbols = chosen_symbols
+        self._active_source = chosen_name
+        updated_at = ts_to_iso(
+            int(datetime.now(self._tz).timestamp() * 1000),
+            self.config.timezone,
+        )
+        self._updated_at = updated_at
+
+        payload = {
+            "version": 1,
+            "pool": self.pool_name,
+            "kind": self.config.kind,
+            "timezone": self.config.timezone,
+            "updated_at": updated_at,
+            "source": chosen_name,
+            "total_symbols": len(chosen_symbols),
+            "symbols": chosen_symbols,
+        }
+        if save:
+            atomic_write_json(self.cache_path, payload)
+        return payload
