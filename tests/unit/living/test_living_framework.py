@@ -28,6 +28,7 @@ from cq.data.living.model.frame import (
     AIndexSnapshotFrame,
 )
 from cq.data.entrypoints.cli import app
+from cq.data.living.provider import ProbeResult
 
 runner = CliRunner()
 
@@ -132,6 +133,8 @@ def test_load_living_yaml(config_dir):
     assert cfg.server.ws_path == "/ws"
     assert cfg.server.token is None
     assert cfg.server.ws_url == "ws://127.0.0.1:8765/ws"
+    assert cfg.log.dir == "logs"
+    assert cfg.log.level == "INFO"
     assert "cn_stock" in cfg.calendars
     assert "cn_ashare" in cfg.symbols
     assert "cn_aindex" in cfg.symbols
@@ -151,7 +154,7 @@ def test_load_living_yaml(config_dir):
     assert ashare_pool is not None
     assert ashare_pool.kind == "ashare"
     assert ashare_pool.update_at == "09:15"
-    assert [s.name for s in ashare_pool.sources] == ["eastmoney", "sina"]
+    assert [s.name for s in ashare_pool.sources] == ["sina", "eastmoney"]
 
     stock_stream = cfg.get_stream("ashare.snapshot")
     assert stock_stream is not None
@@ -160,14 +163,14 @@ def test_load_living_yaml(config_dir):
     assert stock_stream.symbols == "cn_ashare"
     assert len(stock_stream.providers) == 5
     assert [p.name for p in stock_stream.providers] == [
-        "tencent",
         "sina",
+        "tencent",
         "wallstreetcn",
         "xueqiu",
         "eastmoney",
     ]
     assert stock_stream.providers[0].priority == 1
-    assert stock_stream.providers[-1].get("min_poll_interval") == 60.0
+    assert stock_stream.providers[-1].get("interval") == "60s"
 
     index_stream = cfg.get_stream("aindex.snapshot")
     assert index_stream is not None
@@ -234,8 +237,8 @@ def test_aindex_snapshot_frame_to_dict():
     assert "high_limit" not in d
 
 
-def test_cli_living_commands(config_dir):
-    """测试 CLI 挂载与命令执行"""
+def test_cli_living_commands(config_dir, monkeypatch):
+    """测试 CLI 挂载与命令执行（离线 mock 探针，避免依赖外网）"""
     yaml_path = config_dir / "living.yaml"
 
     # 1. 帮助命令
@@ -243,9 +246,46 @@ def test_cli_living_commands(config_dir):
     assert result.exit_code == 0
     assert "Living 实时行情数据服务命令组" in result.output
 
-    # 2. probe 测试
+    # 2. probe 测试（mock 数据源探针，验证离线可测性与正常输出）
+    class _FakeProbeProvider:
+        def __init__(self, name: str, table: str, ok: bool = True):
+            self._name = name
+            self._table = table
+            self._ok = ok
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            return False
+
+        async def probe(self) -> ProbeResult:
+            return ProbeResult(
+                ok=self._ok,
+                latency_ms=12.5,
+                provider=self._name,
+                table=self._table,
+                sample_count=3 if self._ok else 0,
+                error=None if self._ok else "mock timeout",
+            )
+
+    monkeypatch.setattr(
+        "cq.data.living.cli.LivingProviderRegistry.create",
+        lambda p, table: _FakeProbeProvider(p.name, table, ok=True),
+    )
+
     result_probe = runner.invoke(app, ["living", "probe", "--config", str(yaml_path)])
     assert result_probe.exit_code == 0
     assert "启动数据源探针健康检测" in result_probe.output
     assert "ashare.snapshot" in result_probe.output
     assert "aindex.snapshot" in result_probe.output
+    assert "[OK]" in result_probe.output
+
+    # 3. probe 异常退出码校验（任一数据源失败应返回 exit_code=1）
+    monkeypatch.setattr(
+        "cq.data.living.cli.LivingProviderRegistry.create",
+        lambda p, table: _FakeProbeProvider(p.name, table, ok=False),
+    )
+    result_probe_fail = runner.invoke(app, ["living", "probe", "--config", str(yaml_path)])
+    assert result_probe_fail.exit_code == 1
+    assert "[FAIL]" in result_probe_fail.output

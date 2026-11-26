@@ -544,7 +544,7 @@ async def test_eastmoney_ulist_clist_and_url_fallback():
     session = FakeAsyncSession(handler)
 
     # 即使在 config 中尝试配置 concurrency=8，东财驱动仍强制压制为 1
-    cfg = ProviderConfig(name="eastmoney", concurrency=8, min_poll_interval=0.0)
+    cfg = ProviderConfig(name="eastmoney", concurrency=8, interval=0.0)
     stock_provider = EastMoneyAShareProvider(
         config=cfg,
         rate_limiter=limiter,
@@ -565,7 +565,7 @@ async def test_eastmoney_ulist_clist_and_url_fallback():
     idx_provider = EastMoneyIndexProvider(
         rate_limiter=limiter,
         min_interval=0.0,
-        min_poll_interval=0.0,
+        interval=0.0,
         session=session,
     )
     idx_provider.clist_page_size = 1
@@ -607,7 +607,7 @@ async def test_eastmoney_rate_limiter_and_poll_cooldown(monkeypatch):
     provider = EastMoneyAShareProvider(
         rate_limiter=AsyncRateLimiter(min_interval=1.0, jitter_range=(0.0, 0.0)),
         min_interval=1.0,
-        min_poll_interval=60.0,
+        interval="60s",
         session=session,
     )
     await provider.fetch_quotes(["sh.600000"])

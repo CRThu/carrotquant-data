@@ -7,6 +7,11 @@ living:
     ws: "ws://127.0.0.1:8765/ws"
     # token: null                   # 可选鉴权令牌 (Header Authorization: Bearer <token> 或 ?token=<token>)
 
+  # 日志落盘配置 (CLI --log-dir / --log-level 优先级高于此处)
+  log:
+    dir: "logs"
+    level: "INFO"
+
   # ----------------------------------------------------------------------------
   # 市场交易日历定义库 (统筹各市场日历与开盘时段，供 streams 显式声明复用)
   # ----------------------------------------------------------------------------
@@ -63,8 +68,8 @@ living:
       file: "config/symbols_ashare.json"
       update_at: "09:15"
       sources:
-        - eastmoney
         - sina
+        - eastmoney
 
     cn_aindex:
       kind: "aindex"
@@ -94,14 +99,14 @@ living:
     - table: ashare.snapshot
       calendar: cn_stock              # 显式复用顶层定义的 cn_stock 交易日历
       symbols: cn_ashare              # 显式复用顶层定义的 cn_ashare 标的代码池
-      # 报价驱动顺位列表 (书写顺序即优先级)；东财限流由 limiters.eastmoney 控制，min_poll_interval 为单流整轮冷却
+      # 报价驱动顺位列表 (书写顺序即优先级)；东财限流由 limiters.eastmoney 控制，interval 为单源整轮冷却
       providers:
-        - tencent
         - sina
+        - tencent
         - wallstreetcn
         - xueqiu
         - name: eastmoney
-          min_poll_interval: 60.0
+          interval: 60s
 
       # --- [如需针对特定源展开微调参数，原生支持字典展开] ---
       # providers:
@@ -131,7 +136,7 @@ living:
         - wallstreetcn
         - xueqiu
         - name: eastmoney
-          min_poll_interval: 60.0
+          interval: 60s
       # interval: 3s
 
     # --------------------------------------------------------------------------
@@ -179,7 +184,7 @@ living:
     - table: ashare.concept
       calendar: cn_stock
       file: "config/field_concept.json"
-      update_at: "15:30"
+      update_at: "08:50"
       retry_interval: "5m"
       sources:
         - eastmoney
@@ -187,7 +192,7 @@ living:
     - table: ashare.industry
       calendar: cn_stock
       file: "config/field_industry.json"
-      update_at: "15:30"
+      update_at: "08:55"
       retry_interval: "5m"
       sources:
         - eastmoney

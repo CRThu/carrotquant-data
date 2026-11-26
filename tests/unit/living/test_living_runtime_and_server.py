@@ -538,6 +538,13 @@ async def test_ws_server_auth_queries_subscriptions_and_status_push():
             assert p_first["table"] == "aindex.snapshot"
             assert p_second["table"] == "aindex.snapshot"
 
+            # 退订周期推流后再校验错误 ack，避免 40ms 周期帧抢占响应顺序
+            await ws2.send(json.dumps({"op": "unsubscribe", "req_id": "u-2", "tables": ["*"]}))
+            while True:
+                msg = json.loads(await asyncio.wait_for(ws2.recv(), timeout=2.0))
+                if msg.get("type") == "ack" and msg.get("req_id") == "u-2":
+                    break
+
             await ws2.send(json.dumps({"op": "snapshot", "req_id": "bad-t", "table": "unknown.table"}))
             err_ack = json.loads(await asyncio.wait_for(ws2.recv(), timeout=2.0))
             assert err_ack["type"] == "ack"
@@ -731,3 +738,54 @@ def test_limiter_registry_shared_across_sources_and_explicit_ref():
         assert p_strict._rate_limiter.rpm == 10
     finally:
         RateLimiterRegistry.clear()
+
+
+def test_runtime_health_includes_calendars_and_symbols(tmp_path):
+    """验证 get_health 汇总 calendars 与 symbols 状态，并在无有效缓存或过期时触发 degraded。"""
+    from cq.data.living.calendar import TradeCalendarService
+    from cq.data.living.config.models import CalendarConfig, SymbolsConfig
+    from cq.data.living.symbols import SymbolPoolService
+
+    cfg = _build_test_config(include_index=False)
+    cfg.calendars = {
+        "cn_stock": CalendarConfig(file=str(tmp_path / "cal.json")),
+    }
+    cfg.symbols = {
+        "cn_ashare": SymbolsConfig(kind="ashare", file=str(tmp_path / "sym.json")),
+    }
+    cfg.streams[0].symbols = "cn_ashare"
+
+    cal_svc = TradeCalendarService(cfg.calendars["cn_stock"], market="cn_stock")
+    cal_svc._set_trading_days(["2026-11-26"], start_date="2026-01-01", end_date="2026-12-31")
+    cal_svc._active_source = "szse"
+    cal_svc._updated_at = "2026-11-26T08:30:00.000+08:00"
+
+    sym_svc = SymbolPoolService(cfg.symbols["cn_ashare"], pool_name="cn_ashare")
+    sym_svc._symbols = ["sh.600000", "sz.000001"]
+    sym_svc._active_source = "eastmoney"
+    sym_svc._updated_at = "2026-11-26T09:15:00.000+08:00"
+
+    runtime = LivingRuntime(
+        cfg,
+        calendar_factory=lambda cal_cfg, name: cal_svc,
+        symbol_pool_factory=lambda sym_cfg, name: sym_svc,
+    )
+
+    health_ok = runtime.get_health(ws_clients=1)
+    assert health_ok["status"] == "ok"
+    assert health_ok["calendars"]["cn_stock"]["source"] == "szse"
+    assert health_ok["calendars"]["cn_stock"]["total_days"] == 1
+    assert health_ok["symbols"]["cn_ashare"]["count"] == 2
+    assert health_ok["symbols"]["cn_ashare"]["valid"] is True
+
+    # 有可用缓存时偶发刷新失败只暴露 last_error，不误报 degraded
+    sym_svc._last_error = "transient timeout"
+    health_warn = runtime.get_health()
+    assert health_warn["status"] == "ok"
+    assert health_warn["symbols"]["cn_ashare"]["last_error"] == "transient timeout"
+
+    # 缓存过期失效时触发 degraded
+    sym_svc._updated_at = "2020-01-01T09:15:00.000+08:00"
+    health_deg = runtime.get_health()
+    assert health_deg["status"] == "degraded"
+    assert health_deg["symbols"]["cn_ashare"]["stale"] is True

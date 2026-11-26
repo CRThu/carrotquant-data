@@ -52,6 +52,11 @@ living:
     ws: "ws://127.0.0.1:8765/ws"
     # token: null                   # 可选鉴权令牌 (Header Authorization: Bearer <token> 或 ?token=<token>)
 
+  # 日志落盘配置 (CLI --log-dir / --log-level 优先级高于此处)
+  log:
+    dir: "logs"
+    level: "INFO"
+
   # 市场交易日历定义库 (统筹各市场交易日比对源与日内开盘时段)
   calendars:
     cn_stock:
@@ -71,8 +76,8 @@ living:
       file: "config/symbols_ashare.json"
       update_at: "09:15"
       sources:
-        - eastmoney
         - sina
+        - eastmoney
 
     cn_aindex:
       kind: "aindex"
@@ -97,14 +102,14 @@ living:
       calendar: cn_stock              # 显式复用 cn_stock 交易日历 (日历 + 开盘时段)
       symbols: cn_ashare              # 显式复用 cn_ashare 标的代码池
       # 报价驱动顺位列表 (书写顺序即为顺位优先级，第一个为主力源)
-      # 东财单请求限流由 limiters.eastmoney 控制，min_poll_interval 为单流整轮冷却
+      # 东财单请求限流由 limiters.eastmoney 控制，interval 为单源整轮冷却
       providers:
-        - tencent
         - sina
+        - tencent
         - wallstreetcn
         - xueqiu
         - name: eastmoney
-          min_poll_interval: 60.0
+          interval: 60s
 
       # --- [如需针对特定源微调，原生支持字典展开] ---
       # providers:
@@ -132,8 +137,42 @@ living:
         - wallstreetcn
         - xueqiu
         - name: eastmoney
-          min_poll_interval: 60.0
+          interval: 60s
       # interval: 3s
+
+  # 每日强时效事件表 (Events - 跨交易日自动失效清空，变更驱动 WS 广播)
+  events:
+    - table: ashare.dragon_tiger
+      calendar: cn_stock
+      update_at: "17:30"
+      retry_interval: "5m"
+      sources:
+        - eastmoney
+
+    - table: ashare.inst_trade
+      calendar: cn_stock
+      update_at: "17:30"
+      retry_interval: "5m"
+      sources:
+        - eastmoney
+
+  # 每日缓变维度映射表 (Fields - 跨日沿用旧值至新截面就绪，变更驱动 WS 广播)
+  fields:
+    - table: ashare.concept
+      calendar: cn_stock
+      file: "config/field_concept.json"
+      update_at: "08:50"
+      retry_interval: "5m"
+      sources:
+        - eastmoney
+
+    - table: ashare.industry
+      calendar: cn_stock
+      file: "config/field_industry.json"
+      update_at: "08:55"
+      retry_interval: "5m"
+      sources:
+        - eastmoney
 ```
 
 ### 2. 字段详细契约表
@@ -142,6 +181,8 @@ living:
 | :--- | :--- | :--- | :--- |
 | `living.server.ws` | `string` | `"ws://127.0.0.1:8765/ws"` | WebSocket 服务完整地址（自动解析 `host`、`port`、`ws_path`）。 |
 | `living.server.token` | `string \| null` | `null` | 可选握手鉴权令牌（支持 `Authorization: Bearer <token>` 或 `?token=<token>`）。 |
+| `living.log.dir` | `string \| null` | `null` | 日志落盘目录（`null` 时沿用 `settings.log_dir`，默认 `"logs"`；CLI `--log-dir` 优先）。 |
+| `living.log.level` | `string \| null` | `null` | 日志输出级别（`INFO`/`DEBUG`/`WARNING`/`ERROR`，`null` 时沿用 `settings.log_level`；CLI `--log-level` 优先）。 |
 | `living.calendars` | `dict` | `{"cn_stock": ...}` | 市场交易日历定义库（统筹交易日历与交易时段）。 |
 | `calendars.<key>.file` | `string` | `"config/trade_calendar.json"` | 本地日历缓存文件路径。 |
 | `calendars.<key>.update_at` | `string \| null` | `"08:30"` | 每日定时刷新时间（`HH:MM`）；设为 `null` 关闭自动更新。 |
@@ -168,6 +209,21 @@ living:
 | `streams[].flush.archive` | `string` | `"15:05"` | 每日收盘后触发 `.staging` 原子合并归档为单文件的挂钟时间（Phase 4 规划）。 |
 | `streams[].fallback.max_failures` | `int` | `2` | 主力源连续请求失败触发顺位回退的容错阈值。 |
 | `streams[].fallback.health_check` | `string` | `"30s"` | 降级期间断路器心跳探测主力源是否恢复的间隔。 |
+| `living.events` | `list` | `[]` | 每日强时效事件表配置列表（如龙虎榜、机构买卖；跨交易日自动清空失效，变更驱动广播）。 |
+| `events[].table` | `string` | **必填** | 目标事件表标识（如 `ashare.dragon_tiger`、`ashare.inst_trade`）。 |
+| `events[].calendar` | `string` | `"cn_stock"` | 显式绑定的市场交易日历标识。 |
+| `events[].update_at` | `string` | `"17:30"` | 每日盘后定时拉取时间（`HH:MM`）。 |
+| `events[].retry_interval` | `string` | `"5m"` | 拉取失败或数据尚未发布时的冷却重试间隔。 |
+| `events[].file` | `string \| null` | `null` | 可选本地 JSON 缓存文件路径。 |
+| `events[].sources` | `list` | `[]` | 顺位回退数据源列表。 |
+| `living.fields` | `list` | `[]` | 每日缓变维度映射表配置列表（如概念板块、行业板块；跨日沿用旧值至新截面就绪，变更驱动广播）。 |
+| `fields[].table` | `string` | **必填** | 目标维度表标识（如 `ashare.concept`、`ashare.industry`）。 |
+| `fields[].calendar` | `string` | `"cn_stock"` | 显式绑定的市场交易日历标识。 |
+| `fields[].update_at` | `string` | `"15:30"` | 每日定时刷新时间（`HH:MM`）。 |
+| `fields[].retry_interval` | `string` | `"5m"` | 拉取失败或未出数据时的冷却重试间隔。 |
+| `fields[].file` | `string \| null` | `null` | 可选本地 JSON 缓存文件路径。 |
+| `fields[].max_stale_days` | `int \| null` | `7` | 本地缓存最大允许陈旧天数（`null` 表示永不过期）。 |
+| `fields[].sources` | `list` | `[]` | 顺位回退数据源列表。 |
 
 ### 3. 日历源与行情驱动展开范例
 
@@ -277,17 +333,137 @@ data/parquet/
 
 ## 六、通信协议 (CarrotQuant Realtime Protocol v1 - Pure WebSocket)
 
-对外在 `server.ws`（默认 `ws://127.0.0.1:8765/ws`）提供统一纯 WebSocket 长连接入口，支持可选 Token 握手鉴权（Header `Authorization: Bearer <token>` 或 `?token=<token>`），按操作指令复用同一通道：
+对外在 `server.ws`（默认 `ws://127.0.0.1:8765/ws`）提供统一纯 WebSocket 长连接入口：
+- **路径与握手鉴权**：路径不匹配时握手直接返回 HTTP `404`；若配置了 `server.token`，客户端需通过 Header `Authorization: Bearer <token>` 或查询参数 `?token=<token>` 传递令牌，校验失败在握手阶段返回 HTTP `401`。
+- **推流模式**：
+  - **实时快照流 (`streams`)**：订阅后若内存缓冲已有暖数据会立即回送首帧；随后按 `interval_ms`（默认 `3000`）周期推流，若设为 `0` 则每轮采集完成即时推流。
+  - **变更驱动表 (`events` / `fields`)**：订阅后回送当前有效截面，后续仅在每日定时更新或内容发生变更时主动广播，不按 `interval_ms` 重复推流。
+- **慢消费者保护**：每个客户端维护有界发送队列（默认 32 帧），消费慢时优先丢弃同表或全局最旧未发的流式 `snapshot` 帧，保留控制响应（`ack` / `pong` / `health`）、状态事件（`status`）与最新行情，防止内存堆积。
+
+### 1. 操作指令总览
 
 | 上行操作 (`op`) | 下行响应/推送 (`type`) | 说明 |
 | :--- | :--- | :--- |
 | `subscribe` | `ack` + `snapshot` / `status` | 支持 `tables`（或 `["*"]`）、`symbols`、`interval_ms`（`0` 为每帧即时推流，默认 `3000`） |
 | `unsubscribe` | `ack` | 取消指定表或全部（`["*"]`）订阅推流 |
 | `snapshot` | `snapshot` | 按 `table`（单表）或 `tables`（多表 `results` 字典）执行一次性截面点查，与 `/api/v1/query` 历史查询正交 |
-| `health` | `health` | 返回服务状态、版本、在线 WS 客户端数、运行时长及各流当前活跃源统计 |
+| `health` | `health` | 返回服务状态、版本、在线 WS 客户端数、运行时长及 `streams` / `events` / `fields` / `calendars` / `symbols` 运行状态 |
 | `ping` | `pong` | 心跳保活探测 |
 
-> 协议下发的 `columns` 与上表 `AShareSnapshotFrame`（35 列）/ `AIndexSnapshotFrame`（13 列）保持 1:1 完整对齐（统一返回 `columns` + 二维 `data` 矩阵），不裁剪五档盘口或时间字段；慢消费者采用有界队列（默认 32 帧）优先丢弃最旧未发快照，保障最新行情不堆积 OOM。详细报文示例见根目录 [LIVING_DESIGN.md](../LIVING_DESIGN.md)。
+### 2. 客户端上行操作帧 (Client ➔ Server)
+
+所有交互统一通过 JSON 文本帧触发（`tables` 支持多表或 `["*"]`，`symbols` 省略或为空 `[]` 表示全市场）：
+
+```json
+// 1. 订阅多表全市场 3s 自动广播 (发送后若缓冲有暖数据立即回送首帧)
+{
+  "op": "subscribe",
+  "req_id": "sub-1",
+  "tables": ["ashare.snapshot", "aindex.snapshot"],
+  "symbols": [],
+  "interval_ms": 3000
+}
+
+// 2. 订阅指定自选标的并按每帧即时推送 (interval_ms = 0)
+{
+  "op": "subscribe",
+  "req_id": "sub-2",
+  "tables": ["ashare.snapshot", "ashare.dragon_tiger"],
+  "symbols": ["sh.600000", "sz.000001"],
+  "interval_ms": 0
+}
+
+// 3. 按需单次截面点查 (单表 "table" 或多表 "tables")
+{
+  "op": "snapshot",
+  "req_id": "snap-1",
+  "table": "ashare.snapshot",
+  "symbols": ["sh.600000", "sz.000001"]
+}
+
+// 4. 服务健康与运行状态诊断
+{ "op": "health", "req_id": "health-1" }
+
+// 5. 取消订阅与心跳
+{ "op": "unsubscribe", "req_id": "unsub-1", "tables": ["aindex.snapshot"] }
+{ "op": "ping", "req_id": "ping-1" }
+```
+
+### 3. 服务端下行推送与响应帧 (Server ➔ Client)
+
+统一采用 `columns` + 二维 `data` 矩阵，包含目标表完整字段（`AShareSnapshotFrame` 35 列 / `AIndexSnapshotFrame` 13 列），零裁剪透传：
+
+```json
+// 1. 订阅/退订确认、错误响应与心跳响应 (校验失败或非法 JSON 返回 ok: false 与 error)
+{ "type": "ack", "req_id": "sub-1", "op": "subscribe", "ok": true, "tables": ["ashare.snapshot", "aindex.snapshot"], "ts": 1764034250100 }
+{ "type": "ack", "req_id": "bad-t", "op": "snapshot", "ok": false, "error": "未知的数据表: unknown.table", "ts": 1764034250200 }
+{ "type": "pong", "req_id": "ping-1", "ts": 1764034253000 }
+
+// 2. 健康诊断响应 (对应 op: "health")
+{
+  "type": "health",
+  "req_id": "health-1",
+  "ts": 1764034253500,
+  "status": "ok",
+  "service": "carrotquant-living",
+  "version": "1.8.0",
+  "ws_clients": 2,
+  "uptime_s": 362.4,
+  "streams": {
+    "ashare.snapshot": { "connected": true, "active_provider": "tencent", "symbols": 5350, "in_session": true, "last_update_ts": 1764034253000, "consecutive_failures": 0, "last_error": null }
+  },
+  "events": {
+    "ashare.dragon_tiger": { "kind": "event", "active_source": "eastmoney", "rows": 42, "last_update_ts": 1764063000000, "last_error": null }
+  },
+  "fields": {
+    "ashare.concept": { "kind": "field", "active_source": "eastmoney", "rows": 5350, "last_update_ts": 1764055800000, "last_error": null }
+  },
+  "calendars": {
+    "cn_stock": { "source": "szse", "total_days": 243, "is_trading_day": true, "in_session": true, "valid": true, "updated_at": "2026-11-26T08:30:01.000+08:00", "last_error": null }
+  },
+  "symbols": {
+    "cn_ashare": { "kind": "ashare", "source": "eastmoney", "count": 5350, "valid": true, "stale": false, "updated_at": "2026-11-26T09:15:02.000+08:00", "last_error": null }
+  }
+}
+
+// 3. 单表快照推送/点查帧 (streams / events / fields 均采用统一 snapshot 封装)
+{
+  "type": "snapshot",
+  "source": "tencent",
+  "table": "aindex.snapshot",
+  "ts": 1764034260000,
+  "count": 1,
+  "columns": [
+    "symbol", "datetime", "timestamp", "date", "time",
+    "price", "open", "high", "low", "close", "pre_close", "volume", "amount"
+  ],
+  "data": [
+    ["sh.000001", "2026-11-24T09:31:00.000+08:00", 1764034260000, "2026-11-24", "09:31:00", 3380.50, 3375.20, 3385.10, 3370.00, 3380.50, 3372.00, 450000000.0, 620000000000.0]
+  ]
+}
+
+// 4. 多表点查响应帧 (对应 op: "snapshot" + "tables": [...])
+{
+  "type": "snapshot",
+  "req_id": "snap-2",
+  "ts": 1764034260000,
+  "results": {
+    "ashare.snapshot": { "table": "ashare.snapshot", "source": "tencent", "ts": 1764034260000, "count": 1, "columns": ["symbol", "...35列..."], "data": [["..."]] },
+    "aindex.snapshot": { "table": "aindex.snapshot", "source": "sina", "ts": 1764034260000, "count": 1, "columns": ["symbol", "...13列..."], "data": [["..."]] }
+  }
+}
+
+// 5. 上游断连 / 主备切换 / 探活恢复状态通知
+{
+  "type": "status",
+  "source": "cqdata",
+  "table": "ashare.snapshot",
+  "connected": true,
+  "active_provider": "sina",
+  "reason": "failover from tencent: HTTP timeout",
+  "ts": 1764034265000
+}
+```
 
 ---
 

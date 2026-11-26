@@ -8,6 +8,9 @@ Living 5 大公网实时行情驱动实盘连通性与截面一致性集成测�
 from __future__ import annotations
 
 import pytest
+from typer.testing import CliRunner
+
+from cq.data.entrypoints.cli import app
 
 from cq.data.living.calendar import TradeCalendarService
 from cq.data.living.config.models import CalendarConfig, ProviderConfig
@@ -30,7 +33,7 @@ _INDEX_SYMBOLS = ("sh.000001", "sz.399001")
 @pytest.mark.parametrize("source", _PUBLIC_SOURCES)
 async def test_live_ashare_snapshot_and_probe(source: str):
     """验证 5 大公网源实盘个股快照拉取、探针健康度及科创板 688 量纲统一（手）"""
-    cfg = ProviderConfig(name=source, min_poll_interval=0.0)
+    cfg = ProviderConfig(name=source, interval=0.0)
     provider = LivingProviderRegistry.create(cfg, table="ashare.snapshot")
     async with provider:
         probe = await provider.probe()
@@ -60,7 +63,7 @@ async def test_live_ashare_snapshot_and_probe(source: str):
 @pytest.mark.parametrize("source", _PUBLIC_SOURCES)
 async def test_live_aindex_snapshot_and_probe(source: str):
     """验证 5 大公网源实盘指数快照拉取、探针健康度及成交量量纲统一（手）"""
-    cfg = ProviderConfig(name=source, min_poll_interval=0.0)
+    cfg = ProviderConfig(name=source, interval=0.0)
     provider = LivingProviderRegistry.create(cfg, table="aindex.snapshot")
     async with provider:
         probe = await provider.probe()
@@ -81,7 +84,7 @@ async def test_live_aindex_snapshot_and_probe(source: str):
 @pytest.mark.asyncio
 async def test_live_eastmoney_index_clist_full_market():
     """验证东财指数 clist 全市场分页接口在受控限流下正常工作"""
-    provider = EastMoneyIndexProvider(min_poll_interval=0.0)
+    provider = EastMoneyIndexProvider(interval=0.0)
     async with provider:
         frames = await provider.fetch_quotes(None)
         assert len(frames) >= 50
@@ -103,7 +106,7 @@ async def test_live_full_batch_capacity_and_cross_source_index_consistency():
     # 验证 sz.399001 深证成指成交量在各源均为手数，不发生 100 倍偏差
     vols: dict[str, float] = {}
     for source in _PUBLIC_SOURCES:
-        cfg = ProviderConfig(name=source, min_poll_interval=0.0)
+        cfg = ProviderConfig(name=source, interval=0.0)
         p = LivingProviderRegistry.create(cfg, table="aindex.snapshot")
         async with p:
             frames = await p.fetch_quotes(["sh.000001", "sz.399001"])
@@ -143,3 +146,13 @@ async def test_live_trade_calendar_priority_fallback(tmp_path):
     assert svc.is_trading_day("2026-11-25") is True
     assert svc.is_trading_day("2026-11-22") is False
     assert (tmp_path / "trade_calendar.json").is_file()
+
+
+def test_cli_living_probe_network(config_dir):
+    """真实公网连通性验证：执行 cqdata living probe 检测所有配置数据源。"""
+    yaml_path = config_dir / "living.yaml"
+    result_probe = CliRunner().invoke(app, ["living", "probe", "--config", str(yaml_path)])
+    assert result_probe.exit_code == 0
+    assert "启动数据源探针健康检测" in result_probe.output
+    assert "ashare.snapshot" in result_probe.output
+    assert "aindex.snapshot" in result_probe.output

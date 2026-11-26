@@ -14,8 +14,9 @@
 - **多接入方式**：
   - **React Web 终端**：基于 Bun + Vite + React 19 构建，集成 TradingView Lightweight Charts (3-Pane 图表)、多维搜索与数据管理面板。
   - **Python SDK**：直观的 `import cq.data` API，支持高性能跨年份数据切片读取 (`cq.data.read`)、`columns` 按需投影、`cq.data.ashare` / `cq.data.aetf` / `cq.data.aindex` 命名空间访问与元数据探查。
-  - **命令行工具 (CLI)**：统一的 `cqdata` 命令行工具，提供数据同步 (`cqdata sync`)、数据表探索 (`cqdata tables`) 与服务启动 (`cqdata server`)。
+  - **命令行工具 (CLI)**：统一的 `cqdata` 命令行工具，提供数据同步 (`cqdata sync`)、数据表探索 (`cqdata tables`)、Web 服务启动 (`cqdata server`) 与实时行情守护进程 (`cqdata living`)。
   - **REST API 服务**：基于 FastAPI 的 HTTP 服务，支持数据切片、任务调度与 SSE 实时日志流。
+- **实时行情服务 (Living)**：支持 A 股个股/指数高频快照采集、每日盘后事件 (`events`) 与维度映射 (`fields`) 定时调度、多公网源顺位回退与纯 WebSocket (`ws://127.0.0.1:8765/ws`) 实时广播。
 - **列式数据处理**：使用 [Polars](https://pola.rs/) 进行高效的数据清洗与结构转换。
 
 ## 📁 目录结构 (Project Structure)
@@ -26,6 +27,7 @@ CarrotQuant.Data/
 │   └── data/         # 核心代码包 (import cq.data)
 │       ├── entrypoints/  # 接入层 (accessors/, python_api, cli, rest_api)
 │       ├── config/       # 配置管理模块
+│       ├── living/       # Living 实时行情服务 (多源采集、日历/标的池、定时事件/维度表、WS 网关)
 │       ├── provider/     # 数据源驱动 (Baostock, EastMoney, TDX, StockDB)
 │       ├── service/      # 核心业务逻辑 (DataReader, MetadataReader, SyncManager, Wizard 等)
 │       ├── storage/      # 本地持久化存储 (CSVStorage, ParquetStorage)
@@ -364,9 +366,53 @@ bun dev
 打开浏览器访问 `http://localhost:5173/` 体验 Vite HMR 极速实时编译调试。
 详细使用指南与架构说明请参阅 [docs/web_terminal_guide.md](docs/web_terminal_guide.md)。
 
+### 方式六：启动 Living 实时行情与 WebSocket 广播服务 (`cqdata living`)
+
+面向日内高频快照（`ashare.snapshot` / `aindex.snapshot`）与每日盘后事件/维度映射表（`events` / `fields`）的常驻守护进程，默认暴露纯 WebSocket 端点 `ws://127.0.0.1:8765/ws`：
+
+```bash
+# 1. 前台启动 Living 实时采集与 WebSocket 广播守护进程 (默认加载 config/living.yaml)
+cqdata living run
+# 指定自定义配置、Token 鉴权与日志级别:
+# cqdata living run -c config/living.yaml --token my-secret --log-level INFO
+
+# 2. 执行所有配置数据源的连通性与延迟探针检测
+cqdata living probe
+
+# 3. 查看当前配置摘要
+cqdata living status
+```
+
+客户端连接 `ws://127.0.0.1:8765/ws` 订阅实时行情与查询健康状态示例（Python `websockets`）：
+
+```python
+import asyncio, json, websockets
+
+async def main():
+    async with websockets.connect("ws://127.0.0.1:8765/ws") as ws:
+        # 1. 订阅个股/指数实时快照 (interval_ms=3000ms，设为 0 则每帧即时推送)
+        await ws.send(json.dumps({
+            "op": "subscribe",
+            "req_id": "sub-1",
+            "tables": ["ashare.snapshot", "aindex.snapshot"],
+            "symbols": ["sh.600000", "sh.000001"],
+            "interval_ms": 3000,
+        }))
+        # 2. 按需点查或诊断健康状态 (op: "snapshot" / "health" / "ping")
+        await ws.send(json.dumps({"op": "health", "req_id": "h-1"}))
+        while True:
+            msg = json.loads(await ws.recv())
+            print(msg["type"], msg.get("table"), msg.get("count"))
+
+asyncio.run(main())
+```
+
+支持可选 Token 握手鉴权（`Authorization: Bearer <token>` 或 `?token=<token>`）、`subscribe` / `unsubscribe` / `snapshot` / `health` / `ping` 指令及慢消费者保护，详细配置与完整报文格式请参阅 [docs/living.md](docs/living.md)。
+
 
 ## 📚 相关文档 (Documentation)
 
+- [Living 实时行情服务与 WebSocket 协议指南](docs/living.md)
 - [Python SDK 使用指南](docs/python_sdk_guide.md)
 - [REST API 接口文档](docs/rest_api_guide.md)
 - [数据字典与 Schema 全量规范](docs/schema_reference.md)

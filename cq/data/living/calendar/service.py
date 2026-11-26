@@ -52,6 +52,7 @@ class TradeCalendarService:
         self._covered_end: Optional[str] = None
         self._active_source: Optional[str] = None
         self._updated_at: Optional[str] = None
+        self._last_error: Optional[str] = None
 
     @property
     def cache_path(self) -> Path:
@@ -142,6 +143,7 @@ class TradeCalendarService:
             self._last_refresh_attempt_mono = None
             return True
         except Exception as exc:
+            self._last_error = str(exc)
             if not has_valid_cache:
                 raise
             logger.error(
@@ -199,9 +201,12 @@ class TradeCalendarService:
                 logger.warning(f"[Calendar] 源 '{src.name}' 拉取失败，尝试下一顺位备源: {exc}")
 
         if chosen_name is None:
-            raise RuntimeError(f"All calendar sources failed: {errors}")
+            err_msg = f"All calendar sources failed: {errors}"
+            self._last_error = err_msg
+            raise RuntimeError(err_msg)
 
         self._active_source = chosen_name
+        self._last_error = None
         trading_days = [d for d, is_open in sorted(chosen_map.items()) if is_open]
         self._set_trading_days(trading_days, start_date=s_date, end_date=e_date)
 
@@ -305,3 +310,15 @@ class TradeCalendarService:
         if idx > 0:
             return self._trading_days_sorted[idx - 1]
         return None
+
+    def get_status(self) -> Dict[str, Any]:
+        """返回交易日历健康状态摘要（供 LivingRuntime.get_health 聚合）。"""
+        return {
+            "source": self._active_source,
+            "total_days": len(self._trading_days_sorted),
+            "is_trading_day": self.is_trading_day(),
+            "in_session": self.is_in_session(),
+            "valid": self.is_cache_valid(),
+            "updated_at": self._updated_at,
+            "last_error": self._last_error,
+        }

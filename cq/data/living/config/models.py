@@ -283,6 +283,20 @@ class FieldConfig(_ScheduledTableConfig):
     max_stale_days: Optional[int] = Field(default=7, ge=0, description="缓存最大允许陈旧天数 (None 表示永不过期)")
 
 
+class LogConfig(BaseModel):
+    """Living 守护服务日志落盘配置"""
+    dir: Optional[str] = Field(default=None, description="日志持久化落盘目录 (None 时沿用全局 settings.log_dir)")
+    level: Optional[str] = Field(default=None, description="日志输出级别 (None 时沿用全局 settings.log_level)")
+
+    @field_validator("level")
+    @classmethod
+    def normalize_level(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = str(value).strip().upper()
+        return cleaned or None
+
+
 class ServerConfig(BaseModel):
     """Living WebSocket 服务监听与鉴权配置 (CarrotQuant Realtime Protocol v1)"""
     ws: str = Field(
@@ -345,6 +359,7 @@ class LimiterConfig(BaseModel):
 class LivingConfig(BaseModel):
     """Living 守护服务全局配置聚合根"""
     server: ServerConfig = Field(default_factory=ServerConfig, description="WebSocket 服务监听与鉴权配置")
+    log: LogConfig = Field(default_factory=LogConfig, description="日志落盘配置")
     calendars: Dict[str, CalendarConfig] = Field(
         default_factory=lambda: {"cn_stock": CalendarConfig()},
         description="市场交易日历定义库 (供 streams 显式复用)"

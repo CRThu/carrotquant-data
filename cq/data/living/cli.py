@@ -93,13 +93,12 @@ def run_cmd(
     """
     前台启动 Living 实时行情采集与 WebSocket 广播守护进程
     """
-    if log_dir:
-        settings.log_dir = log_dir
-    if log_level:
-        settings.log_level = log_level.upper()
-    setup_logger(log_level=settings.log_level, log_dir=settings.log_dir, log_file_prefix="living")
-
     cfg = load_living_config(config)
+    resolved_log_dir = log_dir or cfg.log.dir or settings.log_dir
+    resolved_log_level = (log_level or cfg.log.level or settings.log_level).upper()
+    settings.log_dir = resolved_log_dir
+    settings.log_level = resolved_log_level
+    setup_logger(log_level=resolved_log_level, log_dir=resolved_log_dir, log_file_prefix="living")
     if ws is not None or token is not None:
         cfg.server = ServerConfig(
             ws=ws if ws is not None else cfg.server.ws,

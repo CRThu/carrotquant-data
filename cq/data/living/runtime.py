@@ -635,6 +635,8 @@ class LivingRuntime:
         streams_status: Dict[str, Any] = {}
         events_status: Dict[str, Any] = {}
         fields_status: Dict[str, Any] = {}
+        calendars_status: Dict[str, Any] = {}
+        symbols_status: Dict[str, Any] = {}
         overall_status = "ok"
 
         for table, runner in self.runners.items():
@@ -652,6 +654,34 @@ class LivingRuntime:
             if st["last_error"]:
                 overall_status = "degraded"
 
+        for cal_name, cal_svc in self._calendars.items():
+            if hasattr(cal_svc, "get_status"):
+                st = cal_svc.get_status()
+            else:
+                st = {
+                    "is_trading_day": cal_svc.is_trading_day(),
+                    "in_session": cal_svc.is_in_session(),
+                    "valid": True,
+                    "last_error": None,
+                }
+            calendars_status[cal_name] = st
+            if not st.get("valid", True) and st.get("last_error"):
+                overall_status = "degraded"
+
+        for pool_name, pool_svc in self._symbol_pools.items():
+            if hasattr(pool_svc, "get_status"):
+                st = pool_svc.get_status()
+            else:
+                st = {
+                    "count": len(pool_svc.symbols),
+                    "valid": True,
+                    "stale": False,
+                    "last_error": None,
+                }
+            symbols_status[pool_name] = st
+            if not st.get("valid", True) and (st.get("stale") or st.get("last_error")):
+                overall_status = "degraded"
+
         return {
             "status": overall_status,
             "service": "carrotquant-living",
@@ -661,4 +691,6 @@ class LivingRuntime:
             "streams": streams_status,
             "events": events_status,
             "fields": fields_status,
+            "calendars": calendars_status,
+            "symbols": symbols_status,
         }

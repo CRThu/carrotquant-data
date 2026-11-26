@@ -6,7 +6,7 @@ cq/data/living/provider/eastmoney.py
 - 单连接串行限流 (concurrency = 1)，禁止并发突刺；
 - 单次 HTTP 请求最小间隔 >= EM_MIN_INTERVAL (默认 1.0s) + 随机抖动 (0.1~0.5s)；
 - 滑动窗口每分钟请求上限控制 (默认 45 次/分，远低于 200 次/分 WAF 阈值)；
-- 整轮拉取冷却间隔 (min_poll_interval 默认 60.0s)，防止 3s 高频轮询触发封禁；
+- 整轮拉取冷却间隔 (interval 默认 60s)，防止 3s 高频轮询触发封禁；
 - 多 push2 URL 自动回退 (webguest -> weblogin -> api)。
 """
 
@@ -15,9 +15,9 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
-from cq.data.living.config.models import ProviderConfig
+from cq.data.living.config.models import ProviderConfig, parse_duration
 from cq.data.living.limiter import AsyncRateLimiter, RateLimiterRegistry
 from cq.data.living.model.frame import AIndexSnapshotFrame, AShareSnapshotFrame
 from cq.data.living.provider._utils import (
@@ -79,7 +79,7 @@ class _EastMoneyBaseProvider(BaseAsyncHttpProvider[TFrame]):
     default_max_concurrency = 1
     default_timeout_seconds = 10.0
     default_min_interval = 1.0
-    default_min_poll_interval = 60.0
+    default_interval = 60.0
     clist_fs: str = ""
     clist_page_size: int = 100
 
@@ -89,7 +89,7 @@ class _EastMoneyBaseProvider(BaseAsyncHttpProvider[TFrame]):
         *,
         rate_limiter: Optional[AsyncRateLimiter] = None,
         min_interval: Optional[float] = None,
-        min_poll_interval: Optional[float] = None,
+        interval: Optional[Union[float, int, str]] = None,
         **kwargs,
     ):
         # 东财严禁高并发，强制压制并发数上限为 1
@@ -114,13 +114,13 @@ class _EastMoneyBaseProvider(BaseAsyncHttpProvider[TFrame]):
         else:
             self.min_interval = self.default_min_interval
 
-        cfg_poll = config.get("min_poll_interval") if config is not None else None
-        if min_poll_interval is not None:
-            self.min_poll_interval = float(min_poll_interval)
-        elif cfg_poll is not None:
-            self.min_poll_interval = float(cfg_poll)
+        cfg_interval = config.get("interval") if config is not None else None
+        if interval is not None:
+            self.interval = parse_duration(interval)
+        elif cfg_interval is not None:
+            self.interval = parse_duration(cfg_interval)
         else:
-            self.min_poll_interval = self.default_min_poll_interval
+            self.interval = self.default_interval
 
         self._last_poll_completed_at: float = 0.0
 
@@ -226,11 +226,11 @@ class _EastMoneyBaseProvider(BaseAsyncHttpProvider[TFrame]):
 
     async def _respect_poll_cooldown(self) -> None:
         """强制整轮轮询冷却，防止上层误配 3s 高频循环击穿东财风控。"""
-        if self.min_poll_interval <= 0 or self._last_poll_completed_at <= 0:
+        if self.interval <= 0 or self._last_poll_completed_at <= 0:
             return
         elapsed = time.monotonic() - self._last_poll_completed_at
-        if elapsed < self.min_poll_interval:
-            await asyncio.sleep(self.min_poll_interval - elapsed)
+        if elapsed < self.interval:
+            await asyncio.sleep(self.interval - elapsed)
 
     async def fetch_quotes(
         self,
