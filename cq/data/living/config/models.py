@@ -239,6 +239,50 @@ class StreamConfig(BaseModel):
         return parse_duration(self.interval)
 
 
+class _ScheduledTableConfig(BaseModel):
+    """events 与 fields 的公共定时配置基类。"""
+    table: str = Field(..., description="目标表标识 (如 ashare.dragon_tiger, ashare.concept)")
+    name: Optional[str] = Field(default=None, description="通道别名 (默认等于 table)")
+    calendar: str = Field(default="cn_stock", description="显式关联的市场日历标识")
+    update_at: str = Field(default="17:30", description="每日定时刷新时间 (HH:MM)")
+    retry_interval: str = Field(default="5m", description="拉取失败或未出数据时的冷却重试间隔")
+    file: Optional[str] = Field(default=None, description="可选本地 JSON 缓存文件路径")
+    sources: List[SourceItemConfig] = Field(default_factory=list, description="顺位回退数据源列表")
+
+    @field_validator("update_at")
+    @classmethod
+    def validate_update_at(cls, value: str) -> str:
+        normalized = parse_update_at(value)
+        if normalized is None:
+            raise ValueError("update_at 不能为空")
+        return normalized
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            data = _normalize_source_items(data)
+            if not data.get("name") and data.get("table"):
+                data["name"] = data["table"]
+        return data
+
+    @property
+    def retry_interval_seconds(self) -> float:
+        """重试冷却间隔转换为秒数。"""
+        return parse_duration(self.retry_interval)
+
+
+class EventConfig(_ScheduledTableConfig):
+    """强时效当日事件表配置 (如龙虎榜、机构买卖；跨交易日自动清空失效)。"""
+    update_at: str = Field(default="17:30", description="每日盘后定时拉取时间 (HH:MM)")
+
+
+class FieldConfig(_ScheduledTableConfig):
+    """缓变维度映射表配置 (如概念板块、行业板块；跨日沿用旧值至刷新覆盖)。"""
+    update_at: str = Field(default="15:30", description="每日定时刷新时间 (HH:MM)")
+    max_stale_days: Optional[int] = Field(default=7, ge=0, description="缓存最大允许陈旧天数 (None 表示永不过期)")
+
+
 class ServerConfig(BaseModel):
     """Living WebSocket 服务监听与鉴权配置 (CarrotQuant Realtime Protocol v1)"""
     ws: str = Field(
@@ -314,6 +358,25 @@ class LivingConfig(BaseModel):
         description="源级共享限流策略定义库 (按源名自动匹配或通过 limiter 字段显式引用)"
     )
     streams: List[StreamConfig] = Field(default_factory=list, description="多流通道配置列表")
+    events: List[EventConfig] = Field(default_factory=list, description="强时效事件表配置列表 (如龙虎榜)")
+    fields: List[FieldConfig] = Field(default_factory=list, description="缓变维度映射表配置列表 (如概念/行业板块)")
+
+    @model_validator(mode="after")
+    def validate_unique_tables(self) -> "LivingConfig":
+        """确保 streams、events、fields 之间不存在同名 table 冲突。"""
+        seen: Dict[str, str] = {}
+        for section, items in (
+            ("streams", self.streams),
+            ("events", self.events),
+            ("fields", self.fields),
+        ):
+            for item in items:
+                if item.table in seen:
+                    raise ValueError(
+                        f"重复的数据表定义 '{item.table}' (同时出现在 {seen[item.table]} 与 {section})"
+                    )
+                seen[item.table] = section
+        return self
 
     def get_calendar(self, name: str) -> Optional[CalendarConfig]:
         """获取指定标识的市场日历配置"""
@@ -332,6 +395,20 @@ class LivingConfig(BaseModel):
         for s in self.streams:
             if s.table == table_or_name or s.name == table_or_name:
                 return s
+        return None
+
+    def get_event(self, table_or_name: str) -> Optional[EventConfig]:
+        """按表名或别名获取事件表配置"""
+        for e in self.events:
+            if e.table == table_or_name or e.name == table_or_name:
+                return e
+        return None
+
+    def get_field(self, table_or_name: str) -> Optional[FieldConfig]:
+        """按表名或别名获取维度表配置"""
+        for f in self.fields:
+            if f.table == table_or_name or f.name == table_or_name:
+                return f
         return None
 
 

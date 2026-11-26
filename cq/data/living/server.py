@@ -30,7 +30,7 @@ from cq.data.living.runtime import LivingRuntime, StatusEvent
 from cq.data.living.store import now_ms
 
 DEFAULT_MAX_CLIENT_QUEUE = 32
-DEFAULT_INTERVAL_MS = 3000
+DEFAULT_INTERVAL_MS = 0
 
 
 @dataclass(slots=True)
@@ -247,11 +247,16 @@ class LivingWSServer:
         return True
 
     async def _on_runtime_snapshot(self, table: str, ts: int) -> None:
-        """实时驱动刷新缓冲后，向 ``interval_ms == 0`` 的即时订阅客户端直接推送。"""
+        """
+        运行时更新缓冲后的广播钩子：
+        - 变更驱动表 (events / fields)：主动推流给所有订阅了该表的客户端；
+        - 盘中快照表 (snapshot)：仅向 ``interval_ms == 0`` 的即时订阅客户端直接推送。
+        """
         now_mono = time.monotonic()
+        on_change = self.runtime.store.is_on_change(table)
         for session in list(self._clients.values()):
             spec = session.subscriptions.get(table)
-            if spec is not None and spec.interval_ms == 0:
+            if spec is not None and (on_change or spec.interval_ms == 0):
                 self._push_table_snapshot(session, spec, now_mono=now_mono)
 
     async def _on_runtime_status(self, event: StatusEvent) -> None:
@@ -455,7 +460,7 @@ class LivingWSServer:
             next_due: Optional[float] = None
 
             for spec in list(session.subscriptions.values()):
-                if spec.interval_ms <= 0:
+                if spec.interval_ms <= 0 or self.runtime.store.is_on_change(spec.table):
                     continue
                 period_s = spec.interval_ms / 1000.0
                 due_at = spec.last_pushed_at + period_s

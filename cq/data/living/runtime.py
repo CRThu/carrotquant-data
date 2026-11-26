@@ -25,6 +25,9 @@ from cq.data.living.config.models import (
     StreamConfig,
     SymbolsConfig,
 )
+from cq.data.living.events import EventSourceRegistry
+from cq.data.living.fields import FieldSourceRegistry
+from cq.data.living.scheduled import ScheduledTableRunner, TableSourceFactory
 from cq.data.living.limiter import RateLimiterRegistry
 from cq.data.living.provider.base import BaseQuoteProvider
 from cq.data.living.provider.registry import LivingProviderRegistry
@@ -418,6 +421,8 @@ class LivingRuntime:
         provider_factory: Optional[ProviderFactory] = None,
         calendar_factory: Optional[CalendarFactory] = None,
         symbol_pool_factory: Optional[SymbolPoolFactory] = None,
+        event_source_factory: Optional[TableSourceFactory] = None,
+        field_source_factory: Optional[TableSourceFactory] = None,
         idle_sleep_seconds: float = 5.0,
         stream_filter: Optional[str] = None,
         symbols_override: Optional[Dict[str, Sequence[str]]] = None,
@@ -435,6 +440,8 @@ class LivingRuntime:
         self._provider_factory = provider_factory
         self._calendar_factory = calendar_factory or self._default_calendar_factory
         self._symbol_pool_factory = symbol_pool_factory or self._default_symbol_pool_factory
+        self._event_source_factory = event_source_factory or EventSourceRegistry.create
+        self._field_source_factory = field_source_factory or FieldSourceRegistry.create
         self._idle_sleep_seconds = idle_sleep_seconds
         self._symbols_override = symbols_override or {}
 
@@ -444,13 +451,22 @@ class LivingRuntime:
         self._calendars: Dict[str, TradeCalendarService] = {}
         self._symbol_pools: Dict[str, SymbolPoolService] = {}
         self.runners: Dict[str, StreamRunner] = {}
+        self.scheduled_runners: Dict[str, ScheduledTableRunner] = {}
 
         selected_streams = [
             s for s in config.streams
             if stream_filter is None or s.table == stream_filter or s.name == stream_filter
         ]
-        if stream_filter is not None and not selected_streams:
-            raise ValueError(f"未在配置中找到匹配的流: {stream_filter}")
+        selected_events = [
+            e for e in config.events
+            if stream_filter is None or e.table == stream_filter or e.name == stream_filter
+        ]
+        selected_fields = [
+            f for f in config.fields
+            if stream_filter is None or f.table == stream_filter or f.name == stream_filter
+        ]
+        if stream_filter is not None and not (selected_streams or selected_events or selected_fields):
+            raise ValueError(f"未在配置中找到匹配的流或每日表: {stream_filter}")
 
         for stream in selected_streams:
             cal_service = self._get_or_create_calendar(stream.calendar)
@@ -468,6 +484,24 @@ class LivingRuntime:
             )
             self.runners[stream.table] = runner
 
+        for kind, items, src_factory in (
+            ("event", selected_events, self._event_source_factory),
+            ("field", selected_fields, self._field_source_factory),
+        ):
+            for cfg in items:
+                cal_service = self._get_or_create_calendar(cfg.calendar)
+                scheduled_runner = ScheduledTableRunner(
+                    config=cfg,
+                    kind=kind,
+                    calendar=cal_service,
+                    store=self.store,
+                    source_factory=src_factory,
+                    on_snapshot=self._dispatch_snapshot,
+                    on_status=self._dispatch_scheduled_status,
+                    idle_sleep_seconds=max(self._idle_sleep_seconds, 1.0),
+                )
+                self.scheduled_runners[cfg.table] = scheduled_runner
+
         self._stop_event: Optional[asyncio.Event] = None
         self._tasks: List[asyncio.Task[None]] = []
         self._started_at: Optional[float] = None
@@ -483,6 +517,8 @@ class LivingRuntime:
     def _get_or_create_calendar(self, name: str) -> TradeCalendarService:
         if name not in self._calendars:
             cal_cfg = self.config.get_calendar(name)
+            if cal_cfg is None:
+                raise ValueError(f"未在 calendars 配置中找到日历定义: {name}")
             self._calendars[name] = self._calendar_factory(cal_cfg, name)
         return self._calendars[name]
 
@@ -510,8 +546,24 @@ class LivingRuntime:
         for listener in list(self._status_listeners):
             await listener(event)
 
+    async def _dispatch_scheduled_status(
+        self,
+        table: str,
+        connected: bool,
+        active_provider: Optional[str],
+        reason: str,
+    ) -> None:
+        await self._dispatch_status(
+            StatusEvent(
+                table=table,
+                connected=connected,
+                active_provider=active_provider,
+                reason=reason,
+            )
+        )
+
     async def prepare(self) -> None:
-        """加载所有关联交易日历与标的池；缓存缺失或到达 update_at 时触发每日全量刷新。"""
+        """加载所有关联交易日历、标的池及定时表本地缓存；缓存缺失或到达 update_at 时触发每日全量刷新。"""
         for name, cal_service in self._calendars.items():
             if await cal_service.ensure_ready(save=True):
                 logger.info(f"[Living] 交易日历 {name} 已完成顺位同步")
@@ -520,8 +572,11 @@ class LivingRuntime:
             if await pool_service.ensure_ready(save=True):
                 logger.info(f"[Living] 标的池 {name} 已完成顺位同步")
 
+        for runner in self.scheduled_runners.values():
+            runner.load_cache()
+
     async def start(self) -> None:
-        """启动所有激活数据流的异步调度任务。"""
+        """启动所有激活数据流及定时表的异步调度任务。"""
         if self._tasks:
             return
         await self.prepare()
@@ -531,6 +586,8 @@ class LivingRuntime:
         # 先行打开驱动，便于在进入循环或非交易时段前尽早暴露配置/初始化错误
         for runner in self.runners.values():
             await runner.open()
+        for scheduled_runner in self.scheduled_runners.values():
+            scheduled_runner.open()
 
         for table, runner in self.runners.items():
             task = asyncio.create_task(
@@ -538,7 +595,18 @@ class LivingRuntime:
                 name=f"living-stream-{table}",
             )
             self._tasks.append(task)
-        logger.info(f"[Living] 运行时已启动 {len(self._tasks)} 条数据流")
+
+        for table, scheduled_runner in self.scheduled_runners.items():
+            task = asyncio.create_task(
+                scheduled_runner.run(self._stop_event),
+                name=f"living-{scheduled_runner.kind}-{table}",
+            )
+            self._tasks.append(task)
+
+        logger.info(
+            f"[Living] 运行时已启动 {len(self.runners)} 条实时流、"
+            f"{len(self.scheduled_runners)} 个定时表"
+        )
 
     async def stop(self) -> None:
         """发送停机信号并等待所有调度任务与驱动优雅关闭。"""
@@ -565,12 +633,23 @@ class LivingRuntime:
     def get_health(self, *, ws_clients: int = 0) -> Dict[str, Any]:
         """构造符合 CarrotQuant Realtime Protocol v1 的 ``health`` 响应载荷。"""
         streams_status: Dict[str, Any] = {}
+        events_status: Dict[str, Any] = {}
+        fields_status: Dict[str, Any] = {}
         overall_status = "ok"
 
         for table, runner in self.runners.items():
             st = runner.get_status()
             streams_status[table] = st
             if not st["connected"] and st["last_error"]:
+                overall_status = "degraded"
+
+        for table, scheduled_runner in self.scheduled_runners.items():
+            st = scheduled_runner.get_status()
+            if scheduled_runner.kind == "event":
+                events_status[table] = st
+            else:
+                fields_status[table] = st
+            if st["last_error"]:
                 overall_status = "degraded"
 
         return {
@@ -580,4 +659,6 @@ class LivingRuntime:
             "ws_clients": ws_clients,
             "uptime_s": self.uptime_seconds,
             "streams": streams_status,
+            "events": events_status,
+            "fields": fields_status,
         }

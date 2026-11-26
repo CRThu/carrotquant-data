@@ -107,16 +107,25 @@ def run_cmd(
         )
 
     active_streams = [s for s in cfg.streams if stream is None or s.table == stream or s.name == stream]
-    if stream is not None and not active_streams:
-        raise typer.BadParameter(f"未在配置中找到匹配的数据流: {stream}", param_hint="--stream")
+    active_events = [e for e in cfg.events if stream is None or e.table == stream or e.name == stream]
+    active_fields = [f for f in cfg.fields if stream is None or f.table == stream or f.name == stream]
+    if stream is not None and not (active_streams or active_events or active_fields):
+        raise typer.BadParameter(f"未在配置中找到匹配的数据流或每日表: {stream}", param_hint="--stream")
 
     typer.secho("[*] 正在初始化 CarrotQuant Living 实时服务...", fg=typer.colors.CYAN)
     typer.echo(f"[*] 配置文件: {config}")
     typer.echo(f"[*] WebSocket 实时协议端点: {cfg.server.ws}")
     typer.echo(f"[*] 接入鉴权: {'已启用 Token 校验' if cfg.server.token else '未启用 (仅本机调试推荐)'}")
-    typer.secho(f"[*] 激活数据流数量: {len(active_streams)}", fg=typer.colors.GREEN)
+    typer.secho(
+        f"[*] 激活数据流: {len(active_streams)}, 每日事件: {len(active_events)}, 每日维度表: {len(active_fields)}",
+        fg=typer.colors.GREEN,
+    )
     for s in active_streams:
-        typer.echo(f"    - [{s.table}] 采样周期: {s.interval}, 驱动源数量: {len(s.providers)}")
+        typer.echo(f"    - [stream] {s.table} (采样周期: {s.interval}, 驱动源: {len(s.providers)})")
+    for e in active_events:
+        typer.echo(f"    - [event]  {e.table} (定时: {e.update_at}, 重试: {e.retry_interval})")
+    for f in active_fields:
+        typer.echo(f"    - [field]  {f.table} (定时: {f.update_at}, 重试: {f.retry_interval})")
 
     try:
         asyncio.run(
@@ -154,3 +163,5 @@ def status_cmd(
     cfg = load_living_config(config)
     typer.echo(f"Living 服务配置地址: {cfg.server.ws}")
     typer.echo(f"已定义数据流数: {len(cfg.streams)}")
+    typer.echo(f"已定义事件表数: {len(cfg.events)}")
+    typer.echo(f"已定义维度表数: {len(cfg.fields)}")

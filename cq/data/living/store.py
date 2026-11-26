@@ -17,15 +17,29 @@ def now_ms() -> int:
     return int(time.time() * 1000)
 
 
+_ON_CHANGE_MODES = frozenset({"event", "field"})
+
+
 @dataclass
 class _TableBuffer:
     """单张实时表的内存最新截面状态。"""
 
     table: str
+    mode: str = "snapshot"
     columns: List[str] = field(default_factory=list)
     rows_by_symbol: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    rows_list: List[Dict[str, Any]] = field(default_factory=list)
+    symbol_index: Dict[str, List[int]] = field(default_factory=dict)
     source: Optional[str] = None
     ts: int = 0
+
+    @property
+    def is_on_change(self) -> bool:
+        return self.mode in _ON_CHANGE_MODES
+
+    @property
+    def row_count(self) -> int:
+        return len(self.rows_list) if self.is_on_change else len(self.rows_by_symbol)
 
 
 class SnapshotStore:
@@ -41,11 +55,20 @@ class SnapshotStore:
             for table in tables:
                 self.register_table(table)
 
-    def register_table(self, table: str) -> None:
-        """注册受管快照表并初始化空缓冲（若已有数据则幂等保留）。"""
+    def register_table(self, table: str, *, mode: str = "snapshot") -> None:
+        """注册受管表并初始化空缓冲（若已有数据则幂等保留并同步更新 mode）。"""
         with self._lock:
-            if table not in self._buffers:
-                self._buffers[table] = _TableBuffer(table=table)
+            buf = self._buffers.get(table)
+            if buf is None:
+                self._buffers[table] = _TableBuffer(table=table, mode=mode)
+            else:
+                buf.mode = mode
+
+    def is_on_change(self, table: str) -> bool:
+        """判断目标表是否为变更驱动推送模式（events / fields）。"""
+        with self._lock:
+            buf = self._buffers.get(table)
+            return buf.is_on_change if buf is not None else False
 
     def has_table(self, table: str) -> bool:
         """检查目标表是否已在快照缓冲中注册。"""
@@ -95,13 +118,67 @@ class SnapshotStore:
             buf.ts = update_ts
             return len(rows)
 
+    def replace_rows(
+        self,
+        table: str,
+        columns: Sequence[str],
+        rows: Sequence[Dict[str, Any]],
+        *,
+        source: str,
+        ts: Optional[int] = None,
+        mode: str = "event",
+    ) -> int:
+        """
+        以全量行列表原子替换指定表（供 events / fields 多行或复合主键表使用）。
+        同时构建按 ``symbol`` 的倒排索引，兼容客户端订阅时的 ``symbols`` 过滤。
+        """
+        update_ts = ts if ts is not None else now_ms()
+        copied_rows = [dict(r) for r in rows]
+        sym_idx: Dict[str, List[int]] = {}
+        for idx, row in enumerate(copied_rows):
+            sym = row.get("symbol")
+            if sym is not None:
+                sym_str = str(sym)
+                sym_idx.setdefault(sym_str, []).append(idx)
+
+        with self._lock:
+            buf = self._buffers.get(table)
+            if buf is None:
+                buf = _TableBuffer(table=table, mode=mode)
+                self._buffers[table] = buf
+            elif buf.mode == "snapshot" and mode in _ON_CHANGE_MODES:
+                buf.mode = mode
+
+            if columns:
+                buf.columns = list(columns)
+            elif copied_rows:
+                buf.columns = list(copied_rows[0].keys())
+            buf.rows_list = copied_rows
+            buf.symbol_index = sym_idx
+            buf.rows_by_symbol.clear()
+            buf.source = source
+            buf.ts = update_ts
+            return len(copied_rows)
+
+    def clear_table(self, table: str) -> None:
+        """清空指定表的数据与时间戳（保留表注册与列名结构，供跨日失效使用）。"""
+        with self._lock:
+            buf = self._buffers.get(table)
+            if buf is None:
+                return
+            buf.rows_by_symbol.clear()
+            buf.rows_list.clear()
+            buf.symbol_index.clear()
+            buf.source = None
+            buf.ts = 0
+
     def get_table_meta(self, table: str) -> Tuple[int, Optional[str], int]:
-        """返回 ``(symbol_count, source, last_update_ts)``，表未注册时抛出 ``KeyError``。"""
+        """返回 ``(row_count, source, last_update_ts)``，表未注册时抛出 ``KeyError``。"""
         with self._lock:
             buf = self._buffers.get(table)
             if buf is None:
                 raise KeyError(table)
-            return len(buf.rows_by_symbol), buf.source, buf.ts
+            return buf.row_count, buf.source, buf.ts
 
     def get_snapshot_rows(
         self,
@@ -118,11 +195,22 @@ class SnapshotStore:
                 raise KeyError(table)
 
             columns = list(buf.columns)
-            if symbols:
-                unique_symbols = dict.fromkeys(symbols)
-                selected = [dict(buf.rows_by_symbol[s]) for s in unique_symbols if s in buf.rows_by_symbol]
+            if buf.is_on_change:
+                if symbols:
+                    unique_symbols = dict.fromkeys(symbols)
+                    selected = [
+                        dict(buf.rows_list[idx])
+                        for s in unique_symbols
+                        for idx in buf.symbol_index.get(s, ())
+                    ]
+                else:
+                    selected = [dict(row) for row in buf.rows_list]
             else:
-                selected = [dict(row) for row in buf.rows_by_symbol.values()]
+                if symbols:
+                    unique_symbols = dict.fromkeys(symbols)
+                    selected = [dict(buf.rows_by_symbol[s]) for s in unique_symbols if s in buf.rows_by_symbol]
+                else:
+                    selected = [dict(row) for row in buf.rows_by_symbol.values()]
 
             if not columns and selected:
                 columns = list(selected[0].keys())

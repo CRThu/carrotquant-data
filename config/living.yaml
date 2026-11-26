@@ -153,3 +153,41 @@ living:
     #   providers:
     #     - openctp
     #   interval: 1s
+
+  # ----------------------------------------------------------------------------
+  # 每日强时效事件表 (Events - 跨交易日自动失效清空，变更驱动 WS 广播)
+  # ----------------------------------------------------------------------------
+  events:
+    - table: ashare.dragon_tiger
+      calendar: cn_stock
+      update_at: "17:30"
+      retry_interval: "5m"
+      sources:
+        - eastmoney
+
+    - table: ashare.inst_trade
+      calendar: cn_stock
+      update_at: "17:30"
+      retry_interval: "5m"
+      sources:
+        - eastmoney
+
+  # ----------------------------------------------------------------------------
+  # 每日缓变维度映射表 (Fields - 跨日沿用旧值至新截面就绪，变更驱动 WS 广播)
+  # ----------------------------------------------------------------------------
+  fields:
+    - table: ashare.concept
+      calendar: cn_stock
+      file: "config/field_concept.json"
+      update_at: "15:30"
+      retry_interval: "5m"
+      sources:
+        - eastmoney
+
+    - table: ashare.industry
+      calendar: cn_stock
+      file: "config/field_industry.json"
+      update_at: "15:30"
+      retry_interval: "5m"
+      sources:
+        - eastmoney

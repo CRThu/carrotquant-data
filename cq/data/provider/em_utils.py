@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import random
+import threading
 import time
 
 from curl_cffi.requests import Session
@@ -60,6 +61,7 @@ EM_MIN_INTERVAL = float(os.environ.get("EM_MIN_INTERVAL", "1.0"))
 _MIN_INTERVAL = EM_MIN_INTERVAL
 _MAX_RETRIES = int(os.environ.get("MAX_RETRIES", "3"))
 _last_call = [0.0]
+_SESSION_LOCK = threading.Lock()
 
 # curl_cffi session — impersonate 自动处理 TLS 指纹 + sec-ch-ua 头
 _SESSION = Session(impersonate="chrome")
@@ -99,10 +101,11 @@ def em_get(
     风控规则: >5次/秒 或 并发≥10 或 1分钟≥200次 → 封 IP。
     重试: tenacity 指数退避，仅对连接/超时错误重试。
     """
-    _throttle()
-    return _SESSION.get(
-        url, params=params, headers=headers, timeout=timeout, **kwargs
-    )
+    with _SESSION_LOCK:
+        _throttle()
+        return _SESSION.get(
+            url, params=params, headers=headers, timeout=timeout, **kwargs
+        )
 
 
 def em_push2(
