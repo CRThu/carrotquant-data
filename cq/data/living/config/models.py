@@ -118,7 +118,7 @@ class CalendarConfig(CachedSourceConfig):
     市场交易日历配置。
     统筹本地日历缓存、顺位回退数据源 (sources) 与日内开盘时段 (sessions)。
     """
-    file: str = Field(default="config/trade_calendar.json", description="本地日历缓存文件路径")
+    file: str = Field(default="data/living/cache/trade_calendar.json", description="本地日历缓存文件路径")
     update_at: Optional[str] = Field(default="08:30", description="每日自动刷新时间 (HH:MM)；设为 null 关闭自动更新")
     sources: List[SourceItemConfig] = Field(
         default_factory=lambda: [
@@ -144,7 +144,7 @@ class SymbolsConfig(CachedSourceConfig):
     支持本地缓存与每日盘前顺位发现刷新 (sources)。
     """
     kind: str = Field(default="ashare", description="标的类别标识 (如 ashare, aindex)")
-    file: str = Field(default="config/symbols.json", description="本地标的池缓存文件路径")
+    file: str = Field(default="data/living/cache/symbols.json", description="本地标的池缓存文件路径")
     update_at: Optional[str] = Field(default="09:15", description="每日自动刷新时间 (HH:MM)；设为 null 关闭自动更新")
     sources: List[SourceItemConfig] = Field(default_factory=list, description="标的池顺位发现数据源列表")
 

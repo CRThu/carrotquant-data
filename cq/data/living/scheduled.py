@@ -281,6 +281,7 @@ class ScheduledTableRunner:
             self.config.update_at,
             self._tz_name,
             now=now,
+            require_cutoff_when_empty=self.invalidate_on_new_day,
         ):
             return False
 

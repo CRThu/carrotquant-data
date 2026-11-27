@@ -595,6 +595,45 @@ async def test_scheduled_runner_fallback_cooldown_nontrading_and_interrupted(tmp
         ).open()
 
 
+@pytest.mark.asyncio
+async def test_event_waits_for_update_at_when_empty_while_field_fetches_immediately(tmp_path: Path):
+    cal = _make_calendar(tmp_path, ["2026-11-27"])
+    store = SnapshotCache()
+
+    event_src = _StubTableSource(
+        [TableFetchResult(columns=["symbol"], rows=[{"symbol": "sh.600519"}], source="s", trade_date="2026-11-27")]
+    )
+    event_runner = ScheduledTableRunner(
+        EventConfig(table="ashare.dragon_tiger", update_at="17:30", retry_interval="0s", sources=[SourceItemConfig(name="s")]),
+        kind="event",
+        calendar=cal,
+        cache=store,
+        source_factory=lambda _, __: event_src,
+    )
+
+    # 盘中 13:55 尚未到 17:30，event 无缓存也不应提前发起请求
+    assert await event_runner.poll_once(now=datetime(2026, 11, 27, 13, 55, tzinfo=TZ_SH)) is False
+    assert len(event_src.calls) == 0
+
+    # 到达 17:30 后正常拉取
+    assert await event_runner.poll_once(now=datetime(2026, 11, 27, 17, 30, tzinfo=TZ_SH)) is True
+    assert len(event_src.calls) == 1
+
+    # field 无缓存时即使未到 update_at 也应立即补齐
+    field_src = _StubTableSource(
+        [TableFetchResult(columns=["symbol"], rows=[{"symbol": "sh.600519"}], source="s", trade_date="2026-11-27")]
+    )
+    field_runner = ScheduledTableRunner(
+        FieldConfig(table="ashare.concept", update_at="17:30", retry_interval="0s", sources=[SourceItemConfig(name="s")]),
+        kind="field",
+        calendar=cal,
+        cache=store,
+        source_factory=lambda _, __: field_src,
+    )
+    assert await field_runner.poll_once(now=datetime(2026, 11, 27, 13, 55, tzinfo=TZ_SH)) is True
+    assert len(field_src.calls) == 1
+
+
 def test_em_primitives_pagination_cross_year_and_validation():
     from cq.data.provider.em_primitives import (
         board_fs,

@@ -679,9 +679,17 @@ async def test_runtime_persistence_lifecycle_and_disabled_flag(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_stream_runner_run_loop_chunk_session_exit_archive_and_graceful_stop(tmp_path):
+async def test_stream_runner_run_loop_chunk_session_exit_archive_and_graceful_stop(tmp_path, monkeypatch):
     """真实启动 StreamRunner.run() / LivingRuntime.start()/stop()，校验定时刷盘、休市刷盘、停牌股归档与优雅停机。"""
     import asyncio
+    import cq.data.living.runtime as runtime_mod
+
+    class _FrozenIntradayDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 27, 14, 59, 30, tzinfo=tz)
+
+    monkeypatch.setattr(runtime_mod, "datetime", _FrozenIntradayDatetime)
 
     ts_prev = int(datetime(2026, 11, 20, 14, 59, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
     ts_base = int(datetime(2026, 11, 27, 14, 59, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)

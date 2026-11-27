@@ -23,7 +23,7 @@ living:
   calendars:
     # A 股股票与指数交易日历
     cn_stock:
-      file: "config/trade_calendar.json"
+      file: "data/living/cache/trade_calendar.json"
       update_at: "08:30"
       # 日历顺位回退数据源 (书写顺序即优先级，主力源健康时直接采信，异常时顺位回退)
       sources:
@@ -44,7 +44,7 @@ living:
 
     # [规划待实现] 国内期货交易日历 (复用交易日历，但开盘更早且包含跨日夜盘)
     # cn_futures:
-    #   file: "config/trade_calendar.json"
+    #   file: "data/living/cache/trade_calendar.json"
     #   sources:
     #     - cffex
     #     - shfe
@@ -56,7 +56,7 @@ living:
 
     # [规划待实现] 美股交易日历 (独立美股日历与美东时区)
     # us_stock:
-    #   file: "config/trade_calendar_us.json"
+    #   file: "data/living/cache/trade_calendar_us.json"
     #   timezone: "America/New_York"
     #   sources:
     #     - nyse
@@ -70,7 +70,7 @@ living:
   symbols:
     cn_ashare:
       kind: "ashare"
-      file: "config/symbols_ashare.json"
+      file: "data/living/cache/symbols_ashare.json"
       update_at: "09:15"
       sources:
         - sina
@@ -78,7 +78,7 @@ living:
 
     cn_aindex:
       kind: "aindex"
-      file: "config/symbols_aindex.json"
+      file: "data/living/cache/symbols_aindex.json"
       update_at: "09:15"
       sources:
         - sina
@@ -188,7 +188,7 @@ living:
   fields:
     - table: ashare.concept
       calendar: cn_stock
-      file: "config/field_concept.json"
+      file: "data/living/cache/field_concept.json"
       update_at: "08:50"
       retry_interval: "5m"
       sources:
@@ -196,7 +196,7 @@ living:
 
     - table: ashare.industry
       calendar: cn_stock
-      file: "config/field_industry.json"
+      file: "data/living/cache/field_industry.json"
       update_at: "08:55"
       retry_interval: "5m"
       sources:

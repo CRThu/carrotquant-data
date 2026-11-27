@@ -61,7 +61,7 @@ def test_living_config_defaults_and_expansion():
         server=ServerConfig(ws="ws://127.0.0.1:9000/custom-ws", token="secret-tok"),
         calendars={
             "cn_stock": CalendarConfig(
-                file="config/trade_calendar.json",
+                file="data/living/cache/trade_calendar.json",
                 sources=[
                     "szse",
                     {"name": "baostock", "timeout": "5s", "retry": 3},

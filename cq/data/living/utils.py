@@ -133,20 +133,21 @@ def should_refresh_daily_cache(
     timezone: str = "Asia/Shanghai",
     *,
     now: Optional[datetime] = None,
+    require_cutoff_when_empty: bool = False,
 ) -> bool:
     """
-    判断本地日历或标的池缓存是否需要执行每日全量刷新。
+    判断本地日历、标的池或定时表缓存是否需要执行每日全量刷新。
 
     规则:
     - update_at 为 None 时关闭自动刷新，返回 False；
-    - 无有效 updated_at（首次无缓存）时返回 True；
+    - 无有效 updated_at（首次无缓存）时：
+      - 默认（require_cutoff_when_empty=False）立即返回 True（适用于基础维度表）；
+      - 若 require_cutoff_when_empty=True（适用于盘后强时效事件表），仅在到达今日 update_at 后返回 True；
     - 当地时间已过今日 update_at 且缓存 updated_at 早于今日 update_at 时返回 True。
     """
     normalized_at = parse_update_at(update_at)
     if normalized_at is None:
         return False
-    if not updated_at:
-        return True
 
     tz = ZoneInfo(timezone)
     if now is None:
@@ -156,6 +157,13 @@ def should_refresh_daily_cache(
     else:
         now_local = now.astimezone(tz)
 
+    parts = [int(p) for p in normalized_at.split(":")]
+    cutoff_time = dt_time(parts[0], parts[1], parts[2] if len(parts) == 3 else 0)
+    today_cutoff = datetime.combine(now_local.date(), cutoff_time, tzinfo=tz)
+
+    if not updated_at:
+        return now_local >= today_cutoff if require_cutoff_when_empty else True
+
     try:
         updated_dt = datetime.fromisoformat(updated_at)
         if updated_dt.tzinfo is None:
@@ -163,11 +171,7 @@ def should_refresh_daily_cache(
         else:
             updated_dt = updated_dt.astimezone(tz)
     except ValueError:
-        return True
-
-    parts = [int(p) for p in normalized_at.split(":")]
-    cutoff_time = dt_time(parts[0], parts[1], parts[2] if len(parts) == 3 else 0)
-    today_cutoff = datetime.combine(now_local.date(), cutoff_time, tzinfo=tz)
+        return now_local >= today_cutoff if require_cutoff_when_empty else True
 
     return now_local >= today_cutoff and updated_dt < today_cutoff
 
