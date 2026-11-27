@@ -1,7 +1,7 @@
 """
-cq/data/living/store.py
+cq/data/living/cache.py
 
-Living 内存高水位快照缓冲与 CarrotQuant Realtime Protocol v1 序列化模块。
+Living 内存最新快照缓存与 CarrotQuant Realtime Protocol v1 序列化模块。
 """
 
 from __future__ import annotations
@@ -42,10 +42,10 @@ class _TableBuffer:
         return len(self.rows_list) if self.is_on_change else len(self.rows_by_symbol)
 
 
-class SnapshotStore:
+class SnapshotCache:
     """
-    线程安全的多表实时快照内存缓冲池。
-    为 HTTP 点查 (/snapshot) 与 WebSocket 广播 (/ws) 提供统一的单点最新截面视图。
+    线程安全的多表实时快照内存缓存。
+    按 symbol 原地覆盖最新截面，为 WebSocket 实时点查 (/snapshot) 与订阅广播 (/ws) 提供统一视图。
     """
 
     def __init__(self, tables: Optional[Sequence[str]] = None) -> None:

@@ -162,12 +162,10 @@ class DataReader:
             return str(flat_file) if flat_file.exists() else None
 
         # 2. Hive 分区模式 (依据 partition 决定通配层级，无元数据时兜底探测物理)
-        if metadata and metadata.get("partition") in ("month", "year"):
-            is_monthly = (metadata["partition"] == "month")
-        else:
-            is_monthly = any(table_dir.glob("year=*/month=*"))
-
-        if is_monthly:
+        partition = metadata.get("partition") if metadata else None
+        if partition == "day" or (partition not in ("month", "year") and any(table_dir.glob("year=*/month=*/day=*"))):
+            return str(table_dir / "year=*" / "month=*" / "day=*" / "data.parquet")
+        if partition == "month" or (partition not in ("day", "year") and any(table_dir.glob("year=*/month=*"))):
             return str(table_dir / "year=*" / "month=*" / "data.parquet")
         return str(table_dir / "year=*" / "data.parquet")
 
@@ -223,30 +221,31 @@ class DataReader:
 
             try:
                 q = pl.scan_parquet(source, schema=polars_schema)
-            except Exception:
+                schema_names = set(q.collect_schema().names())
+            except (FileNotFoundError, OSError, pl.exceptions.PolarsError):
                 return pl.DataFrame()
 
             # 谓词下推 1: symbol 过滤
-            if symbol_list and "symbol" in q.collect_schema().names():
+            if symbol_list and "symbol" in schema_names:
                 q = q.filter(pl.col("symbol").is_in(symbol_list))
 
             # 谓词下推 2: timestamp 时间范围过滤 (由 Polars 原生根据 Parquet 页级/文件级元数据跳过)
-            if "timestamp" in q.collect_schema().names():
+            if "timestamp" in schema_names:
                 if start_ts is not None:
                     q = q.filter(pl.col("timestamp") >= start_ts)
                 if end_ts is not None:
                     q = q.filter(pl.col("timestamp") <= end_ts)
 
             # 排序
-            if category == "timeseries" and "timestamp" in q.collect_schema().names() and "symbol" in q.collect_schema().names():
+            if category == "timeseries" and "timestamp" in schema_names and "symbol" in schema_names:
                 q = q.sort(["symbol", "timestamp"])
-            elif "timestamp" in q.collect_schema().names():
+            elif "timestamp" in schema_names:
                 q = q.sort("timestamp")
 
             # 投影下推: 列挑选
             if columns:
                 col_list = [columns] if isinstance(columns, str) else columns
-                valid_cols = [c for c in col_list if c in q.collect_schema().names()]
+                valid_cols = [c for c in col_list if c in schema_names]
                 if valid_cols:
                     q = q.select(valid_cols)
 

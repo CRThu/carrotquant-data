@@ -5,7 +5,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 from loguru import logger
 import polars as pl
 from .base import StorageManager
@@ -14,25 +14,51 @@ from ..service.metadata_manager import MetadataManager
 
 class ParquetStorage(StorageManager):
     """
-    Parquet 存储实现类，按年度大表存储。
-    TS 路径规则：data_dir/parquet/{table_id}/year=YYYY/data.parquet
-    EV 路径规则：data_dir/parquet/{table_id}/year=YYYY/data.parquet
+    Parquet 存储实现类，支持年度、月度与日度 Hive 分区存储。
+    TS 路径规则：data_dir/parquet/{table_id}/year=YYYY[/month=MM[/day=DD]]/data.parquet
+    EV 路径规则：data_dir/parquet/{table_id}/year=YYYY[/month=MM]/data.parquet
     """
 
-    def __init__(self, data_dir: str = "data/parquet", category: str = "timeseries", partition: str = None, layout: str = "hive"):
-        # 分区策略规约：默认年度分区 "year"；显式传入 "month" 则启用月度 Hive 分区；平铺无分区则为 "none"
+    def __init__(
+        self,
+        data_dir: str = "data/parquet",
+        category: str = "timeseries",
+        partition: str = None,
+        layout: str = "hive",
+        tz: Optional[str] = None,
+        compression_level: Optional[int] = None,
+    ):
+        # 分区策略规约：默认年度分区 "year"；支持 "month" 月度分区与 "day" 日度分区
         if partition is None:
             partition = "year"
+        elif partition.lower() in ("day", "daily"):
+            partition = "day"
         elif partition.lower() in ("month", "monthly"):
             partition = "month"
         elif partition.lower() in ("year", "yearly"):
             partition = "year"
-            
+
         super().__init__(category=category)
         self.data_dir = Path(data_dir)
         self._partition = partition
         self._layout = layout
+        self._tz = tz
+        self._compression_level = compression_level
         self._lock = threading.Lock()
+
+    def _dt_expr(self) -> pl.Expr:
+        """构造毫秒时间戳转日期时间的表达式；指定 tz 时转换至市场本地时区。"""
+        expr = pl.from_epoch(pl.col("timestamp"), time_unit="ms")
+        if self._tz:
+            return expr.dt.replace_time_zone("UTC").dt.convert_time_zone(self._tz)
+        return expr
+
+    def _sink_parquet(self, q: pl.LazyFrame, path: Path) -> None:
+        """流式写入 Parquet；仅在显式配置 compression_level 时覆盖压缩等级。"""
+        if self._compression_level is not None:
+            q.sink_parquet(path, compression="zstd", compression_level=self._compression_level)
+        else:
+            q.sink_parquet(path)
 
     @property
     def partition(self) -> str:
@@ -42,15 +68,19 @@ class ParquetStorage(StorageManager):
     def layout(self) -> str:
         return self._layout
 
-    def _get_series_path(self, table_id: str, year: int, month: int = None) -> Path:
-        """获取 TS Parquet 文件的完整路径。支持年度与月度分区。"""
+    def _get_series_path(self, table_id: str, year: int, month: int = None, day: int = None) -> Path:
+        """获取 TS Parquet 文件的完整路径。支持年度、月度与日度分区。"""
+        if day is not None and month is not None:
+            return self.data_dir / table_id / f"year={year}" / f"month={month:02d}" / f"day={day:02d}" / "data.parquet"
         if month is not None or self._partition == "month":
             if month is not None:
                 return self.data_dir / table_id / f"year={year}" / f"month={month:02d}" / "data.parquet"
         return self.data_dir / table_id / f"year={year}" / "data.parquet"
 
-    def _get_event_path(self, table_id: str, year: int) -> Path:
-        """获取 EV 数据文件的完整路径。文件名固定为 data。"""
+    def _get_event_path(self, table_id: str, year: int, month: int = None) -> Path:
+        """获取 EV 数据文件的完整路径。支持年度与月度分区，文件名固定为 data。"""
+        if month is not None:
+            return self.data_dir / table_id / f"year={year}" / f"month={month:02d}" / "data.parquet"
         return self.data_dir / table_id / f"year={year}" / "data.parquet"
 
     def _read_with_schema(self, table_id: str, path: Path, schema_override: dict = None) -> pl.DataFrame:
@@ -97,12 +127,12 @@ class ParquetStorage(StorageManager):
         raise RuntimeError(f"Metadata not found for table '{table_id}' (format: parquet). "
                           f"Parquet reading requires explicit schema from metadata.json to ensure type safety.")
 
-    def read_series(self, table_id: str, symbol: str = None, year: int = None, month: int = None) -> pl.DataFrame:
+    def read_series(self, table_id: str, symbol: str = None, year: int = None, month: int = None, day: int = None) -> pl.DataFrame:
         """读取 TS 数据。按 symbol 过滤。"""
         if year is None:
             raise ValueError("Year must be specified for reading series data")
 
-        path = self._get_series_path(table_id, year, month)
+        path = self._get_series_path(table_id, year, month, day)
         if not path.exists():
             return pl.DataFrame()
         
@@ -122,8 +152,8 @@ class ParquetStorage(StorageManager):
         """判断该表是否使用平铺布局（无 timestamp 列的板块数据等）。"""
         return self._get_flat_event_path(table_id).exists()
 
-    def read_event(self, table_id: str, year: int = None) -> pl.DataFrame:
-        """读取 EV 数据。优先检查平铺文件，其次按年份读取。"""
+    def read_event(self, table_id: str, year: int = None, month: int = None) -> pl.DataFrame:
+        """读取 EV 数据。优先检查平铺文件，其次按年份/月份读取。"""
         # 平铺模式
         if self._is_flat_event(table_id):
             path = self._get_flat_event_path(table_id)
@@ -133,13 +163,15 @@ class ParquetStorage(StorageManager):
         # Hive 分区模式
         if year is None:
             raise ValueError("Year must be specified for partitioned event data")
-        path = self._get_event_path(table_id, year)
+        path = self._get_event_path(table_id, year, month)
         if not path.exists():
             return pl.DataFrame()
         return self._read_with_schema(table_id, path)
 
-    def _get_staging_dir(self, table_id: str, year: int = None, month: int = None) -> Path:
+    def _get_staging_dir(self, table_id: str, year: int = None, month: int = None, day: int = None) -> Path:
         """获取分片暂存目录 (.staging)"""
+        if year is not None and month is not None and day is not None:
+            return self.data_dir / table_id / f"year={year}" / f"month={month:02d}" / f"day={day:02d}" / ".staging"
         if year is not None and month is not None:
             return self.data_dir / table_id / f"year={year}" / f"month={month:02d}" / ".staging"
         if year is not None:
@@ -149,15 +181,29 @@ class ParquetStorage(StorageManager):
     def write_series(self, table_id: str, df: pl.DataFrame, mode: str = "append"):
         """
         写入时间序列 (TS) 数据分片至 .staging 暂存目录。
-        按年或按月切分毫秒级写入独立的轻量分片，0 读盘开销，0 内存膨胀。
+        按年、月或日切分毫秒级写入独立的轻量分片，0 读盘开销，0 内存膨胀。
         后续需调用 finalize 统一流式收敛落盘。
         """
         if df.is_empty():
             return
 
         with self._lock:
-            dt_col = pl.from_epoch(pl.col("timestamp"), time_unit="ms")
-            if self._partition == "month":
+            dt_col = self._dt_expr()
+            if self._partition == "day":
+                df = df.with_columns(
+                    dt_col.dt.year().alias("_year"),
+                    dt_col.dt.month().alias("_month"),
+                    dt_col.dt.day().alias("_day"),
+                )
+                for (year, month, day), group_df in df.partition_by(["_year", "_month", "_day"], as_dict=True).items():
+                    patch_df = group_df.drop(["_year", "_month", "_day"])
+                    if "symbol" in patch_df.columns and "timestamp" in patch_df.columns:
+                        patch_df = patch_df.unique(subset=["symbol", "timestamp"], keep="last").sort(["symbol", "timestamp"])
+                    stage_dir = self._get_staging_dir(table_id, year, month, day)
+                    stage_dir.mkdir(parents=True, exist_ok=True)
+                    part_path = stage_dir / f"part_{time.time_ns():020d}_{uuid.uuid4().hex[:8]}.parquet"
+                    patch_df.write_parquet(part_path, compression="zstd")
+            elif self._partition == "month":
                 df = df.with_columns(
                     dt_col.dt.year().alias("_year"),
                     dt_col.dt.month().alias("_month")
@@ -168,7 +214,7 @@ class ParquetStorage(StorageManager):
                         patch_df = patch_df.unique(subset=["symbol", "timestamp"], keep="last").sort(["symbol", "timestamp"])
                     stage_dir = self._get_staging_dir(table_id, year, month)
                     stage_dir.mkdir(parents=True, exist_ok=True)
-                    part_path = stage_dir / f"part_{uuid.uuid4().hex}.parquet"
+                    part_path = stage_dir / f"part_{time.time_ns():020d}_{uuid.uuid4().hex[:8]}.parquet"
                     patch_df.write_parquet(part_path, compression="zstd")
             else:
                 df = df.with_columns(
@@ -180,7 +226,7 @@ class ParquetStorage(StorageManager):
                         patch_df = patch_df.unique(subset=["symbol", "timestamp"], keep="last").sort(["symbol", "timestamp"])
                     stage_dir = self._get_staging_dir(table_id, year)
                     stage_dir.mkdir(parents=True, exist_ok=True)
-                    part_path = stage_dir / f"part_{uuid.uuid4().hex}.parquet"
+                    part_path = stage_dir / f"part_{time.time_ns():020d}_{uuid.uuid4().hex[:8]}.parquet"
                     patch_df.write_parquet(part_path, compression="zstd")
 
     def write_event(self, table_id: str, df: pl.DataFrame, mode: str = "append", sort_keys: list[str] = None):
@@ -197,20 +243,78 @@ class ParquetStorage(StorageManager):
                 # 平铺模式
                 stage_dir = self._get_staging_dir(table_id)
                 stage_dir.mkdir(parents=True, exist_ok=True)
-                part_path = stage_dir / f"part_{uuid.uuid4().hex}.parquet"
+                part_path = stage_dir / f"part_{time.time_ns():020d}_{uuid.uuid4().hex[:8]}.parquet"
                 df.write_parquet(part_path, compression="zstd")
                 return
 
             # Hive 分区模式
-            df = df.with_columns(
-                pl.from_epoch(pl.col("timestamp"), time_unit="ms").dt.year().alias("_year")
+            dt_col = self._dt_expr()
+            if self._partition == "month":
+                df = df.with_columns(
+                    dt_col.dt.year().alias("_year"),
+                    dt_col.dt.month().alias("_month"),
+                )
+                for (year, month), group_df in df.partition_by(["_year", "_month"], as_dict=True).items():
+                    patch_df = group_df.drop(["_year", "_month"])
+                    stage_dir = self._get_staging_dir(table_id, year, month)
+                    stage_dir.mkdir(parents=True, exist_ok=True)
+                    part_path = stage_dir / f"part_{time.time_ns():020d}_{uuid.uuid4().hex[:8]}.parquet"
+                    patch_df.write_parquet(part_path, compression="zstd")
+            else:
+                df = df.with_columns(
+                    dt_col.dt.year().alias("_year")
+                )
+                for (year,), group_df in df.partition_by(["_year"], as_dict=True).items():
+                    patch_df = group_df.drop("_year")
+                    stage_dir = self._get_staging_dir(table_id, year)
+                    stage_dir.mkdir(parents=True, exist_ok=True)
+                    part_path = stage_dir / f"part_{time.time_ns():020d}_{uuid.uuid4().hex[:8]}.parquet"
+                    patch_df.write_parquet(part_path, compression="zstd")
+
+    @staticmethod
+    def _resolve_non_null_schema(
+        primary: pl.Schema,
+        others: list[pl.LazyFrame],
+    ) -> dict[str, pl.DataType]:
+        """解析统一列类型：当某分片将全空列推断为 pl.Null 时，优先采用其他分片或旧文件中的非 Null 类型。"""
+        resolved: dict[str, pl.DataType] = dict(primary.items())
+        for lf in others:
+            for col, dtype in lf.collect_schema().items():
+                if col in resolved and resolved[col] == pl.Null and dtype != pl.Null:
+                    resolved[col] = dtype
+        return resolved
+
+    @staticmethod
+    def _cleanup_partition_orphans(target_dir: Path) -> None:
+        """清理异常退出残留在分区目录下的临时文件与合并分桶目录。"""
+        for leftover in target_dir.glob(".tmp_*.tmp"):
+            leftover.unlink(missing_ok=True)
+        for merge_dir in target_dir.glob(".merge_chunks_*"):
+            if merge_dir.is_dir():
+                shutil.rmtree(merge_dir, ignore_errors=True)
+
+    @staticmethod
+    def _concat_ev_stages(
+        lazy_stages: list[pl.LazyFrame],
+        resolved_schema: dict[str, pl.DataType],
+        dedup_keys: Optional[list[str]],
+    ) -> pl.LazyFrame:
+        """合并 EV .staging 分片；存在多片且指定 dedup_keys 时保留最新分片的完整键组。"""
+        valid_keys = [k for k in (dedup_keys or []) if k in resolved_schema]
+        if len(lazy_stages) > 1 and valid_keys:
+            indexed = [
+                ls.cast(resolved_schema).with_columns(pl.lit(idx).alias("__batch_idx"))
+                for idx, ls in enumerate(lazy_stages)
+            ]
+            combined = pl.concat(indexed)
+            latest_batch = combined.group_by(valid_keys).agg(pl.col("__batch_idx").max().alias("__max_idx"))
+            return (
+                combined.join(latest_batch, on=valid_keys, how="inner")
+                .filter(pl.col("__batch_idx") == pl.col("__max_idx"))
+                .drop(["__batch_idx", "__max_idx"])
+                .unique(subset=None, keep="last")
             )
-            for (year,), group_df in df.partition_by(["_year"], as_dict=True).items():
-                patch_df = group_df.drop("_year")
-                stage_dir = self._get_staging_dir(table_id, year)
-                stage_dir.mkdir(parents=True, exist_ok=True)
-                part_path = stage_dir / f"part_{uuid.uuid4().hex}.parquet"
-                patch_df.write_parquet(part_path, compression="zstd")
+        return pl.concat([ls.cast(resolved_schema) for ls in lazy_stages]).unique(subset=None, keep="last")
 
     def finalize(
         self,
@@ -218,6 +322,8 @@ class ParquetStorage(StorageManager):
         mode: str = "append",
         sort_keys: list[str] = None,
         progress_callback: Any = None,
+        dedup_keys: Optional[list[str]] = None,
+        staging_filter: Optional[Callable[[Path], bool]] = None,
     ):
         """
         收敛所有暂存分片 (.staging) 并基于流式管道 (sink_parquet) 与分治 Anti-Join 执行一次性落盘。
@@ -239,15 +345,18 @@ class ParquetStorage(StorageManager):
 
                     lazy_stages = [pl.scan_parquet(f) for f in staging_files]
                     base_schema = lazy_stages[0].collect_schema()
-                    all_new = [ls.cast(base_schema) for ls in lazy_stages]
-                    new_lazy = pl.concat(all_new).unique(subset=None, keep="last")
+                    old_frames = [pl.scan_parquet(target_path)] if (mode == "append" and target_path.exists()) else []
+                    resolved_schema = self._resolve_non_null_schema(base_schema, lazy_stages[1:] + old_frames)
+                    new_lazy = self._concat_ev_stages(lazy_stages, resolved_schema, dedup_keys)
 
-                    if mode == "append" and target_path.exists():
-                        lazy_old = pl.scan_parquet(target_path)
-                        valid_schema = {k: v for k, v in base_schema.items() if k in lazy_old.collect_schema().names()}
+                    if old_frames:
+                        lazy_old = old_frames[0]
+                        old_cols = set(lazy_old.collect_schema().names())
+                        valid_schema = {k: v for k, v in resolved_schema.items() if k in old_cols}
                         lazy_old = lazy_old.cast(valid_schema)
-                        col_order = [c for c in base_schema.names() if c in valid_schema]
-                        anti_keys = sort_keys if sort_keys else [k for k in base_schema.names() if k in valid_schema]
+                        col_order = [c for c in resolved_schema if c in valid_schema]
+                        anti_keys = dedup_keys if dedup_keys else (sort_keys if sort_keys else list(col_order))
+                        anti_keys = [k for k in anti_keys if k in col_order]
                         if anti_keys:
                             new_key_set = new_lazy.select(anti_keys).unique()
                             clean_old = lazy_old.join(new_key_set, on=anti_keys, how="anti").select(col_order)
@@ -259,31 +368,38 @@ class ParquetStorage(StorageManager):
 
                     if sort_keys:
                         q = q.sort(sort_keys)
-                    q.sink_parquet(tmp_path)
+                    self._sink_parquet(q, tmp_path)
                     os.replace(tmp_path, target_path)
-                    del q, new_lazy, lazy_stages
+                    del q, new_lazy, lazy_stages, old_frames
                     gc.collect()
                 shutil.rmtree(flat_staging, ignore_errors=True)
 
-            # 2. 检查各 Hive 分区目录下的暂存目录 (递归兼容 year=YYYY/.staging 与 year=YYYY/month=MM/.staging)
+            # 2. 检查各 Hive 分区目录下的暂存目录 (递归兼容 year=YYYY/.staging、year=YYYY/month=MM/.staging 与 day=DD/.staging)
             table_dir = self.data_dir / table_id
             if not table_dir.exists():
                 return
 
-            staging_dirs = [
+            candidate_dirs = [
                 sd for sd in sorted(table_dir.glob("**/.staging"))
-                if sd.is_dir() and sd != flat_staging and list(sd.glob("*.parquet"))
+                if sd.is_dir()
+                and sd != flat_staging
+                and (staging_filter is None or staging_filter(sd))
             ]
+            staging_dirs = []
+            for sd in candidate_dirs:
+                if list(sd.glob("*.parquet")):
+                    staging_dirs.append(sd)
+                else:
+                    shutil.rmtree(sd, ignore_errors=True)
+
             total_stages = len(staging_dirs)
             is_ts = self.category == "timeseries"
 
             for idx, stage_dir in enumerate(staging_dirs, start=1):
                 target_dir = stage_dir.parent
+                self._cleanup_partition_orphans(target_dir)
                 stage_name = str(target_dir.relative_to(table_dir)).replace("\\", "/")
                 staging_files = sorted(list(stage_dir.glob("*.parquet")))
-                if not staging_files:
-                    shutil.rmtree(stage_dir, ignore_errors=True)
-                    continue
 
                 if not is_ts and progress_callback:
                     progress_callback(stage_name, idx, total_stages)
@@ -384,7 +500,7 @@ class ParquetStorage(StorageManager):
                         # 各分桶代码单调递增且内部严格有序，流式直写收敛落盘
                         logger.info(f"[*] [收敛落盘] {table_id} {stage_name} 所有分桶 ({total_chunks}/{total_chunks}) 处理完毕，正在流式合成最终大表...")
                         if chunk_files:
-                            pl.concat([pl.scan_parquet(cf) for cf in chunk_files]).sink_parquet(tmp_path)
+                            self._sink_parquet(pl.concat([pl.scan_parquet(cf) for cf in chunk_files]), tmp_path)
                         else:
                             pl.DataFrame(schema=base_schema).write_parquet(tmp_path)
                         gc.collect()
@@ -392,25 +508,34 @@ class ParquetStorage(StorageManager):
                         shutil.rmtree(chunk_dir, ignore_errors=True)
                         gc.collect()
                 else:
-                    # EV 模式：遵循协议契约执行全行去重 (subset=None)
-                    all_new = [ls.cast(base_schema) for ls in lazy_stages]
-                    new_lazy = pl.concat(all_new)
-                    if mode == "append" and target_path.exists():
-                        lazy_old = pl.scan_parquet(target_path)
-                        valid_schema = {k: v for k, v in base_schema.items() if k in lazy_old.collect_schema().names()}
+                    # EV 模式：解析非 Null 统一 Schema，按 dedup_keys 对多分片与旧文件执行幂等覆盖
+                    has_old = mode == "append" and target_path.exists()
+                    old_frames = [pl.scan_parquet(target_path)] if has_old else []
+                    resolved_schema = self._resolve_non_null_schema(base_schema, lazy_stages[1:] + old_frames)
+                    new_lazy = self._concat_ev_stages(lazy_stages, resolved_schema, dedup_keys)
+                    if has_old:
+                        lazy_old = old_frames[0]
+                        old_cols = set(lazy_old.collect_schema().names())
+                        valid_schema = {k: v for k, v in resolved_schema.items() if k in old_cols}
                         lazy_old = lazy_old.cast(valid_schema)
-                        col_order = [c for c in base_schema.names() if c in valid_schema]
-                        q = pl.concat([lazy_old.select(col_order), new_lazy.select(col_order)]).unique(subset=None, keep="last")
+                        col_order = [c for c in resolved_schema if c in valid_schema]
+                        valid_dedup_keys = [k for k in dedup_keys if k in col_order] if dedup_keys else []
+                        if valid_dedup_keys:
+                            new_key_set = new_lazy.select(valid_dedup_keys).unique()
+                            clean_old = lazy_old.select(col_order).join(new_key_set, on=valid_dedup_keys, how="anti")
+                            q = pl.concat([clean_old, new_lazy.select(col_order)]).unique(subset=None, keep="last")
+                        else:
+                            q = pl.concat([lazy_old.select(col_order), new_lazy.select(col_order)]).unique(subset=None, keep="last")
                     else:
-                        q = new_lazy.unique(subset=None, keep="last")
+                        q = new_lazy
 
                     if sort_keys:
                         q = q.sort(sort_keys)
                     elif "timestamp" in q.collect_schema().names():
                         q = q.sort(["timestamp"])
 
-                    q.sink_parquet(tmp_path)
-                    del q, new_lazy
+                    self._sink_parquet(q, tmp_path)
+                    del q, new_lazy, old_frames
 
                 os.replace(tmp_path, target_path)
                 shutil.rmtree(stage_dir, ignore_errors=True)
@@ -438,13 +563,13 @@ class ParquetStorage(StorageManager):
                     shutil.rmtree(m, ignore_errors=True)
 
     def _get_active_parquet_files(self, table_id: str) -> list[Path]:
-        """获取所有正式落盘的 data.parquet 文件路径 (排除 .staging、.merge_chunks 和临时文件)"""
+        """获取所有正式落盘的 data.parquet 文件路径 (仅过滤表根目录下的 .staging/.merge_chunks 等临时子目录)"""
         table_dir = self.data_dir / table_id
         if not table_dir.exists():
             return []
         return sorted([
             p for p in table_dir.glob("**/data.parquet")
-            if not any(part.startswith((".", "_")) for part in p.parts)
+            if not any(part.startswith((".", "_")) for part in p.relative_to(table_dir).parts)
         ])
 
     def get_all_symbols(self, table_id: str) -> list[str]:

@@ -16,6 +16,7 @@ from cq.data.living.config.models import (
     ServerConfig,
     CalendarConfig,
     SourceItemConfig,
+    StorageConfig,
     SymbolsConfig,
     FlushConfig,
     FallbackConfig,
@@ -86,6 +87,11 @@ def test_living_config_defaults_and_expansion():
     assert cfg.server.ws_path == "/custom-ws"
     assert cfg.server.token == "secret-tok"
     assert cfg.server.ws_url == "ws://127.0.0.1:9000/custom-ws"
+    assert cfg.storage.enabled is True
+    assert cfg.storage.dir is None
+    custom_storage = StorageConfig(enabled=False, dir="   ")
+    assert custom_storage.enabled is False
+    assert custom_storage.dir is None
     cal = cfg.get_calendar("cn_stock")
     assert cal is not None
     assert len(cal.parsed_sessions) == 2
@@ -133,8 +139,10 @@ def test_load_living_yaml(config_dir):
     assert cfg.server.ws_path == "/ws"
     assert cfg.server.token is None
     assert cfg.server.ws_url == "ws://127.0.0.1:8765/ws"
-    assert cfg.log.dir == "logs"
+    assert cfg.log.dir == "logs/living"
     assert cfg.log.level == "INFO"
+    assert cfg.storage.enabled is True
+    assert cfg.storage.dir == "data/living"
     assert "cn_stock" in cfg.calendars
     assert "cn_ashare" in cfg.symbols
     assert "cn_aindex" in cfg.symbols

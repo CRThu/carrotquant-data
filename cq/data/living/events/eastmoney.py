@@ -6,12 +6,19 @@ from typing import Any, Dict, List, Tuple
 
 from cq.data.living.events.registry import register_event_source
 from cq.data.living.scheduled import EastMoneyScheduledBase
-from cq.data.provider.em_primitives import fetch_inst_trade_rows, fetch_lhb_rows
+from cq.data.provider.em_primitives import (
+    INST_SCHEMA,
+    LHB_SCHEMA,
+    fetch_inst_trade_rows,
+    fetch_lhb_rows,
+)
 
 
 @register_event_source("eastmoney", "ashare.dragon_tiger")
 class EastMoneyDragonTigerSource(EastMoneyScheduledBase):
     """东财龙虎榜每日明细采集源。"""
+
+    _table_schema = LHB_SCHEMA
 
     def _fetch_sync(self, trade_date: str) -> Tuple[List[str], List[Dict[str, Any]]]:
         return fetch_lhb_rows(trade_date, trade_date)
@@ -20,6 +27,8 @@ class EastMoneyDragonTigerSource(EastMoneyScheduledBase):
 @register_event_source("eastmoney", "ashare.inst_trade")
 class EastMoneyInstTradeSource(EastMoneyScheduledBase):
     """东财机构买卖每日统计采集源。"""
+
+    _table_schema = INST_SCHEMA
 
     def _fetch_sync(self, trade_date: str) -> Tuple[List[str], List[Dict[str, Any]]]:
         return fetch_inst_trade_rows(trade_date, trade_date)

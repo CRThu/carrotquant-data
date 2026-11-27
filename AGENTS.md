@@ -42,7 +42,8 @@ CarrotQuant.Data/
 │       │   ├── calendar/             # 交易日历顺位回退同步与交易时段门控 (TradeCalendarService)
 │       │   ├── model/                # 实时数据模型 (AShareSnapshotFrame, AIndexSnapshotFrame)
 │       │   ├── provider/             # 实时高频采集驱动 (腾讯/新浪/华尔街见闻/雪球/东财)
-│       │   ├── store.py              # SnapshotStore 多表内存最新截面缓冲与 compact/object 序列化
+│       │   ├── cache.py              # SnapshotCache 多表内存最新截面缓存与 compact/object 序列化
+│       │   ├── storage.py            # StreamStorage / ScheduledStorage 二级 Parquet 存储适配器
 │       │   ├── runtime.py            # LivingRuntime / StreamRunner 异步调度与熔断切换引擎
 │       │   └── server.py             # LivingWSServer 纯 WebSocket 协议网关与 Token 握手鉴权
 │       ├── provider/                 # 离线数据源驱动层 (Baostock, EastMoney, TDX, StockDB, DataCleaner, ProviderManager)
@@ -146,9 +147,9 @@ SyncManager.sync()
 LivingRuntime & StreamRunner (异步多流调度协调器)
     ├── 交易日历比对与时段感知 (非交易时段完全休眠，支持跨日夜盘时段)
     ├── 优先级链条采集 (单一活动源，连续失败顺位降级与探活自动恢复)
-    ├── SnapshotStore (与目标表 Schema 1:1 对齐的内存最新截面缓冲)
+    ├── SnapshotCache (与目标表 Schema 1:1 对齐的内存最新截面缓存)
     ├── LivingWSServer (ws://127.0.0.1:8765/ws 纯 WebSocket 网关 + Token 握手鉴权)
-    └── [规划] 1m 差分合成器与 .staging/ 盘后 ZSTD-L7 原子归档
+    └── StreamStorage / ScheduledStorage (.staging/ 微批写入、盘后 ZSTD-L7 原子归档与 events/fields 月度归档)
 ```
 
 ---
@@ -185,9 +186,9 @@ LivingRuntime & StreamRunner (异步多流调度协调器)
 ### 4.3 实时数据服务模块 (Living Daemon)
 - **版本归属**：`cq.data.living` 强绑定宿主包版本，单点权威引用 `from cq.data import __version__`，严禁独立维护版本号。
 - **`LivingRuntime` / `StreamRunner`** (`runtime.py`): 异步多流调度协调器，基于 `TradeCalendarService` 进行交易时段门控（非盘中零请求休眠），支持自动标的池发现与主备源连续失败熔断切换、探活恢复及 `StatusEvent` 状态广播。
-- **`SnapshotStore`** (`store.py`): 线程安全的内存高水位最新截面缓冲，按 `AShareSnapshotFrame` (35 列) 与 `AIndexSnapshotFrame` (13 列) 忠实序列化为 `compact` 矩阵或 `object` 数组。
+- **`SnapshotCache`** (`cache.py`): 线程安全的内存最新截面缓存，按 `AShareSnapshotFrame` (35 列) 与 `AIndexSnapshotFrame` (13 列) 忠实序列化为 `compact` 矩阵或 `object` 数组。
 - **`LivingWSServer`** (`server.py`): 基于原生 `websockets` 的纯 WebSocket 服务网关（默认 `ws://127.0.0.1:8765/ws`），支持握手阶段可选 Token 鉴权（`Authorization: Bearer <token>` 或 `?token=<token>`）、`subscribe`/`unsubscribe`/`snapshot`/`health`/`ping` 指令及慢消费者有界队列旧帧淘汰保护。
-- **`[规划]` 1m 合成与分级落盘**：流式 1m K 线差分合成与 `.staging/date=YYYYMMDD/chunk_HHMM.parquet` 盘后 ZSTD-L7 原子归档管线待下一阶段扩展。
+- **`StreamStorage` / `ScheduledStorage`** (`storage.py`): 复用 `ParquetStorage` 与 `MetadataManager` 实现二级持久化：`streams` 按 `year=YYYY/month=MM/day=DD/.staging` 微批暂存并于 `flush.archive`（或启动自愈）合并为 `data.parquet`；`events`/`fields` 按 `year=YYYY/month=MM/data.parquet` 月度分区按 `trade_date` 幂等覆盖落盘。
 
 ### 4.4 数据驱动层 (Provider)
 - **`BaseProvider` (ABC)**: 规范 `fetch`, `get_all_symbols`, `get_supported_tables`, `get_table_category`, `get_sort_keys` 接口。

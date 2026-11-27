@@ -52,10 +52,15 @@ living:
     ws: "ws://127.0.0.1:8765/ws"
     # token: null                   # 可选鉴权令牌 (Header Authorization: Bearer <token> 或 ?token=<token>)
 
-  # 日志落盘配置 (CLI --log-dir / --log-level 优先级高于此处)
+  # 日志落盘配置 (默认落盘至 logs/living；设为 null 则沿用 settings.log_dir / CQDATA_LOG_DIR；CLI --log-dir 优先)
   log:
-    dir: "logs"
+    dir: "logs/living"
     level: "INFO"
+
+  # 数据持久化落盘配置 (默认落盘至 data/living；设为 null 则沿用全局 settings.data_dir / CQDATA_DATA_DIR)
+  storage:
+    enabled: true
+    dir: "data/living"
 
   # 市场交易日历定义库 (统筹各市场交易日比对源与日内开盘时段)
   calendars:
@@ -181,8 +186,10 @@ living:
 | :--- | :--- | :--- | :--- |
 | `living.server.ws` | `string` | `"ws://127.0.0.1:8765/ws"` | WebSocket 服务完整地址（自动解析 `host`、`port`、`ws_path`）。 |
 | `living.server.token` | `string \| null` | `null` | 可选握手鉴权令牌（支持 `Authorization: Bearer <token>` 或 `?token=<token>`）。 |
-| `living.log.dir` | `string \| null` | `null` | 日志落盘目录（`null` 时沿用 `settings.log_dir`，默认 `"logs"`；CLI `--log-dir` 优先）。 |
-| `living.log.level` | `string \| null` | `null` | 日志输出级别（`INFO`/`DEBUG`/`WARNING`/`ERROR`，`null` 时沿用 `settings.log_level`；CLI `--log-level` 优先）。 |
+| `living.log.dir` | `string \| null` | `null` | 日志落盘目录（`null` 时沿用 `settings.log_dir` / `CQDATA_LOG_DIR`；`config/living.yaml` 默认显式设为 `"logs/living"`；CLI `--log-dir` 优先）。 |
+| `living.log.level` | `string \| null` | `null` | 日志输出级别（`INFO`/`DEBUG`/`WARNING`/`ERROR`，`null` 时沿用 `settings.log_level`；CLI `--log-level` 优先；`config/living.yaml` 默认设为 `"INFO"`）。 |
+| `living.storage.enabled` | `bool` | `true` | 是否启用实时流与定时表的 Parquet 持久化落盘（CLI `--no-storage` 可覆盖禁用）。 |
+| `living.storage.dir` | `string \| null` | `null` | 数据持久化根目录（`null` 时沿用 `settings.data_dir` / `CQDATA_DATA_DIR`；`config/living.yaml` 默认显式设为 `"data/living"`；CLI `--data-dir` 优先）。 |
 | `living.calendars` | `dict` | `{"cn_stock": ...}` | 市场交易日历定义库（统筹交易日历与交易时段）。 |
 | `calendars.<key>.file` | `string` | `"config/trade_calendar.json"` | 本地日历缓存文件路径。 |
 | `calendars.<key>.update_at` | `string \| null` | `"08:30"` | 每日定时刷新时间（`HH:MM`）；设为 `null` 关闭自动更新。 |
@@ -205,8 +212,8 @@ living:
 | `streams[].symbols` | `string \| null` | `null` | 显式绑定的标的代码池标识（对应 `symbols` 中的键）。 |
 | `streams[].providers` | `list` | `[]` | 数据源顺位列表。支持字符串或展开字典混写，顺序即为优先级。 |
 | `streams[].interval` | `string` | `"3s"` | 轮询采样周期。支持人性化时间字符串（如 `3s`, `1s`）或浮点数。 |
-| `streams[].flush.chunk` | `string` | `"10m"` | 盘中微批写入 `.staging/` 的刷新周期（Phase 4 规划）。 |
-| `streams[].flush.archive` | `string` | `"15:05"` | 每日收盘后触发 `.staging` 原子合并归档为单文件的挂钟时间（Phase 4 规划）。 |
+| `streams[].flush.chunk` | `string` | `"10m"` | 盘中微批写入 `.staging/` 的刷新周期（由 `StreamStorage` 执行）。 |
+| `streams[].flush.archive` | `string` | `"15:05"` | 每日收盘后触发 `.staging` 原子合并归档为 `data.parquet` 的挂钟时间。 |
 | `streams[].fallback.max_failures` | `int` | `2` | 主力源连续请求失败触发顺位回退的容错阈值。 |
 | `streams[].fallback.health_check` | `string` | `"30s"` | 降级期间断路器心跳探测主力源是否恢复的间隔。 |
 | `living.events` | `list` | `[]` | 每日强时效事件表配置列表（如龙虎榜、机构买卖；跨交易日自动清空失效，变更驱动广播）。 |
@@ -285,35 +292,48 @@ providers:
 
 ## 四、存储生命周期与二级落盘机制
 
-高频行情如果盘中每次请求都落盘，会导致极高的 IO 碎片；如果全存内存，进程异常退出会导致数据丢失。系统采用**局部二级分层持久化**保障“零数据丢失”与“高效存储”：
+高频行情如果盘中每次请求都落盘，会导致极高的 IO 碎片；如果全存内存，进程异常退出会导致数据丢失。系统复用离线 `ParquetStorage` / `MetadataManager` 能力，实现**三级 Hive 分区 + 局部二级持久化**：
 
 ```
-data/parquet/
+data/living/parquet/
 ├── ashare.snapshot/
+│   ├── metadata.json                            # 表级 Schema 与统计水位线 (DataReader 直接可读)
 │   └── year=2026/
 │       └── month=11/
-│           ├── .staging/                        # 盘中微批隐藏暂存区
-│           │   └── date=20261124/
-│           │       ├── chunk_0940.parquet       # 每 10 分钟写入一块 (~9.6MB)
-│           │       ├── chunk_0950.parquet
-│           │       └── chunk_1500.parquet
-│           └── data_20261124.parquet            # 15:05 原子归档终局单文件 (ZSTD-7)
+│           └── day=27/
+│               ├── .staging/                    # 盘中微批隐藏暂存区
+│               │   ├── part_xxxx.parquet        # 每 flush.chunk (默认 10m) 写入一块
+│               │   └── ...
+│               └── data.parquet                 # 15:05 原子归档终局单文件 (["symbol", "timestamp"] 排序, ZSTD-7)
 │
-└── aindex.snapshot/
+├── aindex.snapshot/
+│   └── year=2026/
+│       └── month=11/
+│           └── day=27/
+│               ├── .staging/
+│               └── data.parquet
+│
+├── ashare.dragon_tiger/                         # events：月度 Hive 分区，按 trade_date 幂等覆盖
+│   └── year=2026/
+│       └── month=11/
+│           └── data.parquet
+│
+└── ashare.concept/                              # fields：保留 config/*.json 缓存，同时按月归档历史截面
     └── year=2026/
         └── month=11/
-            ├── .staging/
-            └── data_20261124.parquet
+            └── data.parquet
 ```
 
 1. **盘中微批暂存 (Intraday Staging)**：
-   * 内存维护最新快照状态；
-   * 每隔 `flush.chunk`（默认 10 分钟），将增量快照极速刷盘写入 `.staging/date=YYYYMMDD/chunk_HHMM.parquet`（耗时仅 ~20ms）；
-   * 进程收到 `SIGINT` 或正常退出时，触发强制 Flush，保证零数据丢失。
-2. **盘后原子归档 (EOD Compaction)**：
-   * 到达 `flush.archive`（默认 15:05），后台触发原子归档；
-   * 读取当日所有分块，排序去重后以 ZSTD Level 7 紧凑写入 `data_YYYYMMDD.parquet`；
-   * 校验无误后安全清除临时 `.staging/date=YYYYMMDD/` 目录，杜绝文件冗余。
+   * 入队前按 `(symbol, timestamp)` 轻量去重，过滤未更新重复帧；
+   * 每隔 `flush.chunk`（默认 10 分钟），以及午休/收盘切换至非交易时段或收到 `SIGINT` 正常退出时，将增量缓冲刷盘写入 `year=YYYY/month=MM/day=DD/.staging/`；
+2. **盘后原子归档与启动自愈 (EOD Compaction & Auto-Heal)**：
+   * 到达 `flush.archive`（默认 15:05），后台复用 `ParquetStorage.finalize()` 按 100 标的流式分桶合并当日分块，以 `["symbol", "timestamp"]` 排序去重、ZSTD Level 7 原子替换生成 `data.parquet` 并更新 `metadata.json`，校验后自动清除 `.staging/`；
+   * 若盘中异常崩溃导致遗留未归档的 `.staging/`，下次 `cqdata living run` 启动准备阶段会自动扫描并合并归档，无需手工介入；
+3. **每日事件表与维度表月度归档**：
+   * `events` 与 `fields` 数据量小，每日拉取成功后按 `year=YYYY/month=MM/data.parquet` 月度分区增量合并（按 `trade_date` 幂等覆盖当日），同时保留 `config/*.json` 轻量缓存以供快速启动。
+4. **无缝接入 `DataReader` 与 SDK**：
+   * 归档后可通过 `DataReader(data_dir="data/living").read_series("ashare.snapshot")` / `read_events("ashare.dragon_tiger")` 直接查询，或设置 `cq.data.settings.data_dir = "data/living"` 后调用 `cq.data.read("ashare.snapshot")`。
 
 ---
 
@@ -478,8 +498,11 @@ uv run cqdata living --help
 # 1. 前台启动实时守护进程 (加载默认 config/living.yaml)
 uv run cqdata living run
 
-# 指定配置文件、流过滤、WS 地址或鉴权覆写
-uv run cqdata living run -c config/living.yaml -s ashare.snapshot --ws ws://127.0.0.1:8765/ws --token secret
+# 指定配置文件、流过滤、WS 地址、鉴权或数据持久化目录覆写
+uv run cqdata living run -c config/living.yaml -s ashare.snapshot --ws ws://127.0.0.1:8765/ws --token secret --data-dir data/living
+
+# 仅运行内存服务 + WebSocket 广播，禁用磁盘持久化
+uv run cqdata living run --no-storage
 
 # 2. 执行所有配置数据源的连通性与健康探针检测
 uv run cqdata living probe

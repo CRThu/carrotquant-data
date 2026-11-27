@@ -3,7 +3,7 @@ tests/unit/living/test_living_events_and_fields.py
 
 Living 强时效事件表 (events) 与缓变维度映射表 (fields) 单元测试（全离线 Mock）。
 覆盖：
-1. SnapshotStore 多行替换、symbol 倒排过滤与跨日清空；
+1. SnapshotCache 多行替换、symbol 倒排过滤与跨日清空；
 2. EventConfig / FieldConfig / LivingConfig 校验；
 3. EventSourceRegistry & FieldSourceRegistry 装饰器注册与 em_primitives 异步复用；
 4. ScheduledTableRunner 跨日失效 (events)、缓变保留 (fields)、非交易日跳过、异常不 Fast-Fail 与冷却重试；
@@ -46,7 +46,7 @@ from cq.data.living.fields import (
 from cq.data.living.runtime import LivingRuntime
 from cq.data.living.scheduled import BaseTableSource, ScheduledTableRunner, TableFetchResult
 from cq.data.living.server import LivingWSServer
-from cq.data.living.store import SnapshotStore
+from cq.data.living.cache import SnapshotCache
 
 TZ_SH = ZoneInfo("Asia/Shanghai")
 
@@ -90,12 +90,12 @@ def _make_calendar(tmp_path: Path, days: List[str]) -> TradeCalendarService:
 
 
 # ---------------------------------------------------------------------------
-# 1. SnapshotStore 多行与变更驱动模式
+# 1. SnapshotCache 多行与变更驱动模式
 # ---------------------------------------------------------------------------
 
 
 def test_snapshot_store_multi_row_and_clear():
-    store = SnapshotStore()
+    store = SnapshotCache()
     store.register_table("ashare.dragon_tiger", mode="event")
     assert store.is_on_change("ashare.dragon_tiger") is True
 
@@ -177,7 +177,7 @@ async def test_event_and_field_registries_reuse_primitives():
 @pytest.mark.asyncio
 async def test_scheduled_runner_event_invalidates_across_day_and_no_fast_fail(tmp_path: Path):
     cal = _make_calendar(tmp_path, ["2026-11-25", "2026-11-26"])
-    store = SnapshotStore()
+    store = SnapshotCache()
     cache_file = tmp_path / "lhb.json"
     cache_file.write_text(
         json.dumps(
@@ -225,7 +225,7 @@ async def test_scheduled_runner_event_invalidates_across_day_and_no_fast_fail(tm
         cfg,
         kind="event",
         calendar=cal,
-        store=store,
+        cache=store,
         source_factory=lambda _, __: stub_src,
         on_snapshot=on_snap,
         on_status=on_status,
@@ -257,7 +257,7 @@ async def test_scheduled_runner_event_invalidates_across_day_and_no_fast_fail(tm
 @pytest.mark.asyncio
 async def test_scheduled_runner_field_carries_previous_day_cache(tmp_path: Path):
     cal = _make_calendar(tmp_path, ["2026-11-25", "2026-11-26"])
-    store = SnapshotStore()
+    store = SnapshotCache()
     cache_file = tmp_path / "concept.json"
     cache_file.write_text(
         json.dumps(
@@ -284,7 +284,7 @@ async def test_scheduled_runner_field_carries_previous_day_cache(tmp_path: Path)
         cfg,
         kind="field",
         calendar=cal,
-        store=store,
+        cache=store,
         source_factory=lambda _, __: _StubTableSource([]),
     )
 
@@ -362,6 +362,7 @@ async def test_ws_server_on_change_subscribe_and_broadcast(tmp_path: Path):
         event_source_factory=lambda _, __: stub_src,
         field_source_factory=lambda _, __: stub_src,
         idle_sleep_seconds=0.1,
+        storage_enabled=False,
     )
     server = LivingWSServer(runtime, cfg.server)
 
@@ -387,7 +388,7 @@ async def test_ws_server_on_change_subscribe_and_broadcast(tmp_path: Path):
             with pytest.raises(asyncio.TimeoutError):
                 await asyncio.wait_for(ws.recv(), timeout=0.15)
 
-            runtime.store.replace_rows(
+            runtime.cache.replace_rows(
                 "ashare.dragon_tiger",
                 ["symbol", "trade_date"],
                 [{"symbol": "sz.000001", "trade_date": "2026-11-26"}],
@@ -401,7 +402,7 @@ async def test_ws_server_on_change_subscribe_and_broadcast(tmp_path: Path):
             assert pushed["table"] == "ashare.dragon_tiger"
             assert pushed["count"] == 1
 
-            runtime.store.clear_table("ashare.dragon_tiger")
+            runtime.cache.clear_table("ashare.dragon_tiger")
             await ws.send(json.dumps({"op": "snapshot", "req_id": "snap-1", "table": "ashare.dragon_tiger"}))
             empty_snap = json.loads(await ws.recv())
             assert empty_snap["req_id"] == "snap-1"
@@ -430,7 +431,7 @@ def test_living_config_rejects_duplicate_table_across_sections():
 @pytest.mark.asyncio
 async def test_event_invalidates_clears_last_error_and_stop_signal_aborts(tmp_path: Path):
     cal = _make_calendar(tmp_path, ["2026-11-26", "2026-11-27"])
-    store = SnapshotStore()
+    store = SnapshotCache()
     stub_src = _StubTableSource(
         [
             TableFetchResult(
@@ -451,7 +452,7 @@ async def test_event_invalidates_clears_last_error_and_stop_signal_aborts(tmp_pa
         cfg,
         kind="event",
         calendar=cal,
-        store=store,
+        cache=store,
         source_factory=lambda _, __: stub_src,
     )
     assert await runner.poll_once(now=datetime(2026, 11, 26, 17, 35, tzinfo=TZ_SH)) is True
@@ -518,7 +519,7 @@ async def test_eastmoney_inst_trade_and_industry_sources():
 @pytest.mark.asyncio
 async def test_scheduled_runner_fallback_cooldown_nontrading_and_interrupted(tmp_path: Path):
     cal = _make_calendar(tmp_path, ["2026-11-26"])
-    store = SnapshotStore()
+    store = SnapshotCache()
 
     # 1) 非交易日直接跳过
     cfg = EventConfig(
@@ -540,7 +541,7 @@ async def test_scheduled_runner_fallback_cooldown_nontrading_and_interrupted(tmp
         cfg,
         kind="event",
         calendar=cal,
-        store=store,
+        cache=store,
         source_factory=lambda scfg, _: sources_map[scfg.name],
     )
     assert await runner.poll_once(now=datetime(2026, 11, 28, 18, 0, tzinfo=TZ_SH)) is False
@@ -558,7 +559,7 @@ async def test_scheduled_runner_fallback_cooldown_nontrading_and_interrupted(tmp
         EventConfig(table="ashare.inst_trade", update_at="17:30", retry_interval="60s", sources=[SourceItemConfig(name="s")]),
         kind="event",
         calendar=cal,
-        store=store,
+        cache=store,
         source_factory=lambda _, __: src_fail,
     )
     assert await runner2.poll_once(now=now_ok) is False
@@ -571,7 +572,7 @@ async def test_scheduled_runner_fallback_cooldown_nontrading_and_interrupted(tmp
         FieldConfig(table="ashare.concept", update_at="15:30", retry_interval="0s", sources=[SourceItemConfig(name="s")]),
         kind="field",
         calendar=cal,
-        store=store,
+        cache=store,
         source_factory=lambda _, __: src_int,
     )
     assert await runner3.poll_once(now=now_ok) is False
@@ -583,7 +584,7 @@ async def test_scheduled_runner_fallback_cooldown_nontrading_and_interrupted(tmp
             EventConfig(table="ashare.empty_test", sources=[]),
             kind="event",
             calendar=cal,
-            store=store,
+            cache=store,
             source_factory=lambda _, __: src_int,
         ).open()
 

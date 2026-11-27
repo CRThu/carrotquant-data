@@ -285,18 +285,19 @@ async def test_calendar_ensure_ready_cache_fallback_and_cooldown(tmp_path):
     warm_svc = TradeCalendarService(config=cfg, sources=[flaky_src], refresh_retry_seconds=0.08)
 
     # 首次尝试失败：不抛异常，保留旧缓存；紧接着冷却期内再次调用不重复打外部源
-    assert await warm_svc.ensure_ready(save=True) is False
+    fixed_now = datetime(2026, 11, 26, 10, 0)
+    assert await warm_svc.ensure_ready(save=True, now=fixed_now) is False
     assert warm_svc.is_trading_day("2026-11-26") is True
     assert flaky_src.calls == 1
 
-    assert await warm_svc.ensure_ready(save=True) is False
+    assert await warm_svc.ensure_ready(save=True, now=fixed_now) is False
     assert flaky_src.calls == 1
 
     # 冷却期过后再次尝试并恢复成功
     await asyncio.sleep(0.1)
     flaky_src._should_fail = False
     flaky_src._data = {"2026-11-25": True, "2026-11-26": True, "2026-11-27": True}
-    assert await warm_svc.ensure_ready(save=True, now=datetime(2026, 11, 26, 10, 0)) is True
+    assert await warm_svc.ensure_ready(save=True, now=fixed_now) is True
     assert flaky_src.calls == 2
     assert warm_svc.is_trading_day("2026-11-27") is True
 

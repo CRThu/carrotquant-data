@@ -12,11 +12,15 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence
+from zoneinfo import ZoneInfo
 
 from loguru import logger
 
 from cq.data import __version__
+from cq.data.config import settings
+from cq.data.living.cache import SnapshotCache, now_ms
 from cq.data.living.calendar.service import TradeCalendarService
 from cq.data.living.config.models import (
     CalendarConfig,
@@ -24,6 +28,7 @@ from cq.data.living.config.models import (
     ProviderConfig,
     StreamConfig,
     SymbolsConfig,
+    parse_duration,
 )
 from cq.data.living.events import EventSourceRegistry
 from cq.data.living.fields import FieldSourceRegistry
@@ -31,7 +36,7 @@ from cq.data.living.scheduled import ScheduledTableRunner, TableSourceFactory
 from cq.data.living.limiter import RateLimiterRegistry
 from cq.data.living.provider.base import BaseQuoteProvider
 from cq.data.living.provider.registry import LivingProviderRegistry
-from cq.data.living.store import SnapshotStore, now_ms
+from cq.data.living.storage import ScheduledStorage, StreamStorage
 from cq.data.living.symbols import SymbolPoolService
 
 ProviderFactory = Callable[[ProviderConfig, str], BaseQuoteProvider]
@@ -95,7 +100,7 @@ class StreamRunner:
         self,
         stream: StreamConfig,
         calendar: TradeCalendarService,
-        store: SnapshotStore,
+        cache: SnapshotCache,
         *,
         symbol_pool: Optional[SymbolPoolService] = None,
         provider_factory: Optional[ProviderFactory] = None,
@@ -103,17 +108,19 @@ class StreamRunner:
         initial_symbols: Optional[Sequence[str]] = None,
         on_snapshot: Optional[SnapshotListener] = None,
         on_status: Optional[StatusListener] = None,
+        storage: Optional[StreamStorage] = None,
     ) -> None:
         self.stream = stream
         self.table = stream.table
         self.calendar = calendar
-        self.store = store
+        self.cache = cache
         self._symbol_pool = symbol_pool
         self._provider_factory = provider_factory or self._default_provider_factory
         self._idle_sleep_seconds = max(0.05, idle_sleep_seconds)
         self._symbols: List[str] = list(dict.fromkeys(initial_symbols)) if initial_symbols else []
         self._on_snapshot = on_snapshot
         self._on_status = on_status
+        self._storage = storage
 
         self._slots: List[_ProviderSlot] = []
         self._active_idx: int = 0
@@ -121,8 +128,12 @@ class StreamRunner:
         self._opened: bool = False
         self._last_error: Optional[str] = None
         self._last_in_session: Optional[bool] = None
+        self._last_flush_mono: float = time.monotonic()
+        self._archived_date: Optional[str] = None
+        cal_cfg = getattr(calendar, "config", None)
+        self._tz = ZoneInfo(getattr(cal_cfg, "timezone", "Asia/Shanghai"))
 
-        self.store.register_table(self.table)
+        self.cache.register_table(self.table)
 
     @staticmethod
     def _default_provider_factory(cfg: ProviderConfig, table: str) -> BaseQuoteProvider:
@@ -177,7 +188,13 @@ class StreamRunner:
         self._opened = True
 
     async def close(self) -> None:
-        """优雅关闭所有驱动会话。"""
+        """优雅关闭所有驱动会话，并强制刷出内存残留微批缓冲。"""
+        if self._storage is not None:
+            try:
+                await self._storage.flush_chunk()
+            except Exception as exc:
+                logger.error(f"[Living:{self.table}] 退出刷盘失败: {exc}")
+
         for slot in self._slots:
             try:
                 await slot.provider.close()
@@ -335,7 +352,9 @@ class StreamRunner:
                 self._connected = True
 
                 update_ts = now_ms()
-                count = self.store.update(self.table, frames, source=slot.name, ts=update_ts)
+                count = self.cache.update(self.table, frames, source=slot.name, ts=update_ts)
+                if self._storage is not None and frames:
+                    self._storage.append(frames)
                 if count > 0 and self._on_snapshot is not None:
                     await self._on_snapshot(self.table, update_ts)
                 return count
@@ -346,6 +365,45 @@ class StreamRunner:
 
         return 0
 
+    async def maybe_persist(self, *, now: Optional[datetime] = None) -> None:
+        """执行周期性微批刷盘与盘后定时原子归档检查。"""
+        if self._storage is None:
+            return
+
+        now_mono = time.monotonic()
+        chunk_s = max(1.0, parse_duration(self.stream.flush.chunk))
+        if self._storage.pending_count() > 0 and (now_mono - self._last_flush_mono) >= chunk_s:
+            try:
+                await self._storage.flush_chunk()
+                self._last_flush_mono = now_mono
+            except Exception as exc:
+                logger.error(f"[Living:{self.table}] 微批刷盘失败: {exc}")
+
+        now_local = now or datetime.now(self._tz)
+        if now_local.tzinfo is None:
+            now_local = now_local.replace(tzinfo=self._tz)
+        else:
+            now_local = now_local.astimezone(self._tz)
+
+        today_str = now_local.strftime("%Y-%m-%d")
+        archive_hhmm = self.stream.flush.archive
+        archive_cutoff = f"{archive_hhmm}:00" if len(archive_hhmm) == 5 else archive_hhmm
+        if (
+            self._archived_date != today_str
+            and self.calendar.is_trading_day(now_local)
+            and now_local.strftime("%H:%M:%S") >= archive_cutoff
+        ):
+            # 盘后统一归档当日及停牌股遗留的历史日 .staging 分片
+            if self._storage.pending_count() > 0 or self._storage.has_staged_data():
+                try:
+                    if await self._storage.archive(target_date=None):
+                        self._archived_date = today_str
+                        self._last_flush_mono = now_mono
+                except Exception as exc:
+                    logger.error(f"[Living:{self.table}] 盘后归档失败: {exc}")
+            else:
+                self._archived_date = today_str
+
     async def run(self, stop_event: asyncio.Event) -> None:
         """
         持续运行调度主循环直至收到 ``stop_event``。
@@ -353,6 +411,7 @@ class StreamRunner:
         """
         await self.open()
         interval_s = self.stream.interval_seconds
+        self._last_flush_mono = time.monotonic()
 
         await self.calendar.ensure_ready(save=True)
         if self._symbol_pool is not None:
@@ -362,9 +421,19 @@ class StreamRunner:
             await self.calendar.ensure_ready(save=True)
             in_session = self.is_in_session()
             if in_session != self._last_in_session:
+                prev_session = self._last_in_session
                 self._last_in_session = in_session
                 state_desc = "进入交易时段，开始采集" if in_session else "非交易时段，进入休眠"
                 logger.info(f"[Living:{self.table}] {state_desc}")
+                # 退出交易时段（午休或收盘）时立即将内存残余帧刷盘至 .staging
+                if prev_session is True and not in_session and self._storage is not None:
+                    try:
+                        if await self._storage.flush_chunk() > 0:
+                            self._last_flush_mono = time.monotonic()
+                    except Exception as exc:
+                        logger.error(f"[Living:{self.table}] 休市刷盘失败: {exc}")
+
+            await self.maybe_persist()
 
             if not in_session:
                 try:
@@ -383,6 +452,8 @@ class StreamRunner:
                 self._last_error = str(exc)
                 logger.exception(f"[Living:{self.table}] 轮询发生未预期异常: {exc}")
 
+            await self.maybe_persist()
+
             elapsed = time.monotonic() - tick_start
             wait_s = max(0.0, interval_s - elapsed)
             if wait_s > 0:
@@ -394,7 +465,7 @@ class StreamRunner:
 
     def get_status(self) -> Dict[str, Any]:
         """返回用于 ``health`` 操作的当前流健康与统计摘要。"""
-        row_count, source, last_ts = self.store.get_table_meta(self.table)
+        row_count, source, last_ts = self.cache.get_table_meta(self.table)
         slot = self.active_slot
         return {
             "connected": self._connected,
@@ -417,7 +488,7 @@ class LivingRuntime:
         self,
         config: LivingConfig,
         *,
-        store: Optional[SnapshotStore] = None,
+        cache: Optional[SnapshotCache] = None,
         provider_factory: Optional[ProviderFactory] = None,
         calendar_factory: Optional[CalendarFactory] = None,
         symbol_pool_factory: Optional[SymbolPoolFactory] = None,
@@ -426,6 +497,8 @@ class LivingRuntime:
         idle_sleep_seconds: float = 5.0,
         stream_filter: Optional[str] = None,
         symbols_override: Optional[Dict[str, Sequence[str]]] = None,
+        storage_dir: Optional[str] = None,
+        storage_enabled: Optional[bool] = None,
     ) -> None:
         self.config = config
         for limiter_name, limiter_cfg in config.limiters.items():
@@ -436,7 +509,7 @@ class LivingRuntime:
                 jitter_range=limiter_cfg.jitter,
                 rpm=limiter_cfg.rpm,
             )
-        self.store = store or SnapshotStore()
+        self.cache = cache or SnapshotCache()
         self._provider_factory = provider_factory
         self._calendar_factory = calendar_factory or self._default_calendar_factory
         self._symbol_pool_factory = symbol_pool_factory or self._default_symbol_pool_factory
@@ -444,12 +517,18 @@ class LivingRuntime:
         self._field_source_factory = field_source_factory or FieldSourceRegistry.create
         self._idle_sleep_seconds = idle_sleep_seconds
         self._symbols_override = symbols_override or {}
+        self._storage_enabled = config.storage.enabled if storage_enabled is None else storage_enabled
+        self._storage_dir = storage_dir or config.storage.dir or settings.data_dir
 
         self._snapshot_listeners: List[SnapshotListener] = []
         self._status_listeners: List[StatusListener] = []
 
         self._calendars: Dict[str, TradeCalendarService] = {}
         self._symbol_pools: Dict[str, SymbolPoolService] = {}
+        self._stream_storages: Dict[str, StreamStorage] = {}
+        self._scheduled_storage: Optional[ScheduledStorage] = (
+            ScheduledStorage(self._storage_dir) if self._storage_enabled else None
+        )
         self.runners: Dict[str, StreamRunner] = {}
         self.scheduled_runners: Dict[str, ScheduledTableRunner] = {}
 
@@ -471,16 +550,27 @@ class LivingRuntime:
         for stream in selected_streams:
             cal_service = self._get_or_create_calendar(stream.calendar)
             symbol_pool = self._get_or_create_symbol_pool(stream.symbols) if stream.symbols else None
+            stream_storage: Optional[StreamStorage] = None
+            if self._storage_enabled:
+                cal_cfg = self.config.get_calendar(stream.calendar)
+                tz_name = cal_cfg.timezone if cal_cfg is not None else "Asia/Shanghai"
+                stream_storage = StreamStorage(
+                    stream.table,
+                    self._storage_dir,
+                    timezone=tz_name,
+                )
+                self._stream_storages[stream.table] = stream_storage
             runner = StreamRunner(
                 stream=stream,
                 calendar=cal_service,
-                store=self.store,
+                cache=self.cache,
                 symbol_pool=symbol_pool,
                 provider_factory=self._provider_factory,
                 idle_sleep_seconds=self._idle_sleep_seconds,
                 initial_symbols=self._symbols_override.get(stream.table),
                 on_snapshot=self._dispatch_snapshot,
                 on_status=self._dispatch_status,
+                storage=stream_storage,
             )
             self.runners[stream.table] = runner
 
@@ -494,10 +584,11 @@ class LivingRuntime:
                     config=cfg,
                     kind=kind,
                     calendar=cal_service,
-                    store=self.store,
+                    cache=self.cache,
                     source_factory=src_factory,
                     on_snapshot=self._dispatch_snapshot,
                     on_status=self._dispatch_scheduled_status,
+                    storage=self._scheduled_storage,
                     idle_sleep_seconds=max(self._idle_sleep_seconds, 1.0),
                 )
                 self.scheduled_runners[cfg.table] = scheduled_runner
@@ -575,6 +666,16 @@ class LivingRuntime:
         for runner in self.scheduled_runners.values():
             runner.load_cache()
 
+        if self._storage_enabled:
+            for stream_storage in self._stream_storages.values():
+                await stream_storage.heal_pending()
+            if self._scheduled_storage is not None:
+                for table, scheduled_runner in self.scheduled_runners.items():
+                    await self._scheduled_storage.heal_pending(
+                        table,
+                        tz_name=scheduled_runner._tz_name,
+                    )
+
     async def start(self) -> None:
         """启动所有激活数据流及定时表的异步调度任务。"""
         if self._tasks:
@@ -609,15 +710,21 @@ class LivingRuntime:
         )
 
     async def stop(self) -> None:
-        """发送停机信号并等待所有调度任务与驱动优雅关闭。"""
+        """发送停机信号并先等待调度任务自然收尾，超时后再强制取消。"""
         if self._stop_event is not None:
             self._stop_event.set()
 
         if self._tasks:
-            for task in self._tasks:
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*self._tasks, return_exceptions=True)
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*self._tasks, return_exceptions=True),
+                    timeout=5.0,
+                )
+            except asyncio.TimeoutError:
+                for task in self._tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*self._tasks, return_exceptions=True)
             self._tasks.clear()
 
         for runner in self.runners.values():

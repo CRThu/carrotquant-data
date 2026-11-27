@@ -161,6 +161,20 @@ INST_NUM_COLS = (
 )
 
 
+def build_datacenter_schema(field_map: dict[str, str], num_cols: tuple[str, ...]) -> dict[str, str]:
+    """依据字段映射与数值列定义生成显式 Schema（避免 T+0 全空列被推断为 Null）。"""
+    num_set = set(num_cols)
+    return {
+        dst_col: ("Float64" if src_col in num_set else "String")
+        for src_col, dst_col in field_map.items()
+    }
+
+
+LHB_SCHEMA: dict[str, str] = build_datacenter_schema(LHB_FIELD_MAP, LHB_NUM_COLS)
+INST_SCHEMA: dict[str, str] = build_datacenter_schema(INST_FIELD_MAP, INST_NUM_COLS)
+BOARD_CONS_SCHEMA: dict[str, str] = {col: "String" for col in BOARD_CONS_COLUMNS}
+
+
 # ---------------------------------------------------------------------------
 # 代码与参数工具
 # ---------------------------------------------------------------------------

@@ -180,6 +180,14 @@ class FlushConfig(BaseModel):
     chunk: str = Field(default="10m", description="盘中微批分块暂存周期")
     archive: str = Field(default="15:05", description="盘后原子合并归档触发时间 (HH:MM)")
 
+    @field_validator("archive")
+    @classmethod
+    def validate_archive(cls, value: str) -> str:
+        normalized = parse_update_at(value)
+        if normalized is None:
+            raise ValueError("flush.archive 不能为空")
+        return normalized
+
 
 class FallbackConfig(BaseModel):
     """驱动顺位回退与恢复心跳配置"""
@@ -288,12 +296,34 @@ class LogConfig(BaseModel):
     dir: Optional[str] = Field(default=None, description="日志持久化落盘目录 (None 时沿用全局 settings.log_dir)")
     level: Optional[str] = Field(default=None, description="日志输出级别 (None 时沿用全局 settings.log_level)")
 
+    @field_validator("dir")
+    @classmethod
+    def normalize_dir(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = str(value).strip()
+        return cleaned or None
+
     @field_validator("level")
     @classmethod
     def normalize_level(cls, value: Optional[str]) -> Optional[str]:
         if value is None:
             return None
         cleaned = str(value).strip().upper()
+        return cleaned or None
+
+
+class StorageConfig(BaseModel):
+    """Living 实时数据持久化落盘配置"""
+    enabled: bool = Field(default=True, description="是否启用实时流数据持久化落盘")
+    dir: Optional[str] = Field(default=None, description="数据持久化根目录 (None 时沿用全局 settings.data_dir)")
+
+    @field_validator("dir")
+    @classmethod
+    def normalize_dir(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = str(value).strip()
         return cleaned or None
 
 
@@ -360,6 +390,7 @@ class LivingConfig(BaseModel):
     """Living 守护服务全局配置聚合根"""
     server: ServerConfig = Field(default_factory=ServerConfig, description="WebSocket 服务监听与鉴权配置")
     log: LogConfig = Field(default_factory=LogConfig, description="日志落盘配置")
+    storage: StorageConfig = Field(default_factory=StorageConfig, description="数据持久化落盘配置")
     calendars: Dict[str, CalendarConfig] = Field(
         default_factory=lambda: {"cn_stock": CalendarConfig()},
         description="市场交易日历定义库 (供 streams 显式复用)"

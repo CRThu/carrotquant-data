@@ -11,7 +11,7 @@ from typing import Optional
 import typer
 
 from cq.data.config import settings
-from cq.data.living.config.models import LivingConfig, ServerConfig, load_living_config
+from cq.data.living.config.models import LivingConfig, ServerConfig, StorageConfig, load_living_config
 from cq.data.living.provider import LivingProviderRegistry, ProbeResult
 from cq.data.living.runtime import LivingRuntime
 from cq.data.living.server import LivingWSServer
@@ -89,6 +89,8 @@ def run_cmd(
     token: Optional[str] = typer.Option(None, "--token", help="覆盖 WebSocket 鉴权令牌"),
     log_dir: Optional[str] = typer.Option(None, "--log-dir", help="日志持久化落盘目录"),
     log_level: Optional[str] = typer.Option(None, "--log-level", help="日志输出级别 (INFO/DEBUG/WARNING/ERROR)"),
+    data_dir: Optional[str] = typer.Option(None, "--data-dir", help="数据持久化根目录 (覆盖 living.storage.dir)"),
+    no_storage: bool = typer.Option(False, "--no-storage", help="禁用实时行情与定时表 Parquet 持久化落盘"),
 ):
     """
     前台启动 Living 实时行情采集与 WebSocket 广播守护进程
@@ -96,6 +98,9 @@ def run_cmd(
     cfg = load_living_config(config)
     resolved_log_dir = log_dir or cfg.log.dir or settings.log_dir
     resolved_log_level = (log_level or cfg.log.level or settings.log_level).upper()
+    resolved_storage_enabled = False if no_storage else cfg.storage.enabled
+    clean_data_dir = data_dir.strip() if data_dir is not None and data_dir.strip() else None
+    resolved_data_dir = clean_data_dir or cfg.storage.dir or settings.data_dir
     settings.log_dir = resolved_log_dir
     settings.log_level = resolved_log_level
     setup_logger(log_level=resolved_log_level, log_dir=resolved_log_dir, log_file_prefix="living")
@@ -103,6 +108,11 @@ def run_cmd(
         cfg.server = ServerConfig(
             ws=ws if ws is not None else cfg.server.ws,
             token=token if token is not None else cfg.server.token,
+        )
+    if clean_data_dir is not None or no_storage:
+        cfg.storage = StorageConfig(
+            enabled=resolved_storage_enabled,
+            dir=clean_data_dir if clean_data_dir is not None else cfg.storage.dir,
         )
 
     active_streams = [s for s in cfg.streams if stream is None or s.table == stream or s.name == stream]
@@ -115,6 +125,9 @@ def run_cmd(
     typer.echo(f"[*] 配置文件: {config}")
     typer.echo(f"[*] WebSocket 实时协议端点: {cfg.server.ws}")
     typer.echo(f"[*] 接入鉴权: {'已启用 Token 校验' if cfg.server.token else '未启用 (仅本机调试推荐)'}")
+    typer.echo(
+        f"[*] 数据持久化: {'已启用 -> ' + resolved_data_dir if resolved_storage_enabled else '已禁用'}"
+    )
     typer.secho(
         f"[*] 激活数据流: {len(active_streams)}, 每日事件: {len(active_events)}, 每日维度表: {len(active_fields)}",
         fg=typer.colors.GREEN,

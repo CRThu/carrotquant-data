@@ -6,12 +6,14 @@ from typing import Any, Dict, List, Tuple
 
 from cq.data.living.fields.registry import register_field_source
 from cq.data.living.scheduled import EastMoneyScheduledBase
-from cq.data.provider.em_primitives import fetch_all_board_cons_rows
+from cq.data.provider.em_primitives import BOARD_CONS_SCHEMA, fetch_all_board_cons_rows
 
 
 @register_field_source("eastmoney", "ashare.concept")
 class EastMoneyConceptSource(EastMoneyScheduledBase):
     """东财概念板块成分股采集源。"""
+
+    _table_schema = BOARD_CONS_SCHEMA
 
     def _fetch_sync(self, trade_date: str) -> Tuple[List[str], List[Dict[str, Any]]]:
         return fetch_all_board_cons_rows("concept", should_stop=self.should_stop)
@@ -20,6 +22,8 @@ class EastMoneyConceptSource(EastMoneyScheduledBase):
 @register_field_source("eastmoney", "ashare.industry")
 class EastMoneyIndustrySource(EastMoneyScheduledBase):
     """东财行业板块成分股采集源。"""
+
+    _table_schema = BOARD_CONS_SCHEMA
 
     def _fetch_sync(self, trade_date: str) -> Tuple[List[str], List[Dict[str, Any]]]:
         return fetch_all_board_cons_rows("industry", should_stop=self.should_stop)

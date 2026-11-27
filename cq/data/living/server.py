@@ -25,9 +25,9 @@ from websockets.asyncio.server import Request, Server, ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Response
 
+from cq.data.living.cache import now_ms
 from cq.data.living.config.models import ServerConfig
 from cq.data.living.runtime import LivingRuntime, StatusEvent
-from cq.data.living.store import now_ms
 
 DEFAULT_MAX_CLIENT_QUEUE = 32
 DEFAULT_INTERVAL_MS = 0
@@ -228,11 +228,11 @@ class LivingWSServer:
         now_mono: Optional[float] = None,
     ) -> bool:
         """按客户端订阅参数截取并入队单表快照；空缓冲不重复发送空帧。"""
-        row_count, _, _ = self.runtime.store.get_table_meta(spec.table)
+        row_count, _, _ = self.runtime.cache.get_table_meta(spec.table)
         if row_count == 0:
             return False
 
-        payload = self.runtime.store.format_snapshot_payload(
+        payload = self.runtime.cache.format_snapshot_payload(
             spec.table,
             symbols=spec.symbols,
             envelope_type="snapshot",
@@ -253,7 +253,7 @@ class LivingWSServer:
         - 盘中快照表 (snapshot)：仅向 ``interval_ms == 0`` 的即时订阅客户端直接推送。
         """
         now_mono = time.monotonic()
-        on_change = self.runtime.store.is_on_change(table)
+        on_change = self.runtime.cache.is_on_change(table)
         for session in list(self._clients.values()):
             spec = session.subscriptions.get(table)
             if spec is not None and (on_change or spec.interval_ms == 0):
@@ -270,14 +270,14 @@ class LivingWSServer:
         if not isinstance(raw_tables, list) or not raw_tables:
             return None, "'tables' 必须是非空表名列表"
 
-        known = self.runtime.store.list_tables()
+        known = self.runtime.cache.list_tables()
         if raw_tables == ["*"] or "*" in raw_tables:
             return known, None
 
         resolved: List[str] = []
         for item in raw_tables:
             table_id = str(item)
-            if not self.runtime.store.has_table(table_id):
+            if not self.runtime.cache.has_table(table_id):
                 return None, f"未知的数据表: {table_id}"
             if table_id not in resolved:
                 resolved.append(table_id)
@@ -384,7 +384,7 @@ class LivingWSServer:
             if err is not None or resolved_tables is None:
                 self._enqueue_json(session, _error_ack(req_id, "snapshot", err or "invalid tables"))
                 return
-            multi = self.runtime.store.format_multi_snapshot_payload(resolved_tables, symbols=symbols)
+            multi = self.runtime.cache.format_multi_snapshot_payload(resolved_tables, symbols=symbols)
             self._enqueue_json(
                 session,
                 {
@@ -396,11 +396,11 @@ class LivingWSServer:
             return
 
         table_id = str(table)
-        if not self.runtime.store.has_table(table_id):
+        if not self.runtime.cache.has_table(table_id):
             self._enqueue_json(session, _error_ack(req_id, "snapshot", f"未知的数据表: {table_id}"))
             return
 
-        payload = self.runtime.store.format_snapshot_payload(
+        payload = self.runtime.cache.format_snapshot_payload(
             table_id,
             symbols=symbols,
             envelope_type="snapshot",
@@ -460,7 +460,7 @@ class LivingWSServer:
             next_due: Optional[float] = None
 
             for spec in list(session.subscriptions.values()):
-                if spec.interval_ms <= 0 or self.runtime.store.is_on_change(spec.table):
+                if spec.interval_ms <= 0 or self.runtime.cache.is_on_change(spec.table):
                     continue
                 period_s = spec.interval_ms / 1000.0
                 due_at = spec.last_pushed_at + period_s

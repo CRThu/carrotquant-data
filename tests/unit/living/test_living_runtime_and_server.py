@@ -24,6 +24,7 @@ from cq.data.living.config.models import (
     LivingConfig,
     ProviderConfig,
     ServerConfig,
+    StorageConfig,
     StreamConfig,
     SymbolsConfig,
 )
@@ -31,7 +32,7 @@ from cq.data.living.model.frame import AIndexSnapshotFrame, AShareSnapshotFrame
 from cq.data.living.provider.base import BaseQuoteProvider, ProbeResult
 from cq.data.living.runtime import LivingRuntime, StatusEvent, StreamRunner
 from cq.data.living.server import LivingWSServer, _BoundedClientQueue, _QueuedMessage
-from cq.data.living.store import SnapshotStore
+from cq.data.living.cache import SnapshotCache
 from cq.data.living.symbols import SymbolPoolService
 from cq.data.living.utils import should_refresh_daily_cache
 
@@ -202,6 +203,7 @@ def _build_test_config(
         )
     return LivingConfig(
         server=ServerConfig(ws=f"ws://127.0.0.1:{port if port is not None else 8765}/ws", token=token),
+        storage=StorageConfig(enabled=False),
         calendars={"cn_stock": CalendarConfig(update_at=None, sessions=["09:30-11:30", "13:00-15:00"])},
         symbols={
             "cn_ashare": SymbolsConfig(kind="ashare", update_at=None, sources=["eastmoney"]),
@@ -212,8 +214,8 @@ def _build_test_config(
 
 
 def test_snapshot_store_payload_and_empty_defaults():
-    """验证 SnapshotStore 空表默认响应、全量 35 列契约与空帧防御。"""
-    store = SnapshotStore(["ashare.snapshot", "aindex.snapshot"])
+    """验证 SnapshotCache 空表默认响应、全量 35 列契约与空帧防御。"""
+    store = SnapshotCache(["ashare.snapshot", "aindex.snapshot"])
 
     empty_stock = store.format_snapshot_payload("ashare.snapshot")
     assert empty_stock["count"] == 0
@@ -351,7 +353,7 @@ async def test_stream_runner_sleeps_outside_session():
     runner = StreamRunner(
         cfg.streams[0],
         cal,
-        SnapshotStore(),
+        SnapshotCache(),
         provider_factory=lambda pcfg, table: provider,
         idle_sleep_seconds=0.05,
     )

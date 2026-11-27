@@ -20,10 +20,10 @@ from zoneinfo import ZoneInfo
 
 from loguru import logger
 
+from cq.data.living.cache import SnapshotCache, now_ms
 from cq.data.living.calendar.service import TradeCalendarService
 from cq.data.living.config.models import EventConfig, FieldConfig, SourceItemConfig
 from cq.data.living.limiter import RateLimiterRegistry
-from cq.data.living.store import SnapshotStore, now_ms
 from cq.data.living.utils import atomic_write_json, is_cache_expired, should_refresh_daily_cache
 from cq.data.utils.time_utils import ts_to_iso
 
@@ -41,6 +41,7 @@ class TableFetchResult:
     rows: List[Dict[str, Any]]
     source: str
     trade_date: Optional[str] = None
+    schema: Optional[Dict[str, str]] = None
 
 
 class BaseTableSource(ABC):
@@ -68,6 +69,7 @@ class EastMoneyScheduledBase(BaseTableSource):
     """东财定时表异步采集公共基类（统一限流 + 线程池调度）。"""
 
     name = "eastmoney"
+    _table_schema: Optional[Dict[str, str]] = None
 
     def _fetch_sync(self, trade_date: str) -> Tuple[List[str], List[Dict[str, Any]]]:
         raise NotImplementedError
@@ -76,7 +78,13 @@ class EastMoneyScheduledBase(BaseTableSource):
         limiter = RateLimiterRegistry.get(self.name)
         async with limiter.slot():
             cols, rows = await asyncio.to_thread(self._fetch_sync, trade_date)
-        return TableFetchResult(columns=cols, rows=rows, source=self.name, trade_date=trade_date)
+        return TableFetchResult(
+            columns=cols,
+            rows=rows,
+            source=self.name,
+            trade_date=trade_date,
+            schema=dict(self._table_schema) if self._table_schema else None,
+        )
 
 
 class ScheduledTableRunner:
@@ -90,10 +98,11 @@ class ScheduledTableRunner:
         *,
         kind: str,
         calendar: TradeCalendarService,
-        store: SnapshotStore,
+        cache: SnapshotCache,
         source_factory: TableSourceFactory,
         on_snapshot: Optional[SnapshotListener] = None,
         on_status: Optional[ScheduledStatusListener] = None,
+        storage: Optional[Any] = None,
         idle_sleep_seconds: float = 10.0,
     ) -> None:
         if kind not in ("event", "field"):
@@ -104,12 +113,14 @@ class ScheduledTableRunner:
         self.table = config.table
         self.invalidate_on_new_day = kind == "event"
         self.calendar = calendar
-        self.store = store
-        self._tz_name = calendar.config.timezone
+        self.cache = cache
+        cal_cfg = getattr(calendar, "config", None)
+        self._tz_name = getattr(cal_cfg, "timezone", "Asia/Shanghai")
         self._tz = ZoneInfo(self._tz_name)
         self._source_factory = source_factory
         self._on_snapshot = on_snapshot
         self._on_status = on_status
+        self._storage = storage
         self._idle_sleep_seconds = max(0.05, float(idle_sleep_seconds))
 
         self._sources: List[BaseTableSource] = []
@@ -119,8 +130,9 @@ class ScheduledTableRunner:
         self._last_attempt_mono: Optional[float] = None
         self._last_error: Optional[str] = None
         self._ready: bool = False
+        self._pending_save: Optional[TableFetchResult] = None
 
-        self.store.register_table(self.table, mode=self.kind)
+        self.cache.register_table(self.table, mode=self.kind)
 
     @property
     def cache_path(self) -> Optional[Path]:
@@ -189,7 +201,7 @@ class ScheduledTableRunner:
             return False
 
         ts = int(data.get("ts") or now_ms())
-        self.store.replace_rows(
+        self.cache.replace_rows(
             self.table,
             columns=columns,
             rows=rows,
@@ -228,7 +240,7 @@ class ScheduledTableRunner:
         if not self.invalidate_on_new_day:
             return
         if self._loaded_trade_date is not None and self._loaded_trade_date != today_str:
-            self.store.clear_table(self.table)
+            self.cache.clear_table(self.table)
             self._loaded_trade_date = None
             self._updated_at = None
             self._last_error = None
@@ -248,6 +260,23 @@ class ScheduledTableRunner:
         today_str = self._today_str(now)
         self._invalidate_if_new_day(today_str)
 
+        now_mono = time.monotonic()
+        retry_s = self.config.retry_interval_seconds
+        if self._pending_save is not None and self._storage is not None:
+            if self._last_attempt_mono is None or (now_mono - self._last_attempt_mono) >= retry_s:
+                self._last_attempt_mono = now_mono
+                try:
+                    await self._storage.save_result(
+                        self.table,
+                        self._pending_save,
+                        tz_name=self._tz_name,
+                    )
+                    self._pending_save = None
+                    self._last_error = None
+                except Exception as exc:
+                    self._last_error = str(exc)
+                    logger.error(f"[Living:{self.kind}] {self.table} 补偿写入月度 Parquet 失败: {exc}")
+
         if not self.calendar.is_trading_day(now):
             return False
 
@@ -259,8 +288,6 @@ class ScheduledTableRunner:
         ):
             return False
 
-        now_mono = time.monotonic()
-        retry_s = self.config.retry_interval_seconds
         if self._last_attempt_mono is not None and (now_mono - self._last_attempt_mono) < retry_s:
             return False
         self._last_attempt_mono = now_mono
@@ -291,7 +318,7 @@ class ScheduledTableRunner:
 
             ts = now_ms()
             updated_at_str = ts_to_iso(ts, display_tz=self._tz_name)
-            self.store.replace_rows(
+            self.cache.replace_rows(
                 self.table,
                 columns=result.columns,
                 rows=result.rows,
@@ -309,6 +336,16 @@ class ScheduledTableRunner:
                 self._save_cache(result, updated_at_str, ts)
             except Exception as exc:
                 logger.error(f"[Living:{self.kind}] {self.table} 写入本地缓存失败: {exc}")
+
+            if self._storage is not None:
+                try:
+                    await self._storage.save_result(self.table, result, tz_name=self._tz_name)
+                    self._pending_save = None
+                except Exception as exc:
+                    # 缓存与内存截面已就绪，保留待补偿结果供下轮按 retry_interval 重试落盘
+                    self._pending_save = result
+                    self._last_error = str(exc)
+                    logger.error(f"[Living:{self.kind}] {self.table} 写入月度 Parquet 失败: {exc}")
 
             logger.info(
                 f"[Living:{self.kind}] {self.table} 已刷新 ({len(result.rows)} rows, source={result.source})"
@@ -348,7 +385,7 @@ class ScheduledTableRunner:
 
     def get_status(self) -> Dict[str, Any]:
         """返回当前表运行状态快照，供 health 端点聚合。"""
-        row_count, source, ts = self.store.get_table_meta(self.table)
+        row_count, source, ts = self.cache.get_table_meta(self.table)
         return {
             "kind": self.kind,
             "ready": self._ready,
