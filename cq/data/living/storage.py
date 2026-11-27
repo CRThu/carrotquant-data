@@ -4,15 +4,15 @@ cq/data/living/storage.py
 Living 实时数据二级 Parquet 存储模块（复用离线 ParquetStorage / MetadataManager）。
 - StreamStorage: 盘中按 (symbol, timestamp) 轻量去重缓冲，按 flush.chunk 写入
   year=YYYY/month=MM/day=DD/.staging，盘后按 flush.archive 及启动自愈时原子归档为 data.parquet；
-- ScheduledStorage: events 与 fields 每日拉取后直接以月度 Hive 分区
-  (year=YYYY/month=MM/data.parquet) 按 trade_date 幂等覆盖落盘。
+- ScheduledStorage: events 每日以月度 Hive 分区 (year=YYYY/month=MM/data.parquet) 按 trade_date
+  幂等覆盖落盘；fields 每日以平铺文件 (data.parquet) 全量覆盖最新截面。
 """
 
 from __future__ import annotations
 
 import asyncio
+import shutil
 import threading
-import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
@@ -21,8 +21,8 @@ from zoneinfo import ZoneInfo
 import polars as pl
 from loguru import logger
 
-from cq.data.living.scheduled import TableFetchResult
-from cq.data.service.metadata_manager import MetadataManager
+from cq.data.living.model import TableFetchResult
+from cq.data.storage.metadata import parse_polars_schema, refresh_metadata_from_storage
 from cq.data.storage.parquet_storage import ParquetStorage
 from cq.data.utils.time_utils import ts_to_iso
 
@@ -33,62 +33,6 @@ def _trade_date_to_ts(trade_date: str, tz_name: str) -> int:
         hour=15, minute=0, second=0, microsecond=0, tzinfo=ZoneInfo(tz_name)
     )
     return int(dt.timestamp() * 1000)
-
-
-def _update_parquet_metadata(
-    base_dir: Path,
-    table_id: str,
-    storage: ParquetStorage,
-    schema_dict: Dict[str, str],
-    *,
-    category: str,
-    tz_name: str,
-) -> None:
-    """物理巡检并原子化更新 Living 表的 metadata.json，使 DataReader 可直接读取。"""
-    meta_mgr = MetadataManager(str(base_dir))
-    old_meta = meta_mgr.load(table_id, "parquet")
-
-    total_bars = storage.get_total_bars(table_id)
-    if total_bars == 0 and not old_meta:
-        return
-
-    resolved_schema = dict(old_meta.get("schema", {}))
-    if schema_dict:
-        resolved_schema = dict(schema_dict)
-    elif not resolved_schema:
-        active_files = storage._get_active_parquet_files(table_id)
-        if active_files:
-            resolved_schema = {
-                k: str(v) for k, v in pl.scan_parquet(str(active_files[0])).collect_schema().items()
-            }
-
-    start_ts, end_ts = storage.get_global_time_range(table_id)
-    updated_at = ts_to_iso(int(time.time() * 1000), display_tz=tz_name)
-
-    stats: Dict[str, Any] = {
-        "updated_at": updated_at,
-        "total_bars": total_bars,
-    }
-    if start_ts != 0 or end_ts != 0:
-        stats["start_timestamp"] = start_ts
-        stats["end_timestamp"] = end_ts
-        stats["start_datetime"] = ts_to_iso(start_ts, display_tz=tz_name) if start_ts else ""
-        stats["end_datetime"] = ts_to_iso(end_ts, display_tz=tz_name) if end_ts else ""
-
-    if category == "timeseries":
-        stats["symbol_count"] = len(storage.get_all_symbols(table_id))
-        stats["time_steps"] = len(storage.get_unique_timestamps(table_id))
-
-    metadata = {
-        "table_id": table_id,
-        "category": category,
-        "format": "parquet",
-        "partition": storage.partition,
-        "layout": "hive",
-        "schema": resolved_schema,
-        "statistics": stats,
-    }
-    meta_mgr.save(table_id, "parquet", metadata)
 
 
 class StreamStorage:
@@ -219,12 +163,13 @@ class StreamStorage:
 
     def _archive_sync(self, staging_filter: Optional[Callable[[Path], bool]]) -> None:
         self._storage.finalize(self.table, mode="append", staging_filter=staging_filter)
-        _update_parquet_metadata(
+        refresh_metadata_from_storage(
             self.data_dir,
             self.table,
+            "parquet",
             self._storage,
-            self._schema_dict,
             category="timeseries",
+            schema_dict_hint=self._schema_dict,
             tz_name=self.tz_name,
         )
 
@@ -259,18 +204,11 @@ class StreamStorage:
             return await self._archive_unlocked(None, flush_first=False)
 
 
-_SCHEMA_TYPE_MAP: Dict[str, pl.DataType] = {
-    "Int64": pl.Int64,
-    "Float64": pl.Float64,
-    "String": pl.String,
-    "Boolean": pl.Boolean,
-}
-
-
 class ScheduledStorage:
     """
-    定时表（events / fields）月度 Parquet 存储适配器。
-    数据按 year=YYYY/month=MM/data.parquet 存储，并以 trade_date 为键幂等覆盖当日截面。
+    定时表（events / fields）Parquet 存储适配器：
+    - events: 按 year=YYYY/month=MM/data.parquet 月度 Hive 分区并以 trade_date 幂等覆盖累积历史；
+    - fields: 不设时间分区，直接平铺覆盖写入 {table}/data.parquet，仅保留最新全量截面。
     """
 
     def __init__(
@@ -301,53 +239,113 @@ class ScheduledStorage:
 
     @staticmethod
     def _build_schema_overrides(result: TableFetchResult) -> Optional[Dict[str, pl.DataType]]:
-        if not result.schema:
-            return None
-        return {
-            col: _SCHEMA_TYPE_MAP[dtype_name]
-            for col, dtype_name in result.schema.items()
-            if dtype_name in _SCHEMA_TYPE_MAP
-        } or None
+        return parse_polars_schema(result.schema) or None
 
-    def _save_sync(self, table: str, result: TableFetchResult, tz_name: str) -> int:
+    @staticmethod
+    def _resolve_sort_keys(cols: Sequence[str] | set[str], kind: str) -> Optional[List[str]]:
+        col_set = set(cols)
+        if kind == "field":
+            board_keys = [c for c in ("board_code", "symbol") if c in col_set]
+            if board_keys:
+                return board_keys
+        if {"trade_date", "symbol"} <= col_set:
+            return ["trade_date", "symbol"]
+        if "trade_date" in col_set:
+            return ["trade_date"]
+        return None
+
+    def _cleanup_legacy_hive_dirs(self, table: str) -> None:
+        """fields 切换为平铺覆盖后，清理同表目录下遗留的 year=* 历史 Hive 目录。"""
+        table_dir = self.data_dir / "parquet" / table
+        if not table_dir.exists():
+            return
+        for legacy_dir in table_dir.glob("year=*"):
+            if legacy_dir.is_dir():
+                shutil.rmtree(legacy_dir, ignore_errors=True)
+
+    def _finalize_and_cleanup(
+        self,
+        storage: ParquetStorage,
+        table: str,
+        df: pl.DataFrame,
+        *,
+        kind: str,
+        mode: str,
+        sort_keys: Optional[List[str]],
+        dedup_keys: Optional[List[str]],
+    ) -> None:
+        """写入并原子收敛单次定时表数据；失败时清理本次遗留的未提交 .staging 分片。"""
+        if kind == "field":
+            storage.cleanup(table)
+        try:
+            storage.write_event(table, df, mode=mode, sort_keys=sort_keys)
+            storage.finalize(
+                table,
+                mode=mode,
+                sort_keys=sort_keys,
+                dedup_keys=dedup_keys,
+            )
+        except Exception:
+            storage.cleanup(table)
+            raise
+        if kind == "field":
+            self._cleanup_legacy_hive_dirs(table)
+
+    def _save_sync(self, table: str, result: TableFetchResult, *, kind: str, tz_name: str) -> int:
         schema_overrides = self._build_schema_overrides(result)
         df = pl.DataFrame(result.rows, schema_overrides=schema_overrides, infer_schema_length=None)
         trade_date = (result.trade_date or "").strip()
-        if not trade_date and "trade_date" in df.columns:
-            trade_date = str(df["trade_date"][0])[:10]
+        if not trade_date and "trade_date" in df.columns and not df.is_empty():
+            raw_td = df["trade_date"][0]
+            if raw_td is not None:
+                trade_date = str(raw_td).strip()[:10]
         if not trade_date:
             trade_date = datetime.now(ZoneInfo(tz_name)).strftime("%Y-%m-%d")
 
         if "trade_date" not in df.columns:
             df = df.with_columns(pl.lit(trade_date).alias("trade_date"))
+        elif df["trade_date"].null_count() > 0:
+            df = df.with_columns(pl.col("trade_date").cast(pl.String).fill_null(trade_date))
 
-        if "timestamp" not in df.columns:
-            ts = _trade_date_to_ts(trade_date, tz_name)
-            df = df.with_columns(pl.lit(ts, dtype=pl.Int64).alias("timestamp"))
+        if kind == "field":
+            # fields 仅保留最新全量截面：移除时间轴列以启用平铺模式直接 overwrite 替换 data.parquet
+            drop_cols = [c for c in ("timestamp", "datetime") if c in df.columns]
+            if drop_cols:
+                df = df.drop(drop_cols)
+            mode = "overwrite"
+            dedup_keys: Optional[List[str]] = None
+        else:
+            if "timestamp" not in df.columns:
+                ts = _trade_date_to_ts(trade_date, tz_name)
+                df = df.with_columns(pl.lit(ts, dtype=pl.Int64).alias("timestamp"))
+            if "datetime" not in df.columns:
+                df = df.with_columns(
+                    pl.col("timestamp").map_elements(
+                        lambda v: ts_to_iso(int(v), display_tz=tz_name),
+                        return_dtype=pl.String,
+                    ).alias("datetime")
+                )
+            mode = "append"
+            dedup_keys = ["trade_date"]
 
-        if "datetime" not in df.columns:
-            df = df.with_columns(
-                pl.col("timestamp").map_elements(
-                    lambda v: ts_to_iso(int(v), display_tz=tz_name),
-                    return_dtype=pl.String,
-                ).alias("datetime")
-            )
-
-        sort_keys = ["trade_date", "symbol"] if "symbol" in df.columns else ["trade_date"]
+        sort_keys = self._resolve_sort_keys(df.columns, kind)
         storage = self._get_storage(tz_name)
-        storage.write_event(table, df, mode="append", sort_keys=sort_keys)
-        storage.finalize(
+        self._finalize_and_cleanup(
+            storage,
             table,
-            mode="append",
+            df,
+            kind=kind,
+            mode=mode,
             sort_keys=sort_keys,
-            dedup_keys=["trade_date"],
+            dedup_keys=dedup_keys,
         )
-        _update_parquet_metadata(
+        refresh_metadata_from_storage(
             self.data_dir,
             table,
+            "parquet",
             storage,
-            {k: str(v) for k, v in df.schema.items()},
             category="event",
+            df_hint=df,
             tz_name=tz_name,
         )
         return len(df)
@@ -357,22 +355,41 @@ class ScheduledStorage:
         table: str,
         result: TableFetchResult,
         *,
+        kind: str = "event",
         tz_name: Optional[str] = None,
     ) -> int:
-        """将定时表最新拉取结果增量归档至月度 Parquet，返回写入行数。"""
+        """将定时表最新拉取结果归档至 Parquet，返回写入行数。"""
+        if kind not in ("event", "field"):
+            raise ValueError(f"kind 必须是 'event' 或 'field'，收到: {kind!r}")
         if not result.rows:
             return 0
-        count = await asyncio.to_thread(self._save_sync, table, result, tz_name or self.tz_name)
-        logger.info(f"[Living:Storage:{table}] 已归档 {count} 行至月度 Parquet")
+        count = await asyncio.to_thread(
+            self._save_sync,
+            table,
+            result,
+            kind=kind,
+            tz_name=tz_name or self.tz_name,
+        )
+        layout_desc = "平铺覆盖 Parquet" if kind == "field" else "月度 Parquet"
+        logger.info(f"[Living:Storage:{table}] 已归档 {count} 行至{layout_desc}")
         return count
 
-    async def heal_pending(self, table: str, *, tz_name: Optional[str] = None) -> bool:
+    async def heal_pending(
+        self,
+        table: str,
+        *,
+        kind: str = "event",
+        tz_name: Optional[str] = None,
+    ) -> bool:
         """启动自愈：若指定定时表存在未清理的 .staging 分片，自动收敛落盘。"""
+        if kind not in ("event", "field"):
+            raise ValueError(f"kind 必须是 'event' 或 'field'，收到: {kind!r}")
         table_dir = self.data_dir / "parquet" / table
         if not table_dir.exists():
             return False
         staging_files = sorted(
-            p for sd in table_dir.glob("**/.staging") if sd.is_dir() for p in sd.glob("*.parquet")
+            (p for sd in table_dir.glob("**/.staging") if sd.is_dir() for p in sd.glob("*.parquet")),
+            key=lambda p: p.name,
         )
         if not staging_files:
             return False
@@ -381,22 +398,40 @@ class ScheduledStorage:
         storage = self._get_storage(target_tz)
 
         def _finalize() -> None:
-            cols = set(pl.scan_parquet(staging_files[0]).collect_schema().names())
-            sort_keys: Optional[List[str]] = None
-            if "trade_date" in cols:
-                sort_keys = ["trade_date", "symbol"] if "symbol" in cols else ["trade_date"]
-            storage.finalize(
-                table,
-                mode="append",
-                sort_keys=sort_keys,
-                dedup_keys=["trade_date"],
-            )
-            _update_parquet_metadata(
+            df_hint: Optional[pl.DataFrame] = None
+            if kind == "field":
+                # fields 采用全量覆盖：仅取最新一份分片并剥离旧时间列，迁移收敛至平铺 data.parquet
+                latest_df = pl.read_parquet(staging_files[-1])
+                drop_cols = [c for c in ("timestamp", "datetime") if c in latest_df.columns]
+                if drop_cols:
+                    latest_df = latest_df.drop(drop_cols)
+                sort_keys = self._resolve_sort_keys(latest_df.columns, "field")
+                self._finalize_and_cleanup(
+                    storage,
+                    table,
+                    latest_df,
+                    kind="field",
+                    mode="overwrite",
+                    sort_keys=sort_keys,
+                    dedup_keys=None,
+                )
+                df_hint = latest_df
+            else:
+                cols = pl.scan_parquet(staging_files[0]).collect_schema().names()
+                sort_keys = self._resolve_sort_keys(cols, "event")
+                storage.finalize(
+                    table,
+                    mode="append",
+                    sort_keys=sort_keys,
+                    dedup_keys=["trade_date"],
+                )
+            refresh_metadata_from_storage(
                 self.data_dir,
                 table,
+                "parquet",
                 storage,
-                {},
                 category="event",
+                df_hint=df_hint,
                 tz_name=target_tz,
             )
 

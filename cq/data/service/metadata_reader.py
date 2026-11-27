@@ -11,8 +11,22 @@ from typing import List, Tuple, Dict, Optional, Union
 from cq.data.config import settings
 from cq.data.service.metadata_manager import MetadataManager
 from cq.data.provider.provider_manager import ProviderManager
+from cq.data.storage.metadata import detect_table_format, load_metadata
 from cq.data.storage.storage_factory import StorageFactory
 from cq.data.utils.time_utils import ts_to_iso
+
+
+def resolve_table_category(base_dir: Path, table_id: str, fmt: str) -> str:
+    """从元数据或 ProviderManager 推断数据集类别 ('timeseries' 或 'event')。"""
+    meta = load_metadata(base_dir, table_id, fmt)
+    if "category" in meta:
+        return meta["category"]
+
+    try:
+        provider = ProviderManager().get_provider(table_id)
+        return provider.get_table_category(table_id)
+    except Exception:
+        return "timeseries"
 
 
 class MetadataReader:
@@ -33,32 +47,11 @@ class MetadataReader:
 
     def _determine_format(self, table_id: str, requested_format: str = "auto") -> str:
         """根据本地磁盘文件存在情况智能判断实际存储格式"""
-        if requested_format != "auto":
-            return requested_format.lower()
-
-        # 检查 parquet
-        parquet_dir = self.data_dir / "parquet" / table_id
-        if parquet_dir.exists() and (self.meta_mgr._get_metadata_path(table_id, "parquet").exists() or any(parquet_dir.glob("**/*"))):
-            return "parquet"
-
-        # 检查 csv
-        csv_dir = self.data_dir / "csv" / table_id
-        if csv_dir.exists() and (self.meta_mgr._get_metadata_path(table_id, "csv").exists() or any(csv_dir.glob("**/*"))):
-            return "csv"
-
-        return "parquet"
+        return detect_table_format(self.data_dir, table_id, requested_format)
 
     def _get_table_category(self, table_id: str, fmt: str) -> str:
         """获知表的数据分类 ('timeseries' 或 'event')，优先读取本地元数据"""
-        meta = self.meta_mgr.load(table_id, fmt)
-        if "category" in meta:
-            return meta["category"]
-
-        try:
-            provider = ProviderManager().get_provider(table_id)
-            return provider.get_table_category(table_id)
-        except Exception:
-            return "timeseries"
+        return resolve_table_category(self.data_dir, table_id, fmt)
 
     def list_formats(self, table_id: str) -> List[str]:
         """

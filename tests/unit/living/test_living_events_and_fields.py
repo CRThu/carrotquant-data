@@ -302,15 +302,19 @@ async def test_scheduled_runner_field_carries_previous_day_cache(tmp_path: Path)
 
 @pytest.mark.asyncio
 async def test_ws_server_on_change_subscribe_and_broadcast(tmp_path: Path):
+    now_sh = datetime.now(TZ_SH)
+    today_str = now_sh.strftime("%Y-%m-%d")
+    now_iso = now_sh.isoformat(timespec="seconds")
+
     cal_file = tmp_path / "cal.json"
     cal_file.write_text(
         json.dumps(
             {
                 "source": "stub",
-                "start_date": "2026-11-26",
-                "end_date": "2026-11-26",
-                "updated_at": "2026-11-26T08:00:00+08:00",
-                "trading_days": ["2026-11-26"],
+                "start_date": today_str,
+                "end_date": today_str,
+                "updated_at": now_iso,
+                "trading_days": [today_str],
             }
         ),
         encoding="utf-8",
@@ -320,8 +324,8 @@ async def test_ws_server_on_change_subscribe_and_broadcast(tmp_path: Path):
         json.dumps(
             {
                 "table": "ashare.concept",
-                "trade_date": "2026-11-26",
-                "updated_at": "2026-11-26T15:30:00+08:00",
+                "trade_date": today_str,
+                "updated_at": now_iso,
                 "ts": 2000,
                 "columns": ["board_code", "symbol"],
                 "rows": [{"board_code": "BK001", "symbol": "sz.000001"}],
@@ -357,8 +361,10 @@ async def test_ws_server_on_change_subscribe_and_broadcast(tmp_path: Path):
     )
 
     stub_src = _StubTableSource([])
+    stub_cal = _make_calendar(tmp_path, [today_str])
     runtime = LivingRuntime(
         cfg,
+        calendar_factory=lambda _, __: stub_cal,
         event_source_factory=lambda _, __: stub_src,
         field_source_factory=lambda _, __: stub_src,
         idle_sleep_seconds=0.1,

@@ -37,10 +37,10 @@ CarrotQuant.Data/
 │       │   └── rest_api.py           # FastAPI REST HTTP 服务 (动态业务路由、SSE 推流与静态托管)
 │       ├── config/                   # 配置管理 (Settings 单例、环境变量与 YAML 闭环刷新)
 │       ├── living/                   # Living 实时多模态数据服务模块 (日历/时段调度、内存快照、纯WS广播网关)
-│       │   ├── cli.py                # cqdata living 子命令组 (run, probe, compact, status)
+│       │   ├── cli.py                # cqdata living 子命令组 (run, probe, status)
 │       │   ├── config/               # living 配置模型与时段/时区装配器 (ServerConfig, CalendarConfig, StreamConfig)
 │       │   ├── calendar/             # 交易日历顺位回退同步与交易时段门控 (TradeCalendarService)
-│       │   ├── model/                # 实时数据模型 (AShareSnapshotFrame, AIndexSnapshotFrame)
+│       │   ├── model/                # 实时数据模型 (AShareSnapshotFrame, AIndexSnapshotFrame, TableFetchResult)
 │       │   ├── provider/             # 实时高频采集驱动 (腾讯/新浪/华尔街见闻/雪球/东财)
 │       │   ├── cache.py              # SnapshotCache 多表内存最新截面缓存与 compact/object 序列化
 │       │   ├── storage.py            # StreamStorage / ScheduledStorage 二级 Parquet 存储适配器
@@ -48,7 +48,7 @@ CarrotQuant.Data/
 │       │   └── server.py             # LivingWSServer 纯 WebSocket 协议网关与 Token 握手鉴权
 │       ├── provider/                 # 离线数据源驱动层 (Baostock, EastMoney, TDX, StockDB, DataCleaner, ProviderManager)
 │       ├── service/                  # 离线业务逻辑层 (SyncManager, SyncTracker, DataReader, TaskPlanner, MetadataManager 等)
-│       ├── storage/                  # 持久化存储层 (CSVStorage, ParquetStorage, StorageFactory, DataMerger)
+│       ├── storage/                  # 持久化存储层 (CSVStorage, ParquetStorage, StorageFactory, DataMerger, metadata.py)
 │       └── utils/                    # 工具箱 (logger_utils, time_utils)
 ├── web/                              # React Web 金融终端 (Bun + Vite 8 + Tailwind v4 + TradingView)
 │   ├── src/                          # 前端源码 (components, views, services, hooks)
@@ -149,7 +149,7 @@ LivingRuntime & StreamRunner (异步多流调度协调器)
     ├── 优先级链条采集 (单一活动源，连续失败顺位降级与探活自动恢复)
     ├── SnapshotCache (与目标表 Schema 1:1 对齐的内存最新截面缓存)
     ├── LivingWSServer (ws://127.0.0.1:8765/ws 纯 WebSocket 网关 + Token 握手鉴权)
-    └── StreamStorage / ScheduledStorage (.staging/ 微批写入、盘后 ZSTD-L7 原子归档与 events/fields 月度归档)
+    └── StreamStorage / ScheduledStorage (.staging/ 微批写入、盘后 ZSTD-L7 原子归档与 events 月度/fields 平铺覆盖)
 ```
 
 ---
@@ -167,7 +167,7 @@ LivingRuntime & StreamRunner (异步多流调度协调器)
   - `cqdata tables` / `sources` / `info`: 本地表与数据源探查；
   - `cqdata import`: 导入外部 CSV/Parquet 文件；
   - `cqdata tdx`: 通达信专属命令（`cqdata tdx download` 下载离线日线包）；
-  - `cqdata living`: 实时行情服务命令组（`run`, `probe`, `compact`, `status`）。
+  - `cqdata living`: 实时行情服务命令组（`run`, `probe`, `status`）。
 - **`rest_api.py`**: FastAPI REST 服务：
   - 通用动态业务语义切片路由与底层物理查询；
   - 数据查询端点采用普通 `def` 声明，派发至底层 Worker 线程池并发处理，杜绝主事件循环阻塞；
@@ -188,7 +188,7 @@ LivingRuntime & StreamRunner (异步多流调度协调器)
 - **`LivingRuntime` / `StreamRunner`** (`runtime.py`): 异步多流调度协调器，基于 `TradeCalendarService` 进行交易时段门控（非盘中零请求休眠），支持自动标的池发现与主备源连续失败熔断切换、探活恢复及 `StatusEvent` 状态广播。
 - **`SnapshotCache`** (`cache.py`): 线程安全的内存最新截面缓存，按 `AShareSnapshotFrame` (35 列) 与 `AIndexSnapshotFrame` (13 列) 忠实序列化为 `compact` 矩阵或 `object` 数组。
 - **`LivingWSServer`** (`server.py`): 基于原生 `websockets` 的纯 WebSocket 服务网关（默认 `ws://127.0.0.1:8765/ws`），支持握手阶段可选 Token 鉴权（`Authorization: Bearer <token>` 或 `?token=<token>`）、`subscribe`/`unsubscribe`/`snapshot`/`health`/`ping` 指令及慢消费者有界队列旧帧淘汰保护。
-- **`StreamStorage` / `ScheduledStorage`** (`storage.py`): 复用 `ParquetStorage` 与 `MetadataManager` 实现二级持久化：`streams` 按 `year=YYYY/month=MM/day=DD/.staging` 微批暂存并于 `flush.archive`（或启动自愈）合并为 `data.parquet`；`events`/`fields` 按 `year=YYYY/month=MM/data.parquet` 月度分区按 `trade_date` 幂等覆盖落盘。
+- **`StreamStorage` / `ScheduledStorage`** (`storage.py`): 复用 `ParquetStorage` 与 `MetadataManager` 实现二级持久化：`streams` 按 `year=YYYY/month=MM/day=DD/.staging` 微批暂存并于 `flush.archive`（或启动自愈）合并为 `data.parquet`；`events` 按 `year=YYYY/month=MM/data.parquet` 月度分区按 `trade_date` 幂等覆盖累积，`fields` 按平铺 `data.parquet` 全量覆盖最新截面。
 
 ### 4.4 数据驱动层 (Provider)
 - **`BaseProvider` (ABC)**: 规范 `fetch`, `get_all_symbols`, `get_supported_tables`, `get_table_category`, `get_sort_keys` 接口。
@@ -390,6 +390,14 @@ uv run pytest -m network                                  # 运行需要真实�
 cd web && bun run test:unit                               # 运行前端单元测试 (Vitest)
 cd web && bun x playwright test                           # 运行前端与 UI 端到端测试 (Playwright)
 ```
+
+### 10.3 测试隔离、时间无关性与重构同步红线
+- **离线测试零外网渗透与时间无关性**：
+  - 默认 CI 套件（`-m "not network"`）启动 `LivingRuntime` / 服务编排器或涉及日历/标的池/数据源的服务时，**必须显式注入内存或本地桩工厂**（`calendar_factory`、`symbol_pool_factory`、`provider_factory` 等），严禁依赖预写 JSON 缓存覆盖“今天”来侥幸跳过外部 HTTP 请求；
+  - 涉及缓存有效期（如日历覆盖 `[start_date, end_date]`、`max_stale_days`、`update_at`）的离线用例，**禁止写死静态日期/时间戳**，必须基于运行期动态日期构造或显式传参固定 `now=` 时钟，防止跨日、跨月或跨年后在 CI 爆发时间炸弹。
+- **跨测试标记的全域同步验证**：
+  - 凡重构职责边界、迁移符号或修改公开 API（如将某能力由 `provider/` 迁出至 `symbols/` 或 `storage/`），必须全库检索并同步更新所有测试文件，**包括默认被 `addopts` 跳过的 `@pytest.mark.network` 集成测试**；
+  - 仅通过 `uv run pytest`（离线子集）不代表在线链路安全；涉及公网源、协议或入口契约改动时，应视范围补充核查 `uv run pytest -m network` 与前端 `bun run test:unit`。
 
 ---
 

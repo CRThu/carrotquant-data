@@ -18,7 +18,7 @@ from loguru import logger
 from cq.data.living.config.models import SymbolsConfig
 from cq.data.living.symbols.base import BaseSymbolSource
 from cq.data.living.symbols.sources import SymbolSourceRegistry
-from cq.data.living.utils import atomic_write_json, is_cache_expired, should_refresh_daily_cache
+from cq.data.living.utils import atomic_write_json, is_cache_expired, run_cached_refresh, should_refresh_daily_cache
 from cq.data.utils.time_utils import ts_to_iso
 
 
@@ -103,34 +103,18 @@ class SymbolPoolService:
         确保本地标的池已加载且在有效期内；空池、超期或到达刷新时间时自动执行同步，返回是否触发了同步。
         无有效缓存或已超 ``max_stale_days`` 失效时，全源失败直接抛错；未超期例行刷新失败打 error 日志并按冷却间隔重试。
         """
-        if not self._symbols:
-            self.load()
-        has_valid_cache = self.is_cache_valid(now=now)
-        if not (self.needs_refresh(now=now) or not has_valid_cache):
-            return False
-
-        now_mono = time.monotonic()
-        if (
-            has_valid_cache
-            and self._last_refresh_attempt_mono is not None
-            and (now_mono - self._last_refresh_attempt_mono) < self._refresh_retry_seconds
-        ):
-            return False
-
-        self._last_refresh_attempt_mono = now_mono
-        try:
-            await self.sync(save=save)
-            self._last_refresh_attempt_mono = None
-            return True
-        except Exception as exc:
-            self._last_error = str(exc)
-            if not has_valid_cache:
-                raise
-            logger.error(
-                f"[Symbols:{self.pool_name}] 例行刷新失败，继续沿用本地旧缓存 "
-                f"(将在 {self._refresh_retry_seconds:.0f}s 后重试): {exc}"
-            )
-            return False
+        did_sync, self._last_refresh_attempt_mono = await run_cached_refresh(
+            is_loaded=bool(self._symbols),
+            load_fn=self.load,
+            is_valid_fn=lambda: self.is_cache_valid(now=now),
+            needs_refresh_fn=lambda: self.needs_refresh(now=now),
+            sync_fn=lambda: self.sync(save=save),
+            last_attempt_mono=self._last_refresh_attempt_mono,
+            retry_seconds=self._refresh_retry_seconds,
+            tag=f"Symbols:{self.pool_name}",
+            on_error=lambda err: setattr(self, "_last_error", err),
+        )
+        return did_sync
 
     async def sync(self, *, save: bool = True) -> Dict[str, Any]:
         """按配置顺位依次拉取全市场标的池；首个成功返回非空列表即采信并全量原子覆盖本地缓存。"""

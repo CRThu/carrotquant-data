@@ -12,7 +12,6 @@ import asyncio
 import json
 import time
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
@@ -24,6 +23,7 @@ from cq.data.living.cache import SnapshotCache, now_ms
 from cq.data.living.calendar.service import TradeCalendarService
 from cq.data.living.config.models import EventConfig, FieldConfig, SourceItemConfig
 from cq.data.living.limiter import RateLimiterRegistry
+from cq.data.living.model import TableFetchResult
 from cq.data.living.utils import atomic_write_json, is_cache_expired, should_refresh_daily_cache
 from cq.data.utils.time_utils import ts_to_iso
 
@@ -31,17 +31,6 @@ ScheduledTableConfig = EventConfig | FieldConfig
 TableSourceFactory = Callable[[SourceItemConfig, str], "BaseTableSource"]
 SnapshotListener = Callable[[str, int], Awaitable[None]]
 ScheduledStatusListener = Callable[[str, bool, Optional[str], str], Awaitable[None]]
-
-
-@dataclass(slots=True)
-class TableFetchResult:
-    """定时表（events / fields）拉取结果契约。"""
-
-    columns: List[str]
-    rows: List[Dict[str, Any]]
-    source: str
-    trade_date: Optional[str] = None
-    schema: Optional[Dict[str, str]] = None
 
 
 class BaseTableSource(ABC):
@@ -128,11 +117,17 @@ class ScheduledTableRunner:
         self._updated_at: Optional[str] = None
         self._loaded_trade_date: Optional[str] = None
         self._last_attempt_mono: Optional[float] = None
+        self._last_save_attempt_mono: Optional[float] = None
         self._last_error: Optional[str] = None
         self._ready: bool = False
         self._pending_save: Optional[TableFetchResult] = None
 
         self.cache.register_table(self.table, mode=self.kind)
+
+    @property
+    def timezone(self) -> str:
+        """返回该定时表绑定的市场时区名称。"""
+        return self._tz_name
 
     @property
     def cache_path(self) -> Optional[Path]:
@@ -263,19 +258,20 @@ class ScheduledTableRunner:
         now_mono = time.monotonic()
         retry_s = self.config.retry_interval_seconds
         if self._pending_save is not None and self._storage is not None:
-            if self._last_attempt_mono is None or (now_mono - self._last_attempt_mono) >= retry_s:
-                self._last_attempt_mono = now_mono
+            if self._last_save_attempt_mono is None or (now_mono - self._last_save_attempt_mono) >= retry_s:
+                self._last_save_attempt_mono = now_mono
                 try:
                     await self._storage.save_result(
                         self.table,
                         self._pending_save,
+                        kind=self.kind,
                         tz_name=self._tz_name,
                     )
                     self._pending_save = None
                     self._last_error = None
                 except Exception as exc:
                     self._last_error = str(exc)
-                    logger.error(f"[Living:{self.kind}] {self.table} 补偿写入月度 Parquet 失败: {exc}")
+                    logger.error(f"[Living:{self.kind}] {self.table} 补偿写入 Parquet 失败: {exc}")
 
         if not self.calendar.is_trading_day(now):
             return False
@@ -339,13 +335,18 @@ class ScheduledTableRunner:
 
             if self._storage is not None:
                 try:
-                    await self._storage.save_result(self.table, result, tz_name=self._tz_name)
+                    await self._storage.save_result(
+                        self.table,
+                        result,
+                        kind=self.kind,
+                        tz_name=self._tz_name,
+                    )
                     self._pending_save = None
                 except Exception as exc:
                     # 缓存与内存截面已就绪，保留待补偿结果供下轮按 retry_interval 重试落盘
                     self._pending_save = result
                     self._last_error = str(exc)
-                    logger.error(f"[Living:{self.kind}] {self.table} 写入月度 Parquet 失败: {exc}")
+                    logger.error(f"[Living:{self.kind}] {self.table} 写入 Parquet 失败: {exc}")
 
             logger.info(
                 f"[Living:{self.kind}] {self.table} 已刷新 ({len(result.rows)} rows, source={result.source})"

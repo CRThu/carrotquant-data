@@ -5,7 +5,7 @@ import polars as pl
 import os
 from .base import StorageManager
 from .data_merger import DataMerger
-from ..service.metadata_manager import MetadataManager
+from .metadata import load_metadata, parse_polars_schema
 
 class CSVStorage(StorageManager):
     """
@@ -51,32 +51,12 @@ class CSVStorage(StorageManager):
         if schema_override:
             return pl.read_csv(path, schema=schema_override)
 
-        # 2. 加载元数据
-        # self.data_dir 传入时已是 data_dir/csv，MetadataManager 需要 base_dir
-        meta_mgr = MetadataManager(self.data_dir.parent)
-        metadata = meta_mgr.load(table_id, "csv")
-        
+        # 2. 加载元数据 (self.data_dir 传入时已是 data_dir/csv，基础目录为 parent)
+        metadata = load_metadata(self.data_dir.parent, table_id, "csv")
+
         schema_dict = metadata.get("schema")
         if schema_dict:
-            # 映射表：String -> Polars DataType
-            type_map = {
-                "Int64": pl.Int64,
-                "Float64": pl.Float64,
-                "String": pl.String,
-                "Boolean": pl.Boolean,
-                "Date": pl.Date,
-                "Datetime": pl.Datetime
-            }
-            
-            polars_schema = {}
-            for col, dtype_str in schema_dict.items():
-                # 处理可能带参数的 Datetime 字符串
-                if dtype_str.startswith("Datetime"):
-                    polars_schema[col] = pl.Datetime
-                else:
-                    polars_schema[col] = type_map.get(dtype_str, pl.String)
-            
-            return pl.read_csv(path, schema=polars_schema)
+            return pl.read_csv(path, schema=parse_polars_schema(schema_dict))
             
         # 强制要求元数据：禁止自动推断以消除类型风险
         raise RuntimeError(f"Metadata not found for table '{table_id}' (format: csv). "

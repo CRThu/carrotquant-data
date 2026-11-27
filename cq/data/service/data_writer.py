@@ -14,6 +14,7 @@ from loguru import logger
 
 from cq.data.config import settings
 from cq.data.service.metadata_manager import MetadataManager
+from cq.data.storage.metadata import detect_parquet_layout, refresh_metadata_from_storage
 from cq.data.storage.storage_factory import StorageFactory
 from cq.data.utils.time_utils import ts_to_iso, parse_date_to_ts
 from cq.data.provider.data_cleaner import DataCleaner
@@ -167,14 +168,9 @@ class DataWriter:
             effective_partition = partition
             if fmt == "parquet" and (effective_partition is None or str(effective_partition).lower() == "auto"):
                 old_meta = self.meta_mgr.load(table_id, "parquet")
-                if old_meta and old_meta.get("partition") and old_meta.get("partition") not in ("none", "auto"):
-                    effective_partition = old_meta.get("partition")
-                else:
-                    table_pq_dir = self.data_dir / "parquet" / table_id
-                    if any(table_pq_dir.glob("year=*/month=*/*.parquet")) or any(table_pq_dir.glob("year=*/month=*")):
-                        effective_partition = "month"
-                    elif any(table_pq_dir.glob("year=*/data.parquet")):
-                        effective_partition = "year"
+                _, detected = detect_parquet_layout(self.data_dir / "parquet" / table_id, old_meta)
+                if detected in ("day", "month", "year"):
+                    effective_partition = detected
 
             storage = StorageFactory.get_storage(
                 storage_format=fmt,
@@ -212,64 +208,15 @@ class DataWriter:
         category: str
     ):
         """物理巡检并原子化保存 metadata.json"""
-        total_bars = storage.get_total_bars(table_id)
-        start_ts, end_ts = storage.get_global_time_range(table_id)
-
-        old_metadata = self.meta_mgr.load(table_id, format)
-        schema_dict = old_metadata.get("schema", {}) if old_metadata else {}
-        if df is not None and not df.is_empty():
-            schema_dict = {k: str(v) for k, v in df.schema.items()}
-
-        table_path = Path(self.data_dir) / format / table_id
-        flat_csv = table_path / "data.csv"
-        flat_pq = table_path / "data.parquet"
-        layout = "flat" if flat_csv.exists() or flat_pq.exists() else "hive"
-
-        now_ms = int(time.time() * 1000)
-        updated_at_str = ts_to_iso(now_ms)
-
-        # 规范化 partition 元信息：平铺布局权威为 "none"，Hive 布局直接遵循实际执行落盘的 storage.partition
-        effective_meta_partition = "none" if layout == "flat" else storage.partition
-
-        metadata = {
-            "table_id": table_id,
-            "category": category,
-            "format": format,
-            "partition": effective_meta_partition,
-            "layout": layout,
-            "schema": schema_dict,
-            "statistics": {}
-        }
-
-        if category == "timeseries":
-            all_symbols = storage.get_all_symbols(table_id)
-            unique_tss = storage.get_unique_timestamps(table_id)
-            metadata["statistics"] = {
-                "updated_at": updated_at_str,
-                "start_timestamp": start_ts,
-                "end_timestamp": end_ts,
-                "start_datetime": ts_to_iso(start_ts) if start_ts else "",
-                "end_datetime": ts_to_iso(end_ts) if end_ts else "",
-                "total_bars": total_bars,
-                "symbol_count": len(all_symbols),
-                "time_steps": len(unique_tss)
-            }
-        elif start_ts == 0 and end_ts == 0:
-            metadata["statistics"] = {
-                "updated_at": updated_at_str,
-                "total_bars": total_bars
-            }
-        else:
-            metadata["statistics"] = {
-                "updated_at": updated_at_str,
-                "start_timestamp": start_ts,
-                "end_timestamp": end_ts,
-                "start_datetime": ts_to_iso(start_ts) if start_ts else "",
-                "end_datetime": ts_to_iso(end_ts) if end_ts else "",
-                "total_bars": total_bars
-            }
-
-        self.meta_mgr.save(table_id, format, metadata)
+        refresh_metadata_from_storage(
+            self.data_dir,
+            table_id,
+            format,
+            storage,
+            category=category,
+            df_hint=df,
+            meta_mgr=self.meta_mgr,
+        )
 
 
 def write(

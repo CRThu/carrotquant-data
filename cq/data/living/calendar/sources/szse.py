@@ -15,6 +15,7 @@ from curl_cffi.requests import AsyncSession
 from cq.data.living.calendar.base import BaseCalendarSource
 from cq.data.living.calendar.sources.registry import register_calendar_source
 from cq.data.living.config.models import SourceItemConfig
+from cq.data.living.utils import AsyncHttpSessionMixin
 
 _SZSE_MONTH_LIST_URL = "https://www.szse.cn/api/report/exchange/onepersistenthour/monthList"
 
@@ -37,7 +38,7 @@ def _iter_year_months(start_date: str, end_date: str) -> List[Tuple[int, int]]:
 
 
 @register_calendar_source("szse")
-class SzseCalendarSource(BaseCalendarSource):
+class SzseCalendarSource(AsyncHttpSessionMixin, BaseCalendarSource):
     """深交所官方月度交易日历源 (https://www.szse.cn)。"""
 
     source_name = "szse"
@@ -52,28 +53,8 @@ class SzseCalendarSource(BaseCalendarSource):
         **kwargs,
     ):
         super().__init__(config=config, **kwargs)
-        self._external_session = session is not None
-        self._session = session
+        self._init_http_session(session)
         self.max_concurrency = max(1, int(max_concurrency))
-
-    async def open(self) -> None:
-        if self._session is None:
-            self._session = AsyncSession(
-                impersonate="chrome",
-                timeout=self.timeout_seconds,
-            )
-
-    async def close(self) -> None:
-        if self._session is not None and not self._external_session:
-            await self._session.close()
-        if not self._external_session:
-            self._session = None
-
-    async def _ensure_session(self) -> AsyncSession:
-        if self._session is None:
-            await self.open()
-        assert self._session is not None
-        return self._session
 
     async def _fetch_month(self, year: int, month: int) -> Dict[str, bool]:
         session = await self._ensure_session()

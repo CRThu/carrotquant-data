@@ -10,10 +10,92 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from datetime import datetime, time as dt_time, timedelta
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 from zoneinfo import ZoneInfo
+
+from curl_cffi.requests import AsyncSession
+from loguru import logger
+
+
+class AsyncHttpSessionMixin:
+    """基于 curl_cffi.AsyncSession 的轻量异步 HTTP 会话复用混入类。"""
+
+    impersonate: Optional[str] = "chrome"
+    http_version: Optional[Any] = None
+    timeout_seconds: float = 5.0
+
+    def _init_http_session(self, session: Optional[AsyncSession] = None) -> None:
+        self._external_session = session is not None
+        self._session: Optional[AsyncSession] = session
+
+    async def open(self) -> None:
+        if self._session is None:
+            kwargs: Dict[str, Any] = {"timeout": self.timeout_seconds}
+            if self.impersonate:
+                kwargs["impersonate"] = self.impersonate
+            if self.http_version is not None:
+                kwargs["http_version"] = self.http_version
+            self._session = AsyncSession(**kwargs)
+
+    async def close(self) -> None:
+        if self._session is not None and not self._external_session:
+            await self._session.close()
+        if not self._external_session:
+            self._session = None
+
+    async def _ensure_session(self) -> AsyncSession:
+        if self._session is None:
+            await self.open()
+        assert self._session is not None
+        return self._session
+
+
+async def run_cached_refresh(
+    *,
+    is_loaded: bool,
+    load_fn: Callable[[], bool],
+    is_valid_fn: Callable[[], bool],
+    needs_refresh_fn: Callable[[], bool],
+    sync_fn: Callable[[], Awaitable[Any]],
+    last_attempt_mono: Optional[float],
+    retry_seconds: float,
+    tag: str,
+    on_error: Optional[Callable[[str], None]] = None,
+) -> Tuple[bool, Optional[float]]:
+    """
+    通用缓存与顺位同步冷却状态机（供 TradeCalendarService 与 SymbolPoolService 共用）。
+    返回 ``(did_sync, next_attempt_mono)``。
+    """
+    if not is_loaded:
+        load_fn()
+    has_valid_cache = is_valid_fn()
+    if not (needs_refresh_fn() or not has_valid_cache):
+        return False, last_attempt_mono
+
+    now_mono = time.monotonic()
+    if (
+        has_valid_cache
+        and last_attempt_mono is not None
+        and (now_mono - last_attempt_mono) < retry_seconds
+    ):
+        return False, last_attempt_mono
+
+    try:
+        await sync_fn()
+        return True, None
+    except Exception as exc:
+        if on_error is not None:
+            on_error(str(exc))
+        if not has_valid_cache:
+            raise
+        logger.error(
+            f"[{tag}] 例行刷新失败，继续沿用本地旧缓存 "
+            f"(将在 {retry_seconds:.0f}s 后重试): {exc}"
+        )
+        return False, now_mono
 
 
 def atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:

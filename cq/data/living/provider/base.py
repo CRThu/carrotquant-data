@@ -17,6 +17,7 @@ from curl_cffi.requests import AsyncSession
 
 from cq.data.living.config.models import ProviderConfig
 from cq.data.living.provider._utils import normalize_symbol
+from cq.data.living.utils import AsyncHttpSessionMixin
 
 TFrame = TypeVar("TFrame")
 
@@ -129,7 +130,7 @@ class BaseQuoteProvider(abc.ABC, Generic[TFrame]):
         )
 
 
-class BaseAsyncHttpProvider(BaseQuoteProvider[TFrame]):
+class BaseAsyncHttpProvider(AsyncHttpSessionMixin, BaseQuoteProvider[TFrame]):
     """
     基于 curl_cffi.AsyncSession 的公共异步 HTTP 行情驱动基类。
     统一承接会话懒初始化/复用、并发信号量与标准 probe() 耗时统计，消除各源重复代码。
@@ -147,29 +148,7 @@ class BaseAsyncHttpProvider(BaseQuoteProvider[TFrame]):
         **kwargs,
     ):
         super().__init__(config=config, **kwargs)
-        self._external_session = session is not None
-        self._session: Optional[AsyncSession] = session
-
-    async def open(self) -> None:
-        if self._session is None:
-            kwargs: dict[str, Any] = {"timeout": self.timeout_seconds}
-            if self.impersonate:
-                kwargs["impersonate"] = self.impersonate
-            if self.http_version is not None:
-                kwargs["http_version"] = self.http_version
-            self._session = AsyncSession(**kwargs)
-
-    async def close(self) -> None:
-        if self._session is not None and not self._external_session:
-            await self._session.close()
-        if not self._external_session:
-            self._session = None
-
-    async def _ensure_session(self) -> AsyncSession:
-        if self._session is None:
-            await self.open()
-        assert self._session is not None
-        return self._session
+        self._init_http_session(session)
 
     async def _gather_batches(
         self,

@@ -15,6 +15,7 @@ from cq.data.living.config.models import SourceItemConfig
 from cq.data.living.provider._utils import from_compact_symbol
 from cq.data.living.symbols.base import BaseSymbolSource
 from cq.data.living.symbols.sources.registry import register_symbol_source
+from cq.data.living.utils import AsyncHttpSessionMixin
 
 _SINA_HEADERS = {"Referer": "https://finance.sina.com.cn"}
 _SINA_NODE_COUNT_URL = (
@@ -27,7 +28,7 @@ _SINA_NODE_DATA_URL = (
 )
 
 
-class _SinaSymbolBaseSource(BaseSymbolSource):
+class _SinaSymbolBaseSource(AsyncHttpSessionMixin, BaseSymbolSource):
     """新浪 Market_Center 分页发现公共内核。"""
 
     source_name = "sina"
@@ -44,27 +45,7 @@ class _SinaSymbolBaseSource(BaseSymbolSource):
         **kwargs,
     ):
         super().__init__(config=config, **kwargs)
-        self._external_session = session is not None
-        self._session = session
-
-    async def open(self) -> None:
-        if self._session is None:
-            self._session = AsyncSession(
-                impersonate="chrome",
-                timeout=self.timeout_seconds,
-            )
-
-    async def close(self) -> None:
-        if self._session is not None and not self._external_session:
-            await self._session.close()
-        if not self._external_session:
-            self._session = None
-
-    async def _ensure_session(self) -> AsyncSession:
-        if self._session is None:
-            await self.open()
-        assert self._session is not None
-        return self._session
+        self._init_http_session(session)
 
     async def fetch_symbols(self) -> List[str]:
         if not self.discovery_node:

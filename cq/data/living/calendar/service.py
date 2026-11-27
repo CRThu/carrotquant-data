@@ -21,7 +21,7 @@ from loguru import logger
 from cq.data.living.calendar.base import BaseCalendarSource
 from cq.data.living.calendar.sources import CalendarSourceRegistry
 from cq.data.living.config.models import CalendarConfig
-from cq.data.living.utils import atomic_write_json, should_refresh_daily_cache
+from cq.data.living.utils import atomic_write_json, run_cached_refresh, should_refresh_daily_cache
 from cq.data.utils.time_utils import ts_to_iso
 
 
@@ -123,34 +123,18 @@ class TradeCalendarService:
         确保本地日历已加载且在有效期内；需要刷新时自动执行同步，返回是否触发了同步。
         无有效缓存或已超出覆盖范围时，全源失败直接抛错；有效期内例行刷新失败打 error 日志并按冷却间隔重试。
         """
-        if not self._trading_days_sorted:
-            self.load()
-        has_valid_cache = self.is_cache_valid(now=now)
-        if not (self.needs_refresh(now=now) or not has_valid_cache):
-            return False
-
-        now_mono = time.monotonic()
-        if (
-            has_valid_cache
-            and self._last_refresh_attempt_mono is not None
-            and (now_mono - self._last_refresh_attempt_mono) < self._refresh_retry_seconds
-        ):
-            return False
-
-        self._last_refresh_attempt_mono = now_mono
-        try:
-            await self.sync(save=save)
-            self._last_refresh_attempt_mono = None
-            return True
-        except Exception as exc:
-            self._last_error = str(exc)
-            if not has_valid_cache:
-                raise
-            logger.error(
-                f"[Calendar:{self.market}] 例行刷新失败，继续沿用本地旧缓存 "
-                f"(将在 {self._refresh_retry_seconds:.0f}s 后重试): {exc}"
-            )
-            return False
+        did_sync, self._last_refresh_attempt_mono = await run_cached_refresh(
+            is_loaded=bool(self._trading_days_sorted),
+            load_fn=self.load,
+            is_valid_fn=lambda: self.is_cache_valid(now=now),
+            needs_refresh_fn=lambda: self.needs_refresh(now=now),
+            sync_fn=lambda: self.sync(save=save),
+            last_attempt_mono=self._last_refresh_attempt_mono,
+            retry_seconds=self._refresh_retry_seconds,
+            tag=f"Calendar:{self.market}",
+            on_error=lambda err: setattr(self, "_last_error", err),
+        )
+        return did_sync
 
     async def sync(
         self,

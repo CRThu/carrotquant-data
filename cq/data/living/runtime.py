@@ -673,7 +673,8 @@ class LivingRuntime:
                 for table, scheduled_runner in self.scheduled_runners.items():
                     await self._scheduled_storage.heal_pending(
                         table,
-                        tz_name=scheduled_runner._tz_name,
+                        kind=scheduled_runner.kind,
+                        tz_name=scheduled_runner.timezone,
                     )
 
     async def start(self) -> None:

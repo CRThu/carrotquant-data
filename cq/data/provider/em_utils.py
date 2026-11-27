@@ -53,6 +53,20 @@ PUSH2_ULIST_URLS = [
 EM_REFERER = "https://quote.eastmoney.com/center/gridlist.html"
 EM_UT = "fa5fd1943c7b386f172d6893dbfba10b"
 
+# A 股沪深京全部股票 / 核心指数 clist market filter
+ASHARE_CLIST_FS = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048"
+AINDEX_CLIST_FS = "m:1+s:2,m:0+t:5"
+
+
+def from_em_market_code(market_id: object, code: str) -> str:
+    """将东财 (f13 市场号, f12 代码) 还原为标准代码，区分沪/深/北交所。"""
+    clean_code = str(code).strip()
+    if str(market_id) == "1":
+        return f"sh.{clean_code}"
+    if clean_code.startswith(("4", "8", "92")):
+        return f"bj.{clean_code}"
+    return f"sz.{clean_code}"
+
 # ---------------------------------------------------------------------------
 # 东财防封：TLS 指纹 + 节流 + 自动重试
 # ---------------------------------------------------------------------------

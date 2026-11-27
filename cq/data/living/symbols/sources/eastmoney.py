@@ -14,22 +14,23 @@ from curl_cffi.requests import AsyncSession
 from cq.data.living.config.models import SourceItemConfig
 from cq.data.living.limiter import AsyncRateLimiter, RateLimiterRegistry
 from cq.data.living.provider._utils import safe_float
-from cq.data.living.provider.eastmoney import (
-    CLIST_URLS,
-    _AINDEX_CLIST_FS,
-    _ASHARE_CLIST_FS,
-    _EM_REFERER,
-    _EM_UT,
-    from_em_market_code,
-)
 from cq.data.living.symbols.base import BaseSymbolSource
 from cq.data.living.symbols.sources.registry import register_symbol_source
-from cq.data.provider.em_utils import EM_PROXY
+from cq.data.living.utils import AsyncHttpSessionMixin
+from cq.data.provider.em_utils import (
+    AINDEX_CLIST_FS,
+    ASHARE_CLIST_FS,
+    EM_PROXY,
+    EM_REFERER,
+    EM_UT,
+    PUSH2_URLS,
+    from_em_market_code,
+)
 
 _SYMBOL_FIELDS = "f2,f12,f13,f18"
 
 
-class _EastMoneySymbolBaseSource(BaseSymbolSource):
+class _EastMoneySymbolBaseSource(AsyncHttpSessionMixin, BaseSymbolSource):
     """东方财富 clist 分页标的代码发现公共内核。"""
 
     source_name = "eastmoney"
@@ -47,8 +48,7 @@ class _EastMoneySymbolBaseSource(BaseSymbolSource):
         **kwargs,
     ):
         super().__init__(config=config, **kwargs)
-        self._external_session = session is not None
-        self._session = session
+        self._init_http_session(session)
         limiter_key = (config.get("limiter") if config is not None else None) or self.source_name
         self._limiter = rate_limiter or RateLimiterRegistry.get(
             limiter_key,
@@ -59,25 +59,6 @@ class _EastMoneySymbolBaseSource(BaseSymbolSource):
         )
         self._page_size = max(20, int(page_size))
 
-    async def open(self) -> None:
-        if self._session is None:
-            self._session = AsyncSession(
-                impersonate="chrome",
-                timeout=self.timeout_seconds,
-            )
-
-    async def close(self) -> None:
-        if self._session is not None and not self._external_session:
-            await self._session.close()
-        if not self._external_session:
-            self._session = None
-
-    async def _ensure_session(self) -> AsyncSession:
-        if self._session is None:
-            await self.open()
-        assert self._session is not None
-        return self._session
-
     async def _request_clist_page(self, page: int) -> Dict[str, Any]:
         session = await self._ensure_session()
         params = {
@@ -85,18 +66,18 @@ class _EastMoneySymbolBaseSource(BaseSymbolSource):
             "pz": self._page_size,
             "po": 1,
             "np": 1,
-            "ut": _EM_UT,
+            "ut": EM_UT,
             "fltt": 2,
             "invt": 2,
             "fid": "f12",
             "fs": self.clist_fs,
             "fields": _SYMBOL_FIELDS,
         }
-        headers = {"Referer": _EM_REFERER}
+        headers = {"Referer": EM_REFERER}
         proxies = {"http": EM_PROXY, "https": EM_PROXY} if EM_PROXY else None
         last_exc: Optional[Exception] = None
 
-        for url in CLIST_URLS:
+        for url in PUSH2_URLS:
             try:
                 req_kwargs: Dict[str, Any] = {
                     "params": params,
@@ -156,7 +137,7 @@ class EastMoneyAShareSymbolSource(_EastMoneySymbolBaseSource):
     """东方财富 A 股个股标的池发现源（自动过滤退市僵尸股与北交所定向可转债）。"""
 
     supported_kind = "ashare"
-    clist_fs = _ASHARE_CLIST_FS
+    clist_fs = ASHARE_CLIST_FS
     filter_zombie_and_cb = True
 
 
@@ -165,5 +146,5 @@ class EastMoneyIndexSymbolSource(_EastMoneySymbolBaseSource):
     """东方财富 A 股核心指数标的池发现源。"""
 
     supported_kind = "aindex"
-    clist_fs = _AINDEX_CLIST_FS
+    clist_fs = AINDEX_CLIST_FS
     filter_zombie_and_cb = False

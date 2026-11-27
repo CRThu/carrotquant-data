@@ -29,12 +29,15 @@ from cq.data.living.provider._utils import (
 from cq.data.living.provider.base import BaseAsyncHttpProvider, ProbeResult, TFrame
 from cq.data.living.provider.registry import register_living_provider
 from cq.data.provider.em_utils import (
+    AINDEX_CLIST_FS,
+    ASHARE_CLIST_FS,
     EM_MIN_INTERVAL,
     EM_PROXY,
     EM_REFERER,
     EM_UT,
     PUSH2_ULIST_URLS,
     PUSH2_URLS,
+    from_em_market_code,
 )
 
 ULIST_URLS: Tuple[str, ...] = tuple(PUSH2_ULIST_URLS)
@@ -42,11 +45,8 @@ CLIST_URLS: Tuple[str, ...] = tuple(PUSH2_URLS)
 
 _EM_REFERER = EM_REFERER
 _EM_UT = EM_UT
-
-# A 股沪深京全部股票 market filter
-_ASHARE_CLIST_FS = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048"
-# A 股核心沪深指数 market filter
-_AINDEX_CLIST_FS = "m:1+s:2,m:0+t:5"
+_ASHARE_CLIST_FS = ASHARE_CLIST_FS
+_AINDEX_CLIST_FS = AINDEX_CLIST_FS
 
 _EM_FIELDS = "f2,f5,f6,f12,f13,f14,f15,f16,f17,f18,f31,f32,f124"
 
@@ -56,16 +56,6 @@ def to_em_secid(symbol: str) -> str:
     market, code = split_symbol(symbol)
     em_market = "1" if market == "sh" else "0"
     return f"{em_market}.{code}"
-
-
-def from_em_market_code(market_id: Any, code: str) -> str:
-    """将东财 (f13 市场号, f12 代码) 还原为标准代码，区分深市与北交所。"""
-    clean_code = str(code).strip()
-    if str(market_id) == "1":
-        return f"sh.{clean_code}"
-    if clean_code.startswith(("4", "8", "92")):
-        return f"bj.{clean_code}"
-    return f"sz.{clean_code}"
 
 
 class _EastMoneyBaseProvider(BaseAsyncHttpProvider[TFrame]):

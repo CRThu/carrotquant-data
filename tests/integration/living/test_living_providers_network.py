@@ -18,8 +18,10 @@ from cq.data.living.model.frame import AIndexSnapshotFrame, AShareSnapshotFrame
 from cq.data.living.provider import (
     EastMoneyIndexProvider,
     LivingProviderRegistry,
-    SinaAShareProvider,
-    SinaIndexProvider,
+)
+from cq.data.living.symbols.sources.sina import (
+    SinaAShareSymbolSource,
+    SinaIndexSymbolSource,
 )
 
 pytestmark = pytest.mark.network
@@ -121,15 +123,15 @@ async def test_live_full_batch_capacity_and_cross_source_index_consistency():
 @pytest.mark.asyncio
 async def test_live_sina_today_symbol_discovery():
     """验证新浪今日在市股票与指数全量代码发现 (<2s)"""
-    async with SinaAShareProvider() as p_stock:
-        stock_syms = await p_stock.get_all_symbols()
+    async with SinaAShareSymbolSource() as s_stock:
+        stock_syms = await s_stock.fetch_symbols()
         assert len(stock_syms) >= 5000
         assert "sh.600000" in stock_syms
         assert "sz.000001" in stock_syms
         assert any(s.startswith("bj.") for s in stock_syms)
 
-    async with SinaIndexProvider() as p_idx:
-        idx_syms = await p_idx.get_all_symbols()
+    async with SinaIndexSymbolSource() as s_idx:
+        idx_syms = await s_idx.fetch_symbols()
         assert len(idx_syms) >= 400
         assert "sh.000001" in idx_syms
 

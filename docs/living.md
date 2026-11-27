@@ -318,10 +318,8 @@ data/living/parquet/
 │       └── month=11/
 │           └── data.parquet
 │
-└── ashare.concept/                              # fields：保留 config/*.json 缓存，同时按月归档历史截面
-    └── year=2026/
-        └── month=11/
-            └── data.parquet
+└── ashare.concept/                              # fields：保留 config/*.json 缓存，磁盘平铺全量覆盖最新截面
+    └── data.parquet
 ```
 
 1. **盘中微批暂存 (Intraday Staging)**：
@@ -330,8 +328,9 @@ data/living/parquet/
 2. **盘后原子归档与启动自愈 (EOD Compaction & Auto-Heal)**：
    * 到达 `flush.archive`（默认 15:05），后台复用 `ParquetStorage.finalize()` 按 100 标的流式分桶合并当日分块，以 `["symbol", "timestamp"]` 排序去重、ZSTD Level 7 原子替换生成 `data.parquet` 并更新 `metadata.json`，校验后自动清除 `.staging/`；
    * 若盘中异常崩溃导致遗留未归档的 `.staging/`，下次 `cqdata living run` 启动准备阶段会自动扫描并合并归档，无需手工介入；
-3. **每日事件表与维度表月度归档**：
-   * `events` 与 `fields` 数据量小，每日拉取成功后按 `year=YYYY/month=MM/data.parquet` 月度分区增量合并（按 `trade_date` 幂等覆盖当日），同时保留 `config/*.json` 轻量缓存以供快速启动。
+3. **每日事件表与维度表差异化落盘**：
+   * `events`（龙虎榜、机构买卖）按 `year=YYYY/month=MM/data.parquet` 月度分区增量合并（按 `trade_date` 幂等覆盖当日，累积月度历史）；
+   * `fields`（概念/行业板块成分股）按 `{table}/data.parquet` 平铺全量覆盖（`mode="overwrite"`），仅保留最新一版完整截面（保留 `trade_date` 字段标记快照日期），同时保留 `config/*.json` 轻量缓存。
 4. **无缝接入 `DataReader` 与 SDK**：
    * 归档后可通过 `DataReader(data_dir="data/living").read_series("ashare.snapshot")` / `read_events("ashare.dragon_tiger")` 直接查询，或设置 `cq.data.settings.data_dir = "data/living"` 后调用 `cq.data.read("ashare.snapshot")`。
 

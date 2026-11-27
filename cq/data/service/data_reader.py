@@ -12,7 +12,12 @@ import polars as pl
 
 from cq.data.config import settings
 from cq.data.service.metadata_manager import MetadataManager
-from cq.data.provider.provider_manager import ProviderManager
+from cq.data.service.metadata_reader import resolve_table_category
+from cq.data.storage.metadata import (
+    detect_table_format,
+    parse_polars_schema,
+    resolve_parquet_scan_source,
+)
 from cq.data.storage.storage_factory import StorageFactory
 from cq.data.utils.time_utils import parse_date_to_ts, align_to_day_end
 
@@ -35,32 +40,11 @@ class DataReader:
 
     def _determine_format(self, table_id: str, requested_format: str) -> str:
         """确定实际使用的存储格式。如果 requested_format 为 'auto'，优先选 parquet，其次选 csv。"""
-        if requested_format != "auto":
-            return requested_format.lower()
-
-        # 检查 parquet
-        parquet_dir = self.data_dir / "parquet" / table_id
-        if parquet_dir.exists() and (self.meta_mgr._get_metadata_path(table_id, "parquet").exists() or any(parquet_dir.glob("**/*"))):
-            return "parquet"
-
-        # 检查 csv
-        csv_dir = self.data_dir / "csv" / table_id
-        if csv_dir.exists() and (self.meta_mgr._get_metadata_path(table_id, "csv").exists() or any(csv_dir.glob("**/*"))):
-            return "csv"
-
-        return "parquet"
+        return detect_table_format(self.data_dir, table_id, requested_format)
 
     def _get_table_category(self, table_id: str, fmt: str) -> str:
         """从元数据或 ProviderManager 推断数据集类别 (timeseries 或 event)"""
-        metadata = self.meta_mgr.load(table_id, fmt)
-        if "category" in metadata:
-            return metadata["category"]
-
-        try:
-            provider = ProviderManager().get_provider(table_id)
-            return provider.get_table_category(table_id)
-        except Exception:
-            return "timeseries"
+        return resolve_table_category(self.data_dir, table_id, fmt)
 
     def _apply_column_selection(self, df: pl.DataFrame, columns: Optional[Union[str, List[str]]]) -> pl.DataFrame:
         """按需进行列投影选择 (只选择指定的列返回)"""
@@ -145,29 +129,11 @@ class DataReader:
         table_id: str,
         metadata: Optional[dict] = None,
     ) -> Optional[str]:
-        """
-        确定 Parquet 扫描的数据源路径或通配符 Pattern。
-        根据 layout 与 partition 直接构造，0 冗余 I/O，0 日期推导算术。
-        """
+        """确定 Parquet 扫描的数据源路径或通配符 Pattern。"""
         table_dir = self.data_dir / "parquet" / table_id
-        if not table_dir.exists():
-            return None
-
         if metadata is None:
             metadata = self.meta_mgr.load(table_id, "parquet")
-
-        # 1. 平铺模式
-        if (metadata and metadata.get("layout") == "flat") or (table_dir / "data.parquet").exists():
-            flat_file = table_dir / "data.parquet"
-            return str(flat_file) if flat_file.exists() else None
-
-        # 2. Hive 分区模式 (依据 partition 决定通配层级，无元数据时兜底探测物理)
-        partition = metadata.get("partition") if metadata else None
-        if partition == "day" or (partition not in ("month", "year") and any(table_dir.glob("year=*/month=*/day=*"))):
-            return str(table_dir / "year=*" / "month=*" / "day=*" / "data.parquet")
-        if partition == "month" or (partition not in ("day", "year") and any(table_dir.glob("year=*/month=*"))):
-            return str(table_dir / "year=*" / "month=*" / "data.parquet")
-        return str(table_dir / "year=*" / "data.parquet")
+        return resolve_parquet_scan_source(table_dir, metadata=metadata)
 
     def _read_data(
         self,
@@ -210,14 +176,7 @@ class DataReader:
             # Schema 显式强类型对齐
             polars_schema = None
             if metadata and (schema_dict := metadata.get("schema")):
-                type_map = {
-                    "Int64": pl.Int64, "Float64": pl.Float64, "String": pl.String,
-                    "Boolean": pl.Boolean, "Date": pl.Date, "Datetime": pl.Datetime
-                }
-                polars_schema = {
-                    col: pl.Datetime if dtype_str.startswith("Datetime") else type_map.get(dtype_str, pl.String)
-                    for col, dtype_str in schema_dict.items()
-                }
+                polars_schema = parse_polars_schema(schema_dict)
 
             try:
                 q = pl.scan_parquet(source, schema=polars_schema)

@@ -6,6 +6,7 @@ from .task_planner import TaskPlanner
 from ..provider.provider_manager import ProviderManager
 from .metadata_manager import MetadataManager
 from ..utils.time_utils import ts_to_iso, ts_to_str
+from ..storage.metadata import detect_parquet_layout, refresh_metadata_from_storage
 from ..storage.storage_factory import StorageFactory
 from ..config.settings import settings
 from .sync_tracker import sync_tracker
@@ -101,18 +102,12 @@ class SyncManager:
                 effective_partition = partition.lower()
             else:
                 old_meta = self.metadata_mgr.load(table_id, "parquet")
-                if old_meta and old_meta.get("partition") and old_meta.get("partition") not in ("none", "auto"):
-                    effective_partition = old_meta.get("partition")
+                _, detected = detect_parquet_layout(Path(self.data_dir) / "parquet" / table_id, old_meta)
+                if detected in ("day", "month", "year"):
+                    effective_partition = detected
                 else:
-                    # 探测物理磁盘是否存在既有分区布局 (兼容历史存量表及 metadata 无 partition 字段场景)
-                    table_pq_dir = Path(self.data_dir) / "parquet" / table_id
-                    if any(table_pq_dir.glob("year=*/month=*/*.parquet")) or any(table_pq_dir.glob("year=*/month=*")):
-                        effective_partition = "month"
-                    elif any(table_pq_dir.glob("year=*/data.parquet")):
-                        effective_partition = "year"
-                    else:
-                        is_high_freq = any(f in table_id for f in (".1m.", ".5m.", ".tick."))
-                        effective_partition = "month" if is_high_freq else "year"
+                    is_high_freq = any(f in table_id for f in (".1m.", ".5m.", ".tick."))
+                    effective_partition = "month" if is_high_freq else "year"
 
             # 2. 获取驱动与类别
             provider = self.provider_mgr.get_provider(table_id, **(provider_kwargs or {}))
@@ -256,107 +251,28 @@ class SyncManager:
             raise err
 
     def _update_metadata(self, table_id: str, format: str, storage: Any, last_success_df: pl.DataFrame, data_written: bool, force_refresh: bool):
-        """
-        执行物理巡检并更新元数据
-        """
+        """执行物理巡检并更新元数据"""
         logger.info(f"[*] Updating metadata for {table_id} ({format})...")
-        
-        # 1. 基础物理统计 (低 IO)
-        total_bars = storage.get_total_bars(table_id)
-        start_ts, end_ts = storage.get_global_time_range(table_id)
-        
-        # 2. 元数据加载
         old_metadata = self.metadata_mgr.load(table_id, format)
-        
-        # 3. 如果物理巡检结果为 0，且无元数据或已存在元数据时，执行静默拦截逻辑
-        if total_bars == 0:
-            if not old_metadata:
-                # 场景 A（初次同步）：若本地无 metadata.json，直接记录 logger.warning 并 return
-                logger.warning(f"[!] No data found for {table_id} | {format} on disk. Skipping metadata creation.")
-                return
-            else:
-                # 场景 B（增量同步）：若本地已有元数据，直接 return，不更新现有 JSON 文件
-                logger.debug(f"[*] Total bars is 0, but metadata already exists for {table_id} | {format}. Keeping existing metadata.")
-                return
-
-        # 4. 物理库存变更判定：仅在数据有新增、强制刷新或元数据不存在时才落盘
         if not data_written and old_metadata and not force_refresh:
             logger.debug(f"[*] No new data written and metadata exists for {table_id} | {format}. Skipping metadata update.")
             return
 
-        # 5. Schema 提取
-        schema_dict = old_metadata.get("schema", {}) if old_metadata else {}
-        if last_success_df is not None:
-            schema_dict = {k: str(v) for k, v in last_success_df.schema.items()}
-        elif not schema_dict:
-            try:
-                table_path = Path(self.data_dir) / format / table_id
-                sample_pqs = list(table_path.glob("year=*/data.parquet")) + list(table_path.glob("data.parquet"))
-                if sample_pqs:
-                    s_schema = pl.scan_parquet(str(sample_pqs[0])).collect_schema()
-                    schema_dict = {k: str(v) for k, v in s_schema.items()}
-            except Exception:
-                pass
-        
-        # 6. 根据 category 分类构建统计结构
-        category = storage.category
-        
-        # 动态判断 layout：平铺文件存在时为 "flat"，否则为 "hive"
-        table_path = Path(self.data_dir) / format / table_id
-        flat_csv = table_path / "data.csv"
-        flat_pq = table_path / "data.parquet"
-        layout = "flat" if flat_csv.exists() or flat_pq.exists() else "hive"
-        
-        now_ms = int(time.time() * 1000)
-        updated_at_str = ts_to_iso(now_ms)
-
-        # 规范化 partition 元信息：平铺布局权威为 "none"，Hive 布局直接遵循实际执行落盘的 storage.partition
-        effective_meta_partition = "none" if layout == "flat" else storage.partition
-
-        # 补充存储元信息（平铺在第一级）
-        metadata = {
-            "table_id": table_id,
-            "category": category,
-            "format": format,
-            "partition": effective_meta_partition,
-            "layout": layout,
-            "schema": schema_dict,
-            "statistics": {} # 稍后填充
-        }
-
-        if category == "timeseries":
-            # TS 类别：补齐所有元数据字段（高 IO 扫描）
-            all_symbols = storage.get_all_symbols(table_id)
-            unique_tss = storage.get_unique_timestamps(table_id)
-            metadata["statistics"] = {
-                "updated_at": updated_at_str,
-                "start_timestamp": start_ts,
-                "end_timestamp": end_ts,
-                "start_datetime": ts_to_iso(start_ts),
-                "end_datetime": ts_to_iso(end_ts),
-                "total_bars": total_bars,
-                "symbol_count": len(all_symbols),
-                "time_steps": len(unique_tss)
-            }
-        elif start_ts == 0 and end_ts == 0:
-            # 平铺模式（无 timestamp）：仅保留基础统计
-            metadata["statistics"] = {
-                "updated_at": updated_at_str,
-                "total_bars": total_bars
-            }
-        else:
-            # EV 类别：跳过全量扫描，仅保留基础统计 (0 IO 扫描)
-            metadata["statistics"] = {
-                "updated_at": updated_at_str,
-                "start_timestamp": start_ts,
-                "end_timestamp": end_ts,
-                "start_datetime": ts_to_iso(start_ts),
-                "end_datetime": ts_to_iso(end_ts),
-                "total_bars": total_bars
-            }
-
-        # 6. 原子化保存元数据
-        self.metadata_mgr.save(table_id, format, metadata)
+        updated = refresh_metadata_from_storage(
+            Path(self.data_dir),
+            table_id,
+            format,
+            storage,
+            category=storage.category,
+            df_hint=last_success_df,
+            meta_mgr=self.metadata_mgr,
+        )
+        if updated is None:
+            if not old_metadata:
+                logger.warning(f"[!] No data found for {table_id} | {format} on disk. Skipping metadata creation.")
+            else:
+                logger.debug(f"[*] Total bars is 0, but metadata already exists for {table_id} | {format}. Keeping existing metadata.")
+            return
         logger.info(f"[+] Metadata updated for {table_id} | {format}")
 
 

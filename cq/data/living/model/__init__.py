@@ -8,8 +8,10 @@ from .frame import (
     AShareSnapshotFrame,
     AIndexSnapshotFrame,
 )
+from .table import TableFetchResult
 
 __all__ = [
     "AShareSnapshotFrame",
     "AIndexSnapshotFrame",
+    "TableFetchResult",
 ]
