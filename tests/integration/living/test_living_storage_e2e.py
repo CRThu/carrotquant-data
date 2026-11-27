@@ -140,8 +140,16 @@ class _LocalTableSource(BaseTableSource):
 
 
 @pytest.mark.asyncio
-async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path):
+async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monkeypatch):
     """端到端验证 Living 采集/WS广播/微批归档/崩溃自愈与离线 SDK/REST/CLI 互通。"""
+    import cq.data.living.runtime as runtime_mod
+
+    class _FrozenIntradayDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 27, 14, 59, 30, tzinfo=tz)
+
+    monkeypatch.setattr(runtime_mod, "datetime", _FrozenIntradayDatetime)
     ts_active = int(datetime(2026, 11, 27, 14, 59, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
     ts_suspended = int(datetime(2026, 11, 25, 15, 0, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
 
