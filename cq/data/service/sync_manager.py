@@ -10,7 +10,7 @@ from ..storage.metadata import detect_parquet_layout, refresh_metadata_from_stor
 from ..storage.storage_factory import StorageFactory
 from ..config.settings import settings
 from .sync_tracker import sync_tracker
-from typing import Any
+from typing import Any, Optional
 
 class SyncManager:
     """

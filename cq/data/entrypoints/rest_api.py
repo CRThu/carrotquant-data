@@ -68,7 +68,7 @@ class SPAStaticFiles(StaticFiles):
 
 
 # 初始化全系统 Loguru 日志，挂载 LogBroadcaster.sink 供 SSE 日志流使用
-setup_logger()
+setup_logger(log_level=settings.log_level, log_dir=settings.log_dir)
 
 app = FastAPI(title="CarrotQuant.Data REST API", version=__version__)
 

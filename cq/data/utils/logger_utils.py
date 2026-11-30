@@ -93,17 +93,12 @@ def setup_logger(
     配置 loguru 日志，同时输出到控制台和文件，并挂载 LogBroadcaster。
 
     Args:
-        log_level: 日志级别 (如 'INFO', 'DEBUG')，若为 None 从 settings 读取
+        log_level: 日志级别 (如 'INFO', 'DEBUG')，默认 'INFO'
         log_file_prefix: 日志文件前缀
-        log_dir: 日志目录，若为 None 从 settings 读取
+        log_dir: 日志目录，默认 'logs'
     """
-    from cq.data.config.settings import settings
-
-    if log_level is None:
-        log_level = getattr(settings, "log_level", "INFO")
-
-    if log_dir is None:
-        log_dir = getattr(settings, "log_dir", "logs")
+    log_level = (log_level or "INFO").upper()
+    log_dir = log_dir or "logs"
 
     log_dir_path = Path(log_dir)
     if not log_dir_path.is_absolute():
