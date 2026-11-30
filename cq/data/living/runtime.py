@@ -575,8 +575,8 @@ class LivingRuntime:
             self.runners[stream.table] = runner
 
         for kind, items, src_factory in (
-            ("event", selected_events, self._event_source_factory),
-            ("field", selected_fields, self._field_source_factory),
+            ("events", selected_events, self._event_source_factory),
+            ("fields", selected_fields, self._field_source_factory),
         ):
             for cfg in items:
                 cal_service = self._get_or_create_calendar(cfg.calendar)
@@ -755,7 +755,7 @@ class LivingRuntime:
 
         for table, scheduled_runner in self.scheduled_runners.items():
             st = scheduled_runner.get_status()
-            if scheduled_runner.kind == "event":
+            if scheduled_runner.kind == "events":
                 events_status[table] = st
             else:
                 fields_status[table] = st

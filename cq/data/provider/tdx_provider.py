@@ -25,6 +25,7 @@ import polars as pl
 from loguru import logger
 
 from cq.data.provider.base import BaseProvider
+from cq.data.provider.provider_manager import register_provider, register_table
 from cq.data.provider.data_cleaner import DataCleaner
 from cq.data.provider.tdx_utils import (
     discover_tdx_symbols_from_local,
@@ -38,17 +39,19 @@ from cq.data.provider.tdx_utils import (
 from cq.data.utils.time_utils import ts_to_str
 
 
+@register_provider(
+    "tdx",
+    name="通达信",
+    description="通达信本地 vipdoc 与在线 TCP 多周期行情数据源",
+)
+@register_table("ashare.kline.1d.raw", category="timeseries", name="A股日线 (不复权)", description="本地 vipdoc 或在线日线数据")
+@register_table("ashare.kline.5m.raw", category="timeseries", name="A股5分钟 (不复权)", description="本地 vipdoc 或在线 5 分钟线数据")
+@register_table("ashare.kline.1m.raw", category="timeseries", name="A股1分钟 (不复权)", description="本地 vipdoc 或在线 1 分钟超高频数据")
+@register_table("aindex.kline.1d.raw", category="timeseries", name="指数日线 (不复权)", description="大盘与主要指数日线数据")
+@register_table("aindex.kline.5m.raw", category="timeseries", name="指数5分钟 (不复权)", description="大盘与主要指数 5 分钟线数据")
+@register_table("aindex.kline.1m.raw", category="timeseries", name="指数1分钟 (不复权)", description="大盘与主要指数 1 分钟线数据")
 class TDXProvider(BaseProvider):
     """通达信数据源驱动，支持 local (vipdoc) 和 online (tdxpy TCP) 两种模式。"""
-
-    _SUPPORTED_TABLE_MAP: dict[str, str] = {
-        "ashare.kline.1d.raw.tdx": "timeseries",
-        "ashare.kline.5m.raw.tdx": "timeseries",
-        "ashare.kline.1m.raw.tdx": "timeseries",
-        "aindex.kline.1d.raw.tdx": "timeseries",
-        "aindex.kline.5m.raw.tdx": "timeseries",
-        "aindex.kline.1m.raw.tdx": "timeseries",
-    }
 
     def __init__(
         self,
@@ -63,17 +66,6 @@ class TDXProvider(BaseProvider):
         """
         self._mode = mode
         self._vipdoc_dir = Path(vipdoc_dir)
-
-    def get_supported_tables(self) -> list[str]:
-        return list(self._SUPPORTED_TABLE_MAP.keys())
-
-    def get_table_category(self, table_id: str) -> str:
-        if table_id not in self._SUPPORTED_TABLE_MAP:
-            raise ValueError(f"Table '{table_id}' is not supported by TDXProvider.")
-        return self._SUPPORTED_TABLE_MAP[table_id]
-
-    def get_sort_keys(self, table_id: str) -> list[str]:
-        return ["timestamp"]
 
     def get_all_symbols(self, table_id: str) -> list[str]:
         if table_id not in self.get_supported_tables():

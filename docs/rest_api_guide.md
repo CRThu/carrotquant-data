@@ -103,8 +103,8 @@ curl -X GET "http://127.0.0.1:8000/api/v1/health"
   "tables": [
     { "table_id": "ashare.kline.1d.raw.baostock", "category": "timeseries" },
     { "table_id": "ashare.kline.5m.raw.tdx", "category": "timeseries" },
-    { "table_id": "ashare.concept.eastmoney", "category": "event" },
-    { "table_id": "ashare.adj_factor.baostock", "category": "event" }
+    { "table_id": "ashare.concept.eastmoney", "category": "fields" },
+    { "table_id": "ashare.adj_factor.baostock", "category": "events" }
   ],
   "total": 4
 }

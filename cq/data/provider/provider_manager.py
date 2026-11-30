@@ -1,20 +1,104 @@
-from typing import Dict, Union, Type, Optional, Callable, Any
-from cq.data.provider.base import BaseProvider
-from cq.data.provider.baostock_provider import BaostockProvider
-from cq.data.provider.eastmoney_provider import EastMoneyProvider
-from cq.data.provider.tdx_provider import TDXProvider
-from cq.data.provider.stockdb import StockDBProvider
-from cq.data.config.settings import settings
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Type, Union
+
+from cq.data.provider.base import BaseProvider, SourceSpec, TableSpec, VALID_CATEGORIES
+
+
+def _normalize_table_spec(source: str, entry: Union[TableSpec, Dict[str, Any], str]) -> TableSpec:
+    """将装饰器传入的多种表定义格式统一归一化为 TableSpec。"""
+    if isinstance(entry, TableSpec):
+        raw_id = entry.table_id
+        table_id = raw_id if raw_id.endswith(f".{source}") else f"{raw_id}.{source}"
+        return TableSpec(
+            table_id=table_id,
+            category=entry.category,
+            source=source,
+            sort_keys=entry.sort_keys,
+            name=entry.name,
+            description=entry.description,
+        )
+
+    if isinstance(entry, str):
+        table_id = entry if entry.endswith(f".{source}") else f"{entry}.{source}"
+        return TableSpec(
+            table_id=table_id,
+            category="timeseries",
+            source=source,
+            sort_keys=("timestamp",),
+        )
+
+    if isinstance(entry, dict):
+        raw_id = entry.get("table_id") or entry.get("table")
+        if not raw_id or not isinstance(raw_id, str):
+            raise ValueError(f"Table spec dict must contain 'table' or 'table_id': {entry}")
+        table_id = raw_id if raw_id.endswith(f".{source}") else f"{raw_id}.{source}"
+        category = str(entry.get("category", "timeseries")).lower()
+        if category not in VALID_CATEGORIES:
+            raise ValueError(
+                f"Invalid category '{category}' for table '{table_id}'. "
+                f"Must be one of {sorted(VALID_CATEGORIES)}."
+            )
+        default_sort = ("timestamp",) if category == "timeseries" else ("timestamp", "symbol")
+        raw_sort = entry.get("sort_keys")
+        sort_keys: Tuple[str, ...] = tuple(raw_sort) if raw_sort is not None else default_sort
+        description = str(entry.get("description") or entry.get("desc") or "")
+        return TableSpec(
+            table_id=table_id,
+            category=category,
+            source=source,
+            sort_keys=sort_keys,
+            name=str(entry.get("name", "")),
+            description=description,
+        )
+
+    raise TypeError(f"Unsupported table spec entry type: {type(entry).__name__}")
+
+
+def register_table(
+    table: str,
+    *,
+    category: str = "timeseries",
+    sort_keys: Optional[Iterable[str]] = None,
+    name: str = "",
+    description: str = "",
+    desc: str = "",
+) -> Callable[[Type[BaseProvider]], Type[BaseProvider]]:
+    """
+    类装饰器：为离线 Provider 声明单张支持的数据表。
+    需配合顶层 @register_provider(...) 使用；支持在同一个类上叠加多行 @register_table(...)。
+    """
+    resolved_desc = description or desc
+
+    def decorator(provider_cls: Type[BaseProvider]) -> Type[BaseProvider]:
+        pending = provider_cls.__dict__.get("_PENDING_TABLES")
+        if pending is None:
+            pending = []
+            provider_cls._PENDING_TABLES = pending
+        # Python 装饰器自底向上执行，使用头插以保留从上到下的声明顺序
+        pending.insert(
+            0,
+            {
+                "table": table,
+                "category": category,
+                "sort_keys": list(sort_keys) if sort_keys is not None else None,
+                "name": name,
+                "description": resolved_desc,
+            },
+        )
+        return provider_cls
+
+    return decorator
 
 
 class ProviderManager:
     """
-    驱动管理器，负责驱动的实例化、注册与缓存
+    驱动管理器，负责离线数据源与表规格的统一注册、实例化与缓存。
     """
-    
+
     _instance = None
     _providers: Dict[str, BaseProvider] = {}
-    _custom_providers: Dict[str, Union[BaseProvider, Type[BaseProvider]]] = {}
+    _registry: Dict[str, Union[BaseProvider, Type[BaseProvider]]] = {}
+    _source_specs: Dict[str, SourceSpec] = {}
+    _table_specs: Dict[str, TableSpec] = {}
 
     def __new__(cls):
         if cls._instance is None:
@@ -23,94 +107,126 @@ class ProviderManager:
 
     @classmethod
     def register_provider(
-        cls, 
-        source: str, 
-        provider: Optional[Union[BaseProvider, Type[BaseProvider]]] = None
+        cls,
+        source: str,
+        provider: Optional[Union[BaseProvider, Type[BaseProvider]]] = None,
+        *,
+        name: str = "",
+        description: str = "",
+        desc: str = "",
+        tables: Optional[Iterable[Union[TableSpec, Dict[str, Any], str]]] = None,
     ) -> Union[Any, Callable]:
         """
-        注册自定义数据源驱动 (支持普通调用与类装饰器两种模式)
-        
-        Args:
-            source: 数据源标识符 (如 'my_source' 或 table_id 末段)
-            provider: BaseProvider 实例或子类 (若为 None 则返回类装饰器)
+        注册数据源驱动及支持的表清单 (支持普通调用与类装饰器两种模式，可配合 @register_table 叠加使用)。
 
-        Returns:
-            注册的 Provider (普通调用模式) 或 装饰器闭包函数 (装饰器模式)
+        Args:
+            source: 数据源标识符 (如 'baostock' 或 table_id 末段)
+            provider: BaseProvider 实例或子类 (若为 None 则返回类装饰器)
+            name: 数据源显示名称
+            description: 数据源描述
+            tables: 该数据源支持的表定义列表 (可选，与类上 @register_table 声明合并)
         """
         if not source or not isinstance(source, str):
             raise ValueError("source must be a non-empty string.")
 
+        resolved_desc = description or desc
+
+        def _bind(target: Union[BaseProvider, Type[BaseProvider]]):
+            cls._registry[source] = target
+            cls._providers.pop(source, None)
+            cls._source_specs[source] = SourceSpec(
+                source=source,
+                name=name or source,
+                description=resolved_desc,
+            )
+
+            # 清理该 source 旧表规格，避免重复注册残留
+            for tid in [k for k, spec in cls._table_specs.items() if spec.source == source]:
+                del cls._table_specs[tid]
+
+            pending_entries: List[Union[TableSpec, Dict[str, Any], str]] = []
+            if isinstance(target, type) and "_PENDING_TABLES" in target.__dict__:
+                pending_entries.extend(target.__dict__["_PENDING_TABLES"])
+                target._PENDING_TABLES = []
+            if tables is not None:
+                pending_entries.extend(tables)
+
+            if pending_entries:
+                spec_map: Dict[str, TableSpec] = {}
+                for item in pending_entries:
+                    spec = _normalize_table_spec(source, item)
+                    spec_map[spec.table_id] = spec
+                    cls._table_specs[spec.table_id] = spec
+                target._REGISTERED_SOURCE = source
+                target._REGISTERED_TABLES = spec_map
+            else:
+                existing_tables = getattr(target, "_REGISTERED_TABLES", None)
+                if isinstance(existing_tables, dict) and existing_tables:
+                    for tid, spec in existing_tables.items():
+                        cls._table_specs[tid] = spec
+            return target
+
         if provider is None:
             def decorator(provider_cls: Union[BaseProvider, Type[BaseProvider]]):
-                cls._custom_providers[source] = provider_cls
-                if source in cls._providers:
-                    del cls._providers[source]
-                return provider_cls
+                return _bind(provider_cls)
             return decorator
 
-        cls._custom_providers[source] = provider
-        if source in cls._providers:
-            del cls._providers[source]
-        return provider
+        return _bind(provider)
 
     def get_provider(self, table_id: str, **kwargs) -> BaseProvider:
         """
-        根据 table_id 获取对应的 Provider
-
-        table_id 格式: {market}.{category}.{freq}.{adj}.{source}
-        例如: ashare.kline.1d.adj.baostock
-
-        kwargs: 传递给 Provider 构造函数的额外参数 (如 TDXProvider 的 mode, vipdoc_dir)
+        根据 table_id 获取对应的 Provider。
+        table_id 末段为 source 标识符 (如 ashare.kline.1d.adj.baostock -> baostock)。
         """
-        source = table_id.split('.')[-1]
-        
-        if source in self._custom_providers:
-            custom = self._custom_providers[source]
-            if isinstance(custom, type):
-                self._providers[source] = custom(**kwargs)
-            else:
-                self._providers[source] = custom
+        source = table_id.split(".")[-1]
+        if source not in self._registry:
+            raise ValueError(f"Unsupported data source: {source}")
+
+        target = self._registry[source]
+        if isinstance(target, type):
+            if kwargs or source not in self._providers:
+                self._providers[source] = target(**kwargs)
             return self._providers[source]
 
-        if source not in self._providers:
-            if source == 'baostock':
-                self._providers[source] = BaostockProvider()
-            elif source == 'eastmoney':
-                self._providers[source] = EastMoneyProvider()
-            elif source == 'tdx':
-                self._providers[source] = TDXProvider(**kwargs)
-            elif source == 'stockdb':
-                self._providers[source] = StockDBProvider(**kwargs)
-            else:
-                raise ValueError(f"Unsupported data source: {source}")
-                
-        return self._providers[source]
+        self._providers[source] = target
+        return target
 
     @classmethod
-    def get_all_sources(cls) -> list[str]:
-        """获取所有内置及自定义已注册的数据源标识符列表"""
-        builtin = ["baostock", "eastmoney", "tdx", "stockdb"]
-        custom = list(cls._custom_providers.keys())
-        seen = set()
-        result = []
-        for s in builtin + custom:
-            if s not in seen:
-                seen.add(s)
-                result.append(s)
-        return result
+    def get_all_sources(cls) -> List[str]:
+        """获取所有已注册的数据源标识符列表。"""
+        return list(cls._registry.keys())
 
-    def get_sources_for_prefix(self, prefix: str) -> list[str]:
-        """根据表 ID 前缀 (如 'ashare.kline') 探查所有支持该类数据的数据源标识符"""
-        matching_sources = []
-        for src in self.get_all_sources():
-            try:
-                prov = self._providers.get(src)
-                if prov is None:
-                    prov = self.get_provider(f"probe.{src}")
-                tables = prov.get_supported_tables()
-                if any(t.startswith(prefix + ".") or t == prefix for t in tables):
-                    matching_sources.append(src)
-            except Exception:
-                continue
+    @classmethod
+    def get_source_spec(cls, source: str) -> Optional[SourceSpec]:
+        """从注册表查询指定 source 的 SourceSpec。"""
+        return cls._source_specs.get(source)
+
+    @classmethod
+    def list_source_specs(cls) -> List[SourceSpec]:
+        """列出所有已注册数据源的 SourceSpec。"""
+        return list(cls._source_specs.values())
+
+    @classmethod
+    def get_table_spec(cls, table_id: str) -> Optional[TableSpec]:
+        """从注册表查询指定 table_id 的 TableSpec。"""
+        return cls._table_specs.get(table_id)
+
+    @classmethod
+    def list_table_specs(cls, source: Optional[str] = None) -> List[TableSpec]:
+        """列出所有已注册的表规格，可选按 source 过滤。"""
+        specs = list(cls._table_specs.values())
+        if source is not None:
+            specs = [s for s in specs if s.source == source]
+        return specs
+
+    def get_sources_for_prefix(self, prefix: str) -> List[str]:
+        """根据表 ID 前缀 (如 'ashare.kline') 从注册表探查所有支持该类数据的数据源标识符。"""
+        matching_sources = {
+            spec.source
+            for spec in self._table_specs.values()
+            if spec.table_id.startswith(prefix + ".") or spec.table_id == prefix
+        }
         return sorted(matching_sources)
 
+
+register_provider = ProviderManager.register_provider

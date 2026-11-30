@@ -67,17 +67,17 @@ def test_detect_parquet_layout_and_scan_source(tmp_path: Path):
     t_day = base / "t.day"
     (t_day / "year=2026" / "month=11" / "day=27").mkdir(parents=True)
     assert detect_parquet_layout(t_day) == ("hive", "day")
-    assert resolve_parquet_scan_source(t_day).replace("\\", "/").endswith("year=*/month=*/day=*/data.parquet")
+    assert resolve_parquet_scan_source(t_day).replace("\\", "/").endswith("year=*/month=*/day=*/*.parquet")
 
     t_month = base / "t.month"
     (t_month / "year=2026" / "month=11").mkdir(parents=True)
     assert detect_parquet_layout(t_month) == ("hive", "month")
-    assert resolve_parquet_scan_source(t_month).replace("\\", "/").endswith("year=*/month=*/data.parquet")
+    assert resolve_parquet_scan_source(t_month).replace("\\", "/").endswith("year=*/month=*/*.parquet")
 
     t_year = base / "t.year"
     (t_year / "year=2026").mkdir(parents=True)
     assert detect_parquet_layout(t_year) == ("hive", "year")
-    assert resolve_parquet_scan_source(t_year).replace("\\", "/").endswith("year=*/data.parquet")
+    assert resolve_parquet_scan_source(t_year).replace("\\", "/").endswith("year=*/*.parquet")
 
     # 4. ParquetStorage 与 DataReader 返回一致扫描路径，detect_table_format 准确识别格式
     assert ParquetStorage(data_dir=str(tmp_path)).resolve_scan_source("t.month") == DataReader(data_dir=tmp_path)._resolve_parquet_source("t.month")
@@ -112,7 +112,7 @@ def test_refresh_metadata_handles_monthly_schema_fallback(tmp_path: Path):
     assert refresh_metadata_from_storage(tmp_path, "nonexistent.table", "parquet", storage, category="timeseries") is None
 
     # 无 df_hint 时以磁盘 Parquet 列为准（自动淘汰 old_meta 遗留死列），同时保留全 Null 列类型
-    flat_storage = ParquetStorage(data_dir=str(tmp_path), category="event", format_suffix=True)
+    flat_storage = ParquetStorage(data_dir=str(tmp_path), category="fields", format_suffix=True)
     flat_dir = tmp_path / "ashare.flat_refresh.parquet"
     flat_dir.mkdir(parents=True, exist_ok=True)
     pl.DataFrame({"board_code": ["BK01"], "extra_rate": pl.Series([None], dtype=pl.Null)}).write_parquet(
@@ -126,12 +126,12 @@ def test_refresh_metadata_handles_monthly_schema_fallback(tmp_path: Path):
         "parquet",
         {
             "table_id": "ashare.flat_refresh",
-            "category": "event",
+            "category": "fields",
             "format": "parquet",
             "schema": {"board_code": "String", "extra_rate": "Float64", "removed_col": "Int64"},
         },
     )
-    refreshed = refresh_metadata_from_storage(tmp_path, "ashare.flat_refresh", "parquet", flat_storage, category="event")
+    refreshed = refresh_metadata_from_storage(tmp_path, "ashare.flat_refresh", "parquet", flat_storage, category="fields")
     assert refreshed is not None
     assert refreshed["layout"] == "flat"
     assert refreshed["schema"] == {"board_code": "String", "extra_rate": "Float64"}
@@ -160,3 +160,67 @@ def test_unidirectional_layer_imports():
     assert not any("scheduled" in m for m in _imported_modules("living/storage.py"))
     assert not any("living.provider.eastmoney" in m for m in _imported_modules("living/symbols/sources/eastmoney.py"))
     assert hasattr(ScheduledTableRunner, "timezone")
+
+
+def test_resolve_data_files_and_custom_filenames(tmp_path: Path):
+    """验证 Parquet/CSV 按扩展名扫描自定义文件名并排除 .staging/.tmp 等临时文件。"""
+    from cq.data.storage.csv_storage import CSVStorage
+    from cq.data.storage.metadata import resolve_data_files, resolve_scan_source, save_metadata
+
+    # 1. Flat Parquet 多文件与非 data.parquet 命名 + .staging/.tmp 排除
+    pq_dir = tmp_path / "custom.flat.pq.parquet"
+    pq_dir.mkdir(parents=True)
+    pl.DataFrame({"symbol": ["sh.600000"], "name": ["浦发"]}).write_parquet(pq_dir / "part-000.parquet")
+    pl.DataFrame({"symbol": ["sz.000001"], "name": ["平安"]}).write_parquet(pq_dir / "part-001.parquet")
+    (pq_dir / ".staging").mkdir()
+    pl.DataFrame({"symbol": ["bad"], "name": ["dirty"]}).write_parquet(pq_dir / ".staging" / "dirty.parquet")
+    (pq_dir / "temp.parquet.tmp").write_bytes(b"dirty")
+    save_metadata(
+        tmp_path,
+        "custom.flat.pq",
+        "parquet",
+        {
+            "table_id": "custom.flat.pq",
+            "category": "fields",
+            "format": "parquet",
+            "layout": "flat",
+            "partition": "none",
+            "schema": {"symbol": "String", "name": "String"},
+        },
+        format_suffix=True,
+    )
+
+    files = resolve_data_files(pq_dir, "parquet")
+    assert [f.name for f in files] == ["part-000.parquet", "part-001.parquet"]
+    scan_src = resolve_scan_source(pq_dir, "parquet")
+    assert scan_src is not None and scan_src.endswith("*.parquet")
+
+    df_read = DataReader(data_dir=tmp_path).read_events("custom.flat.pq")
+    assert len(df_read) == 2
+    assert set(df_read["symbol"].to_list()) == {"sh.600000", "sz.000001"}
+
+    pq_storage = ParquetStorage(data_dir=str(tmp_path), category="fields", format_suffix=True)
+    assert pq_storage.get_total_bars("custom.flat.pq") == 2
+
+    # 2. Flat CSV 自定义文件名 (custom_board.csv)
+    csv_dir = tmp_path / "custom.flat.csv.csv"
+    csv_dir.mkdir(parents=True)
+    pl.DataFrame({"board_code": ["BK01"], "symbol": ["sh.600000"]}).write_csv(csv_dir / "custom_board.csv")
+    (csv_dir / "wip.csv.tmp").write_text("board_code,symbol\nBAD,bad\n", encoding="utf-8")
+    save_metadata(
+        tmp_path,
+        "custom.flat.csv",
+        "csv",
+        {
+            "table_id": "custom.flat.csv",
+            "category": "fields",
+            "format": "csv",
+            "layout": "flat",
+            "partition": "none",
+            "schema": {"board_code": "String", "symbol": "String"},
+        },
+        format_suffix=True,
+    )
+    csv_storage = CSVStorage(data_dir=str(tmp_path), category="fields", format_suffix=True)
+    assert csv_storage.get_total_bars("custom.flat.csv") == 1
+    assert len(csv_storage.read_event("custom.flat.csv")) == 1

@@ -56,11 +56,25 @@ def test_write_and_register_provider_delegation():
     with patch("cq.data.provider.provider_manager.ProviderManager.register_provider") as mock_reg:
         mock_cls = MagicMock()
         python_api.register_provider("custom_src", mock_cls)
-        mock_reg.assert_called_with(source="custom_src", provider=mock_cls)
+        mock_reg.assert_called_with(
+            source="custom_src",
+            provider=mock_cls,
+            name="",
+            description="",
+            desc="",
+            tables=None,
+        )
 
     with patch("cq.data.provider.provider_manager.ProviderManager.register_provider", return_value=lambda cls: cls) as mock_reg_decor:
-        decorator = python_api.register_provider("custom_decor_src")
-        mock_reg_decor.assert_called_with(source="custom_decor_src", provider=None)
+        decorator = python_api.register_provider("custom_decor_src", tables=["t1"])
+        mock_reg_decor.assert_called_with(
+            source="custom_decor_src",
+            provider=None,
+            name="",
+            description="",
+            desc="",
+            tables=["t1"],
+        )
         assert callable(decorator)
 
 
@@ -68,11 +82,13 @@ def test_write_and_register_provider_delegation():
 def test_list_and_get_metadata_functions():
     """测试 list_* 与 get_* 元数据读取助手函数正确委托给 metadata_reader"""
     with patch("cq.data.service.metadata_reader.list_series_tables", return_value=["table1"]), \
-         patch("cq.data.service.metadata_reader.list_event_tables", return_value=["table2"]):
+         patch("cq.data.service.metadata_reader.list_event_tables", return_value=["table2"]), \
+         patch("cq.data.service.metadata_reader.list_field_tables", return_value=["table3"]):
         tables = python_api.list_tables()
-        assert len(tables) == 2
+        assert len(tables) == 3
         assert tables[0] == {"table_id": "table1", "category": "timeseries"}
-        assert tables[1] == {"table_id": "table2", "category": "event"}
+        assert tables[1] == {"table_id": "table2", "category": "events"}
+        assert tables[2] == {"table_id": "table3", "category": "fields"}
 
     with patch("cq.data.service.metadata_reader.list_formats", return_value=["parquet"]):
         assert python_api.list_formats("table1") == ["parquet"]

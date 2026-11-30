@@ -161,15 +161,15 @@ class TestProviderRegistration:
 class TestGetTableCategory:
     """测试 get_table_category 返回正确的类别。"""
 
-    @pytest.mark.parametrize("table_id", [
-        "ashare.concept.eastmoney",
-        "ashare.industry.eastmoney",
-        "ashare.dragon_tiger.eastmoney",
-        "ashare.inst_trade.eastmoney",
+    @pytest.mark.parametrize("table_id,expected_category", [
+        ("ashare.concept.eastmoney", "fields"),
+        ("ashare.industry.eastmoney", "fields"),
+        ("ashare.dragon_tiger.eastmoney", "events"),
+        ("ashare.inst_trade.eastmoney", "events"),
     ])
-    def test_all_tables_are_event(self, provider, table_id):
-        """所有东财 table_id 都应返回 'event' 类别。"""
-        assert provider.get_table_category(table_id) == "event"
+    def test_all_tables_category(self, provider, table_id, expected_category):
+        """验证东财 table_id 正确区分 fields 与 events 类别。"""
+        assert provider.get_table_category(table_id) == expected_category
 
 
 # ---------------------------------------------------------------------------

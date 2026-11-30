@@ -186,7 +186,7 @@ def test_cli_import_command(temp_data_dir):
         "import",
         str(sample_csv),
         "-t", "test.external.import",
-        "-c", "event",
+        "-c", "events",
         "-f", "parquet",
         "--data-dir", str(temp_data_dir)
     ])

@@ -48,7 +48,7 @@ def read(
     actual_fmt = reader._determine_format(table_id, format)
     category = reader._get_table_category(table_id, actual_fmt)
 
-    if category == "event":
+    if category in ("events", "fields"):
         return dr.read_events(
             table_id=table_id,
             symbols=symbols,
@@ -85,7 +85,7 @@ def write(
     Args:
         table_id: 数据表 ID (如 'my_factor' 或 'crypto.kline.1d.binance')
         df: 要写入的 Polars DataFrame
-        category: 数据集类别 ('timeseries' 或 'event')，默认为 'timeseries'
+        category: 数据集类别 ('timeseries'、'events' 或 'fields')，默认为 'timeseries'
         formats: 存储格式 ('parquet', 'csv' 或 ['parquet', 'csv'])
         mode: 写入模式 ('append' 或 'overwrite')
         sort_keys: 事件表排序字段列表
@@ -107,28 +107,50 @@ def write(
     )
 
 
-def register_provider(source: str, provider: Optional[Any] = None) -> Union[Any, Callable]:
+def register_provider(
+    source: str,
+    provider: Optional[Any] = None,
+    *,
+    name: str = "",
+    description: str = "",
+    desc: str = "",
+    tables: Optional[Any] = None,
+) -> Union[Any, Callable]:
     """
-    注册自定义数据源 Provider 驱动 (支持普通函数调用与类装饰器两种模式)。
-
-    示例 1 (类装饰器模式):
-        @cq.data.register_provider("stockdb")
-        class StockDBProvider(BaseProvider):
-            ...
-
-    示例 2 (普通函数调用模式):
-        cq.data.register_provider("stockdb", StockDBProvider)
-        # 或
-        cq.data.register_provider("stockdb", StockDBProvider())
-
-    Args:
-        source: 数据源标识 (table_id 末段，如 'stockdb')
-        provider: Provider 类或实例 (可选，若为 None 则返回类装饰器)
-
-    Returns:
-        注册的 Provider 类/实例 (普通模式) 或 装饰器闭包 (装饰器模式)
+    注册自定义数据源 Provider 驱动 (支持普通函数调用与类装饰器两种模式，支持声明数据源描述与 tables 清单)。
     """
-    return ProviderManager.register_provider(source=source, provider=provider)
+    return ProviderManager.register_provider(
+        source=source,
+        provider=provider,
+        name=name,
+        description=description,
+        desc=desc,
+        tables=tables,
+    )
+
+
+def register_table(
+    table: str,
+    *,
+    category: str = "timeseries",
+    sort_keys: Optional[List[str]] = None,
+    name: str = "",
+    description: str = "",
+    desc: str = "",
+) -> Callable:
+    """
+    类装饰器：为离线 Provider 声明单张支持的数据表（配合 @register_provider 使用）。
+    """
+    from cq.data.provider.provider_manager import register_table as _register_table
+
+    return _register_table(
+        table=table,
+        category=category,
+        sort_keys=sort_keys,
+        name=name,
+        description=description,
+        desc=desc,
+    )
 
 
 
@@ -149,13 +171,15 @@ def list_tables(format: str = "auto") -> List[Dict[str, str]]:
     列出本地已存在的所有数据表清单及分类信息 (平铺对象列表)
 
     Returns:
-        List[Dict[str, str]]: [{'table_id': '...', 'category': 'timeseries'|'event'}, ...]
+        List[Dict[str, str]]: [{'table_id': '...', 'category': 'timeseries'|'events'|'fields'}, ...]
     """
     series_tables = mr.list_series_tables(format=format)
     event_tables = mr.list_event_tables(format=format)
+    field_tables = mr.list_field_tables(format=format)
 
     tables = [{"table_id": tid, "category": "timeseries"} for tid in series_tables]
-    tables.extend([{"table_id": tid, "category": "event"} for tid in event_tables])
+    tables.extend([{"table_id": tid, "category": "events"} for tid in event_tables])
+    tables.extend([{"table_id": tid, "category": "fields"} for tid in field_tables])
     return tables
 
 

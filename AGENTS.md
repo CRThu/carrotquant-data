@@ -204,12 +204,12 @@ LivingRuntime & StreamRunner (异步多流调度协调器)
   - *0.01s 物理最早日期探针*：利用游标 `limit=1` 探查真实起始月份，智能剔除历史真空期；
   - *零空数据重试 (Zero retry_on_empty)*：查空即合法无数据，严禁无谓重试引发卡死假象。
 - **`DataCleaner`**: 统一时序标准化，生成 `timestamp` (Int64 ms) 与 `datetime` (ISO8601) 标准列。
-- **`ProviderManager`**: 单例工厂，根据 `table_id` 末段标识路由驱动。
+- **`ProviderManager`**: 统一注册表与单例工厂，按 `@register_provider(source, tables=[...])` 维护数据源与 `TableSpec`，根据 `table_id` 末段路由驱动。
 
 ### 4.5 持久化存储层 (Storage)
 - **`StorageManager` (ABC)**: 规范 `read_series`, `read_event`, `write_series`, `write_event`, `finalize`, `cleanup` 接口。
 - **`ParquetStorage`**: 采用“分片暂存 + 统一流式收敛”架构。原生支持年度分区（`partition="year"`）与月度 Hive 分区（`partition="month"`，路径 `year=YYYY/month=MM/data.parquet`）。批次写入直写 `.staging/` 独立分片（零读盘、零写放大）；全部批次完成后通过 `finalize()` 调度 Polars Lazy 计算图流式执行各分区去重、多列排序与原子替换；异常中断由 `cleanup()` 快速递归回滚清理未提交分片。
-- **`CSVStorage` / `DataMerger`**: TS 数据按 `[symbol, year]` 分片 CSV；EV 数据按 `[year]` 或平铺存储，基于 `DataMerger`（`unique keep='last'`）执行增量合并。
+- **`CSVStorage` / `DataMerger`**: `timeseries` 数据按 `[symbol, year]` 分片 CSV；`events` 按 `[year]` 分区、`fields` 平铺存储，基于 `DataMerger`（`unique keep='last'`）执行增量合并。
 
 ---
 
@@ -225,18 +225,19 @@ LivingRuntime & StreamRunner (异步多流调度协调器)
 | source | 数据源 (末段，路由依据) | `baostock`, `eastmoney`, `tdx`, `stockdb` |
 
 **主要注册表**:
-- `ashare.kline.1d.adj.baostock` / `ashare.kline.1d.raw.baostock` (TS)
-- `ashare.kline.5m.adj.baostock` / `ashare.kline.5m.raw.baostock` (TS)
-- `aindex.kline.1d.raw.baostock` (TS)
-- `ashare.adj_factor.baostock` (EV)
-- `ashare.concept.eastmoney` / `ashare.industry.eastmoney` / `ashare.dragon_tiger.eastmoney` / `ashare.inst_trade.eastmoney` (EV)
-- `ashare.kline.1d.raw.tdx` / `ashare.kline.5m.raw.tdx` / `ashare.kline.1m.raw.tdx` (TS)
-- `aindex.kline.1d.raw.tdx` / `aindex.kline.5m.raw.tdx` / `aindex.kline.1m.raw.tdx` (TS)
-- `ashare.kline.1m.raw.stockdb` / `ashare.kline.1d.raw.stockdb` (TS)
-- `ashare.adj_factor.stockdb` (EV)
-- `ashare.concept.stockdb` / `ashare.industry.stockdb` (EV)
-- `aetf.kline.1m.raw.stockdb` / `aetf.kline.1d.raw.stockdb` (TS)
-- `aetf.adj_factor.stockdb` (EV)
+- `ashare.kline.1d.adj.baostock` / `ashare.kline.1d.raw.baostock` (timeseries)
+- `ashare.kline.5m.adj.baostock` / `ashare.kline.5m.raw.baostock` (timeseries)
+- `aindex.kline.1d.raw.baostock` (timeseries)
+- `ashare.adj_factor.baostock` (events)
+- `ashare.concept.eastmoney` / `ashare.industry.eastmoney` (fields)
+- `ashare.dragon_tiger.eastmoney` / `ashare.inst_trade.eastmoney` (events)
+- `ashare.kline.1d.raw.tdx` / `ashare.kline.5m.raw.tdx` / `ashare.kline.1m.raw.tdx` (timeseries)
+- `aindex.kline.1d.raw.tdx` / `aindex.kline.5m.raw.tdx` / `aindex.kline.1m.raw.tdx` (timeseries)
+- `ashare.kline.1m.raw.stockdb` / `ashare.kline.1d.raw.stockdb` (timeseries)
+- `ashare.adj_factor.stockdb` (events)
+- `ashare.concept.stockdb` / `ashare.industry.stockdb` (fields)
+- `aetf.kline.1m.raw.stockdb` / `aetf.kline.1d.raw.stockdb` (timeseries)
+- `aetf.adj_factor.stockdb` (events)
 
 ---
 
@@ -248,14 +249,14 @@ LivingRuntime & StreamRunner (异步多流调度协调器)
 data/
 ├── offline/
 │   ├── {table_id}.csv/
-│   │   ├── year={yyyy}/{symbol}.csv            # TS (TimeSeries) 模式
-│   │   ├── year={yyyy}/data.csv                # EV (Event 有 timestamp) 模式
-│   │   ├── data.csv                            # EV (Event 无 timestamp) 平铺模式
+│   │   ├── year={yyyy}/{symbol}.csv            # timeseries 模式
+│   │   ├── year={yyyy}/data.csv                # events (有 timestamp) 模式
+│   │   ├── data.csv                            # fields (无 timestamp) 平铺模式
 │   │   └── metadata.json
 │   └── {table_id}.parquet/
-│       ├── year={yyyy}/data.parquet            # TS (年度分区) & EV (有 timestamp) 模式
-│       ├── year={yyyy}/month={mm}/data.parquet  # TS (月度分区，如 1m 高频) 模式
-│       ├── data.parquet                        # EV (无 timestamp) 平铺模式
+│       ├── year={yyyy}/data.parquet            # timeseries (年度分区) & events (有 timestamp) 模式
+│       ├── year={yyyy}/month={mm}/data.parquet  # timeseries (月度分区，如 1m 高频) 模式
+│       ├── data.parquet                        # fields (无 timestamp) 平铺模式
 │       └── metadata.json
 └── living/
     ├── .cache/                                 # 日历 / 标的池 / 维度表运行时缓存
@@ -271,19 +272,19 @@ data/
 
 | 数据类型 | CSV 路径 (离线) | Parquet 路径 (离线 / Living) |
 |:---|:---|:---|
-| TS 年度分区 | `offline/{table_id}.csv/year={yyyy}/{symbol}.csv` | `offline/{table_id}.parquet/year={yyyy}/data.parquet` |
-| TS 月度分区 | - | `offline/{table_id}.parquet/year={yyyy}/month={mm}/data.parquet` |
+| timeseries 年度分区 | `offline/{table_id}.csv/year={yyyy}/{symbol}.csv` | `offline/{table_id}.parquet/year={yyyy}/data.parquet` |
+| timeseries 月度分区 | - | `offline/{table_id}.parquet/year={yyyy}/month={mm}/data.parquet` |
 | Living 盘中微批暂存 | - | `living/{table_id}/year={yyyy}/month={mm}/day={dd}/.staging/*.parquet` |
-| EV 有 timestamp | `offline/{table_id}.csv/year={yyyy}/data.csv` | `offline/{table_id}.parquet/year={yyyy}/data.parquet` |
-| EV 无 timestamp | `offline/{table_id}.csv/data.csv` | `offline/{table_id}.parquet/data.parquet` |
+| events (有 timestamp) | `offline/{table_id}.csv/year={yyyy}/data.csv` | `offline/{table_id}.parquet/year={yyyy}/data.parquet` |
+| fields (无 timestamp) | `offline/{table_id}.csv/data.csv` | `offline/{table_id}.parquet/data.parquet` |
 | 元数据 | `offline/{table_id}.csv/metadata.json` | `offline/{table_id}.parquet/metadata.json` / `living/{table_id}/metadata.json` |
 
 ### 6.3 元数据规范 (metadata.json)
 
-每个表及格式维护独立的 `metadata.json`，包含顶层显式版本号 `"version": 1`、`table_id`、`format`、`schema` 与 `statistics`：
+每个表及格式维护独立的 `metadata.json`，包含顶层显式版本号 `"version": 1`、`table_id`、`category`（`"timeseries"` / `"events"` / `"fields"`）、`format`、`schema` 与 `statistics`：
 - **外层目录解耦与重复表校验**：读取与表发现优先以 `metadata.json` 中的 `table_id` 与 `format` 为准（外层目录名可带 `.{format}` 后缀、无后缀或使用自定义别名）；同一数据目录下若出现多个非隐藏（非 `.` 开头）子目录声明相同 `(table_id, format)`，系统立即抛出 `ValueError` 提示冲突；
 - `statistics.updated_at` 为数据成功刷盘时的系统 ISO8601 时间戳（如 `"2026-11-24T16:25:00.000+08:00"`）；
-- EV 表严禁包含 `symbol_count` 和 `time_steps` 字段，巡检时跳过大文件扫描；
+- `events` 与 `fields` 表不包含 `symbol_count` 和 `time_steps` 字段，巡检时跳过大文件扫描；
 - 复权因子仅保留后复权因子 `back_adj_factor`，剔除历史前复权因子，防止历史变更污染水位线。
 
 ---
@@ -320,7 +321,7 @@ type_map = {
 
 ### 8.1 架构哲学
 1. **第一性原理与极简逻辑**：以最小必要逻辑构建系统，拒绝模式套用、过度设计与反模式。
-2. **单一事实来源 (SSOT)**：磁盘 `metadata.json` 是数据属性与起止范围的单点权威定义，严禁凭空猜测与散装维护。
+2. **单一事实来源**：磁盘 `metadata.json` 是数据属性与起止范围的单点权威定义，严禁凭空猜测与散装维护。
 3. **分层隔离与单向依赖**：接入层 ➔ 业务服务层 ➔ 驱动层/存储层，严格禁止跨层反向调用与抽象泄露。
 4. **金融终端专业文案**：拒绝 AI 营销修饰感（严禁“极速引擎”、“底层透视”等浮夸词汇），保持 Bloomberg / TradingView 级干练专业风格。
 
@@ -413,9 +414,9 @@ cd web && bun x playwright test                           # 运行前端与 UI �
 
 新增离线数据源驱动时遵循以下步骤：
 1. 在 `cq/data/provider/` 下新建 `{source}_provider.py`，继承 `BaseProvider`。
-2. 实现 `fetch`, `get_all_symbols`, `get_supported_tables`, `get_table_category`, `get_sort_keys` 方法。
-3. 在类属性 `_SUPPORTED_TABLE_MAP` 中注册可用的 `table_id`。
-4. 在 `ProviderManager.get_provider()` 中加入该驱动的路由逻辑。
+2. 在类上使用 `@register_provider("{source}", name="...", description="...")` 并叠加 `@register_table(...)` 声明支持的所有逻辑表、`category`（`"timeseries"` / `"events"` / `"fields"`）、`sort_keys` 与描述。
+3. 实现 `fetch` 与 `get_all_symbols` 方法（`get_supported_tables`、`get_table_category`、`get_sort_keys` 默认由 `BaseProvider` 从注册表读取）。
+4. 在 `cq/data/provider/__init__.py` 中导出该驱动类以完成自动注册。
 5. 驱动调第三方 API 时使用 `SuppressOutput` 包裹控制台输出。
 6. `fetch()` 返回数据需经过 `DataCleaner.standardize()`，无数据时返回带完整 Schema 的空表。
 7. 在 `tests/unit/provider/` 和 `tests/integration/provider/` 中补充对应的单元与集成测试。

@@ -179,181 +179,23 @@ def run_sync_task(
         ACTIVE_SYNC_TASKS.remove(table_id)
 
 
-# 所有支持的标准 Table ID 预定义字典与元数据映射 (全量 24 个内置数据表)
-KNOWN_TABLE_DEFINITIONS = [
-    # Baostock 6 表
-    {
-        "table_id": "ashare.kline.1d.raw.baostock",
-        "name": "Baostock · A股日线 (不复权)",
-        "category": "timeseries",
-        "source": "baostock",
-        "description": "个股日线 OHLCV 数据，按 [symbol, year] CSV/Parquet 分片"
-    },
-    {
-        "table_id": "ashare.kline.1d.adj.baostock",
-        "name": "Baostock · A股日线 (后复权)",
-        "category": "timeseries",
-        "source": "baostock",
-        "description": "个股后复权 K 线数据"
-    },
-    {
-        "table_id": "ashare.kline.5m.raw.baostock",
-        "name": "Baostock · A股5分钟 (不复权)",
-        "category": "timeseries",
-        "source": "baostock",
-        "description": "个股高频 5 分钟 K 线数据"
-    },
-    {
-        "table_id": "ashare.kline.5m.adj.baostock",
-        "name": "Baostock · A股5分钟 (后复权)",
-        "category": "timeseries",
-        "source": "baostock",
-        "description": "个股高频 5 分钟后复权 K 线数据"
-    },
-    {
-        "table_id": "aindex.kline.1d.raw.baostock",
-        "name": "Baostock · 指数日线 (不复权)",
-        "category": "timeseries",
-        "source": "baostock",
-        "description": "大盘与主要指数日线 OHLCV 数据"
-    },
-    {
-        "table_id": "ashare.adj_factor.baostock",
-        "name": "Baostock · A股后复权因子",
-        "category": "event",
-        "source": "baostock",
-        "description": "个股历史除权除息与后复权因子 (Event 表)"
-    },
-    # TDX (通达信) 6 表
-    {
-        "table_id": "ashare.kline.1d.raw.tdx",
-        "name": "通达信 · A股日线 (不复权)",
-        "category": "timeseries",
-        "source": "tdx",
-        "description": "通达信本地 vipdoc 或在线日线数据"
-    },
-    {
-        "table_id": "ashare.kline.5m.raw.tdx",
-        "name": "通达信 · A股5分钟 (不复权)",
-        "category": "timeseries",
-        "source": "tdx",
-        "description": "通达信本地 vipdoc 或在线 5 分钟线数据"
-    },
-    {
-        "table_id": "ashare.kline.1m.raw.tdx",
-        "name": "通达信 · A股1分钟 (不复权)",
-        "category": "timeseries",
-        "source": "tdx",
-        "description": "通达信本地 vipdoc 或在线 1 分钟超高频数据"
-    },
-    {
-        "table_id": "aindex.kline.1d.raw.tdx",
-        "name": "通达信 · 指数日线 (不复权)",
-        "category": "timeseries",
-        "source": "tdx",
-        "description": "通达信大盘与主要指数日线数据"
-    },
-    {
-        "table_id": "aindex.kline.5m.raw.tdx",
-        "name": "通达信 · 指数5分钟 (不复权)",
-        "category": "timeseries",
-        "source": "tdx",
-        "description": "通达信大盘与主要指数 5 分钟线数据"
-    },
-    {
-        "table_id": "aindex.kline.1m.raw.tdx",
-        "name": "通达信 · 指数1分钟 (不复权)",
-        "category": "timeseries",
-        "source": "tdx",
-        "description": "通达信大盘与主要指数 1 分钟线数据"
-    },
-    # StockDB 8 表
-    {
-        "table_id": "ashare.kline.1d.raw.stockdb",
-        "name": "StockDB · A股日线 (不复权/全截面因子)",
-        "category": "timeseries",
-        "source": "stockdb",
-        "description": "StockDB LevelDB 时序引擎个股日线与截面多因子"
-    },
-    {
-        "table_id": "ashare.kline.1m.raw.stockdb",
-        "name": "StockDB · A股1分钟 (不复权)",
-        "category": "timeseries",
-        "source": "stockdb",
-        "description": "StockDB LevelDB 时序引擎个股 1 分钟超高频行情"
-    },
-    {
-        "table_id": "ashare.adj_factor.stockdb",
-        "name": "StockDB · A股后复权因子",
-        "category": "event",
-        "source": "stockdb",
-        "description": "StockDB 个股历史除权除息后复权因子 (Event 表)"
-    },
-    {
-        "table_id": "aetf.kline.1d.raw.stockdb",
-        "name": "StockDB · 场内ETF日线 (不复权)",
-        "category": "timeseries",
-        "source": "stockdb",
-        "description": "StockDB 场内基金与 ETF 日线 OHLCV 数据"
-    },
-    {
-        "table_id": "aetf.kline.1m.raw.stockdb",
-        "name": "StockDB · 场内ETF 1分钟 (不复权)",
-        "category": "timeseries",
-        "source": "stockdb",
-        "description": "StockDB 场内基金与 ETF 1 分钟超高频行情"
-    },
-    {
-        "table_id": "aetf.adj_factor.stockdb",
-        "name": "StockDB · 场内ETF独立复权因子",
-        "category": "event",
-        "source": "stockdb",
-        "description": "StockDB 场内基金与 ETF 独立除权分红后复权因子 (Event 表)"
-    },
-    {
-        "table_id": "ashare.concept.stockdb",
-        "name": "StockDB · 同花顺概念板块",
-        "category": "event",
-        "source": "stockdb",
-        "description": "StockDB 同花顺概念板块成分股平铺表 (Event 表)"
-    },
-    {
-        "table_id": "ashare.industry.stockdb",
-        "name": "StockDB · 申万行业板块",
-        "category": "event",
-        "source": "stockdb",
-        "description": "StockDB 申万一/二/三级行业成分股平铺表 (Event 表)"
-    },
-    # EastMoney 4 表
-    {
-        "table_id": "ashare.concept.eastmoney",
-        "name": "东方财富 · 概念板块成分",
-        "category": "event",
-        "source": "eastmoney",
-        "description": "东财概念板块代码与成分股映射 (Event 表)"
-    },
-    {
-        "table_id": "ashare.industry.eastmoney",
-        "name": "东方财富 · 行业板块成分",
-        "category": "event",
-        "source": "eastmoney",
-        "description": "东财行业板块成分股映射 (Event 表)"
-    },
-    {
-        "table_id": "ashare.dragon_tiger.eastmoney",
-        "name": "东方财富 · 龙虎榜每日明细",
-        "category": "event",
-        "source": "eastmoney",
-        "description": "机构与营业部每日上榜明细 (Event 表)"
-    },
-    {
-        "table_id": "ashare.inst_trade.eastmoney",
-        "name": "东方财富 · 机构交易明细",
-        "category": "event",
-        "source": "eastmoney",
-        "description": "机构席位买卖交易明细 (Event 表)"
-    }
-]
+def _get_registered_table_definitions() -> List[Dict[str, Any]]:
+    """从 ProviderManager 注册表动态生成已注册数据表定义。"""
+    defs: List[Dict[str, Any]] = []
+    for spec in ProviderManager.list_table_specs():
+        src_spec = ProviderManager.get_source_spec(spec.source)
+        src_name = src_spec.name if src_spec and src_spec.name else spec.source
+        display_name = f"{src_name} · {spec.name}" if spec.name else spec.table_id
+        defs.append(
+            {
+                "table_id": spec.table_id,
+                "name": display_name,
+                "category": spec.category,
+                "source": spec.source,
+                "description": spec.description or f"{src_name} 数据表 ({spec.table_id})",
+            }
+        )
+    return defs
 
 
 # ==================== 元数据探查 Endpoints ====================
@@ -375,20 +217,17 @@ def api_list_all_tables(format: str = "auto"):
 def api_list_sources():
     """
     获取系统当前已加载/注册的所有数据源驱动清单及其支持的数据表列表。
-    包含内置数据源 ('baostock', 'eastmoney', 'tdx', 'stockdb') 与动态注册的自定义源。
     """
     try:
-        pm = ProviderManager()
         sources = list_sources()
         result = []
         for src in sources:
-            try:
-                prov = pm._providers.get(src) or pm.get_provider(f"probe.{src}")
-                supported_tables = prov.get_supported_tables()
-            except Exception:
-                supported_tables = []
+            src_spec = ProviderManager.get_source_spec(src)
+            supported_tables = [s.table_id for s in ProviderManager.list_table_specs(source=src)]
             result.append({
                 "source": src,
+                "name": src_spec.name if src_spec and src_spec.name else src,
+                "description": src_spec.description if src_spec else "",
                 "supported_tables": supported_tables,
                 "table_count": len(supported_tables)
             })
@@ -411,10 +250,11 @@ def api_list_tables_detailed():
         disk_tables = {t["table_id"] for t in list_tables(format="auto")}
         result = []
 
-        # 汇总所有的预定义表以及磁盘发现的其他表
-        all_table_ids = set([t["table_id"] for t in KNOWN_TABLE_DEFINITIONS]) | disk_tables
-        known_map = {t["table_id"]: t for t in KNOWN_TABLE_DEFINITIONS}
-        known_order = {t["table_id"]: i for i, t in enumerate(KNOWN_TABLE_DEFINITIONS)}
+        # 汇总所有的注册表以及磁盘发现的其他表
+        known_defs = _get_registered_table_definitions()
+        all_table_ids = set([t["table_id"] for t in known_defs]) | disk_tables
+        known_map = {t["table_id"]: t for t in known_defs}
+        known_order = {t["table_id"]: i for i, t in enumerate(known_defs)}
         source_priority = {"baostock": 10, "tdx": 20, "stockdb": 30, "eastmoney": 40}
 
         def table_sort_key(tid: str):
@@ -427,7 +267,7 @@ def api_list_tables_detailed():
             base_info = known_map.get(table_id, {
                 "table_id": table_id,
                 "name": table_id,
-                "category": "timeseries" if "kline" in table_id else "event",
+                "category": "timeseries" if "kline" in table_id else "events",
                 "source": table_id.split(".")[-1] if "." in table_id else "unknown",
                 "description": f"自定义本地数据表 ({table_id})"
             })

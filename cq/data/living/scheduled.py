@@ -94,13 +94,13 @@ class ScheduledTableRunner:
         storage: Optional[Any] = None,
         idle_sleep_seconds: float = 10.0,
     ) -> None:
-        if kind not in ("event", "field"):
-            raise ValueError(f"ScheduledTableRunner.kind 必须是 'event' 或 'field'，收到: {kind!r}")
+        if kind not in ("events", "fields"):
+            raise ValueError(f"ScheduledTableRunner.kind 必须是 'events' 或 'fields'，收到: {kind!r}")
 
         self.config = config
         self.kind = kind
         self.table = config.table
-        self.invalidate_on_new_day = kind == "event"
+        self.invalidate_on_new_day = kind == "events"
         self.calendar = calendar
         self.cache = cache
         cal_cfg = getattr(calendar, "config", None)

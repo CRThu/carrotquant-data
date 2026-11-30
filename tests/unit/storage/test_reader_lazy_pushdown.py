@@ -59,7 +59,7 @@ def test_reader_lazy_pushdown_and_monthly_pruning(temp_env):
     # 2. 测试数据源解析模式：依据元数据自动匹配月度 Hive Pattern
     source = reader._resolve_parquet_source(table_id=table_id)
     assert source is not None
-    assert source.replace("\\", "/").endswith("year=*/month=*/data.parquet")
+    assert source.replace("\\", "/").endswith("year=*/month=*/*.parquet")
 
     # 3. 测试切片读取 + 谓词下推 (symbol 过滤)
     df_sym = reader.read_series(

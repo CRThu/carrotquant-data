@@ -7,6 +7,7 @@ import polars as pl
 from loguru import logger
 
 from cq.data.provider.base import BaseProvider
+from cq.data.provider.provider_manager import register_provider, register_table
 from cq.data.provider.data_cleaner import DataCleaner
 from cq.data.utils.time_utils import ts_to_str
 
@@ -54,6 +55,19 @@ def check_stockdb_connection(host: str = "127.0.0.1", port: int = 7899, timeout:
         return False
 
 
+@register_provider(
+    "stockdb",
+    name="StockDB",
+    description="本地 LevelDB 时序引擎数据源（支持 A 股/ETF 高频行情、复权因子与板块）",
+)
+@register_table("ashare.kline.1m.raw", category="timeseries", name="A股1分钟 (不复权)", description="个股 1 分钟超高频行情")
+@register_table("ashare.kline.1d.raw", category="timeseries", name="A股日线 (不复权/全截面因子)", description="个股日线与截面多因子")
+@register_table("ashare.adj_factor", category="events", name="A股后复权因子", description="个股历史除权除息后复权因子")
+@register_table("ashare.concept", category="fields", sort_keys=["board_code", "symbol"], name="同花顺概念板块", description="同花顺概念板块成分股平铺表")
+@register_table("ashare.industry", category="fields", sort_keys=["board_code", "symbol"], name="申万行业板块", description="申万一/二/三级行业成分股平铺表")
+@register_table("aetf.kline.1m.raw", category="timeseries", name="场内ETF 1分钟 (不复权)", description="场内基金与 ETF 1 分钟超高频行情")
+@register_table("aetf.kline.1d.raw", category="timeseries", name="场内ETF日线 (不复权)", description="场内基金与 ETF 日线 OHLCV 数据")
+@register_table("aetf.adj_factor", category="events", name="场内ETF独立复权因子", description="场内基金与 ETF 独立除权分红后复权因子")
 class StockDBProvider(BaseProvider):
     """
     StockDB 本地量化数据库驱动实现。
@@ -61,17 +75,6 @@ class StockDBProvider(BaseProvider):
     支持通过原生 stockdb.pyd 二进制通道直连本地 LevelDB 时序引擎（127.0.0.1:7899），
     提供 A 股个股与场内 ETF 的 1 分钟/日线行情、除权除息复权因子以及概念与申万行业映射。
     """
-
-    _SUPPORTED_TABLE_MAP: Dict[str, str] = {
-        "ashare.kline.1m.raw.stockdb": "timeseries",
-        "ashare.kline.1d.raw.stockdb": "timeseries",
-        "ashare.adj_factor.stockdb": "event",
-        "ashare.concept.stockdb": "event",
-        "ashare.industry.stockdb": "event",
-        "aetf.kline.1m.raw.stockdb": "timeseries",
-        "aetf.kline.1d.raw.stockdb": "timeseries",
-        "aetf.adj_factor.stockdb": "event",
-    }
 
     def __init__(self, host: str = "127.0.0.1", port: int = 7899, timeout: int = 60):
         self.host = host
@@ -123,25 +126,6 @@ class StockDBProvider(BaseProvider):
         if last_exc:
             raise last_exc
         return []
-
-
-    def get_supported_tables(self) -> List[str]:
-        """返回 StockDB 驱动支持的所有 table_id 列表"""
-        return list(self._SUPPORTED_TABLE_MAP.keys())
-
-    def get_table_category(self, table_id: str) -> str:
-        """返回指定 table_id 的数据类别 (timeseries 或 event)"""
-        if table_id not in self._SUPPORTED_TABLE_MAP:
-            raise ValueError(f"Table '{table_id}' is not supported by StockDBProvider.")
-        return self._SUPPORTED_TABLE_MAP[table_id]
-
-    def get_sort_keys(self, table_id: str) -> List[str]:
-        """返回指定 table_id 的排序列"""
-        if table_id in ("ashare.concept.stockdb", "ashare.industry.stockdb"):
-            return ["board_code", "symbol"]
-        elif table_id in ("ashare.adj_factor.stockdb", "aetf.adj_factor.stockdb"):
-            return ["timestamp", "symbol"]
-        return ["timestamp"]
 
     def get_all_symbols(self, table_id: str) -> List[str]:
         """

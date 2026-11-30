@@ -260,7 +260,7 @@ def test_sync_manager_partition_and_batch_inference():
         with patch("pathlib.Path.glob") as mock_glob:
             # 模拟磁盘上有 year=*/data.parquet
             def fake_glob(pattern):
-                if pattern == "year=*/data.parquet":
+                if pattern == "year=*/*.parquet":
                     return [Path("fake/path/year=2024/data.parquet")]
                 return []
             mock_glob.side_effect = fake_glob

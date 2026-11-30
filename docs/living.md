@@ -41,7 +41,7 @@
 
 ## 二、配置文件契约规范 (living.yaml)
 
-配置文件单一事实来源（SSOT）位于 `config/living.yaml`。
+主配置文件位于 `config/living.yaml`。
 
 ### 1. 显式复用与自解释结构示例
 

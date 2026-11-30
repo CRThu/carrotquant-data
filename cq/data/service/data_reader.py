@@ -44,7 +44,7 @@ class DataReader:
         return detect_table_format(self.data_dir, table_id, requested_format)
 
     def _get_table_category(self, table_id: str, fmt: str) -> str:
-        """从元数据或 ProviderManager 推断数据集类别 (timeseries 或 event)"""
+        """从元数据或 ProviderManager 推断数据集类别 ('timeseries'、'events' 或 'fields')"""
         return resolve_table_category(self.data_dir, table_id, fmt)
 
     def _apply_column_selection(self, df: pl.DataFrame, columns: Optional[Union[str, List[str]]]) -> pl.DataFrame:
@@ -118,7 +118,7 @@ class DataReader:
         """
         return self._read_data(
             table_id=table_id,
-            target_category="event",
+            target_category="events",
             symbols=symbols,
             start_date=start_date,
             end_date=end_date,

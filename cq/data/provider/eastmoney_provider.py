@@ -35,6 +35,7 @@ import polars as pl
 from loguru import logger
 
 from cq.data.provider.base import BaseProvider
+from cq.data.provider.provider_manager import register_provider, register_table
 from cq.data.provider.data_cleaner import DataCleaner
 from cq.data.provider.em_primitives import (
     BOARD_CONS_COLUMNS,
@@ -60,15 +61,17 @@ from cq.data.provider.em_utils import em_push2, em_datacenter
 from cq.data.utils.time_utils import ts_to_str
 
 
+@register_provider(
+    "eastmoney",
+    name="东方财富",
+    description="东方财富概念/行业板块成分股、龙虎榜与机构交易数据源",
+)
+@register_table("ashare.concept", category="fields", sort_keys=["board_code", "board_name", "symbol"], name="概念板块成分", description="概念板块代码与成分股映射")
+@register_table("ashare.industry", category="fields", sort_keys=["board_code", "board_name", "symbol"], name="行业板块成分", description="行业板块成分股映射")
+@register_table("ashare.dragon_tiger", category="events", name="龙虎榜每日明细", description="机构与营业部每日上榜明细")
+@register_table("ashare.inst_trade", category="events", name="机构交易明细", description="机构席位买卖交易明细")
 class EastMoneyProvider(BaseProvider):
     """东财数据源驱动，对接 push2 / datacenter-web 接口。"""
-
-    _SUPPORTED_TABLE_MAP: dict[str, str] = {
-        "ashare.concept.eastmoney": "event",
-        "ashare.industry.eastmoney": "event",
-        "ashare.dragon_tiger.eastmoney": "event",
-        "ashare.inst_trade.eastmoney": "event",
-    }
 
     _BOARD_FIELDS = BOARD_FIELDS
     _BOARD_FIELD_MAP = BOARD_FIELD_MAP
@@ -83,24 +86,6 @@ class EastMoneyProvider(BaseProvider):
     _INST_FIELD_MAP = INST_FIELD_MAP
     _LHB_COLUMNS = LHB_COLUMNS
     _INST_COLUMNS = INST_COLUMNS
-
-    def get_supported_tables(self) -> list[str]:
-        return list(self._SUPPORTED_TABLE_MAP.keys())
-
-    def get_table_category(self, table_id: str) -> str:
-        if table_id not in self._SUPPORTED_TABLE_MAP:
-            raise ValueError(f"Table '{table_id}' is not supported by EastMoneyProvider.")
-        return self._SUPPORTED_TABLE_MAP[table_id]
-
-    def get_sort_keys(self, table_id: str) -> list[str]:
-        """
-        返回指定 table_id 的排序列列表。
-        板块成分股无 timestamp，按 board_code, board_name, symbol 排序。
-        龙虎榜/机构交易有 timestamp，按 timestamp, symbol 排序。
-        """
-        if table_id in ("ashare.concept.eastmoney", "ashare.industry.eastmoney"):
-            return ["board_code", "board_name", "symbol"]
-        return ["timestamp", "symbol"]
 
     def get_all_symbols(self, table_id: str) -> list[str]:
         """发现全量代码。市场宽表返回 ['_ALL_']，板块成分股表返回板块代码列表。"""

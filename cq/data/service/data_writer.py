@@ -46,14 +46,15 @@ class DataWriter:
         
         策略 (TS 默认 & 显式契约):
         - 默认 category 为 'timeseries'，要求提供 symbol 和时间列 (timestamp/date/datetime/trade_date)；
-        - 对于无时间列的纯静态平铺表或特殊事件表，需显式声明 category='event'。
+        - 时变事件表需声明 category='events'；
+        - 无时间列的非时变静态平铺表需声明 category='fields'。
         """
         if not isinstance(df, pl.DataFrame):
             raise TypeError(f"Expected polars.DataFrame, got {type(df).__name__}")
 
         resolved_category = category.lower() if isinstance(category, str) else "timeseries"
-        if resolved_category not in ("timeseries", "event"):
-            raise ValueError(f"Invalid category: '{category}'. Must be 'timeseries' or 'event'.")
+        if resolved_category not in ("timeseries", "events", "fields"):
+            raise ValueError(f"Invalid category: '{category}'. Must be 'timeseries', 'events', or 'fields'.")
 
         if df.is_empty():
             return df, resolved_category
@@ -97,9 +98,9 @@ class DataWriter:
         # 4. 时序表契约检查 (Fail-Fast)
         if resolved_category == "timeseries":
             if "symbol" not in result_df.columns:
-                raise ValueError("TimeSeries table requires a 'symbol' column. For static flat tables, pass category='event'.")
+                raise ValueError("TimeSeries table requires a 'symbol' column. For events/fields tables, pass category='events' or 'fields'.")
             if "timestamp" not in result_df.columns:
-                raise ValueError("TimeSeries table requires a time column ('timestamp', 'date', or 'datetime'). For static flat tables, pass category='event'.")
+                raise ValueError("TimeSeries table requires a time column ('timestamp', 'date', or 'datetime'). For static flat tables, pass category='fields'.")
 
         # 5. 保证 symbol 为 String 类型
         if "symbol" in result_df.columns and result_df.schema["symbol"] != pl.String:
@@ -182,13 +183,13 @@ class DataWriter:
                 partition=effective_partition
             )
 
-            if resolved_category == "event":
+            if resolved_category in ("events", "fields"):
                 storage.write_event(table_id, normalized_df, mode=mode, sort_keys=sort_keys)
             else:
                 storage.write_series(table_id, normalized_df, mode=mode)
 
             # 单次写入后立即流式收敛落盘，保障外部 SDK/CLI 用户即写即读
-            storage.finalize(table_id, mode=mode, sort_keys=sort_keys if resolved_category == "event" else None)
+            storage.finalize(table_id, mode=mode, sort_keys=sort_keys if resolved_category in ("events", "fields") else None)
 
             # 更新 metadata.json
             self._update_metadata(table_id, fmt, storage, normalized_df, resolved_category)

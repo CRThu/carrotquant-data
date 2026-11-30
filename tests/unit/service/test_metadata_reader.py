@@ -66,12 +66,12 @@ def mock_storage_env(temp_data_dir):
         "stock_name": ["浦发银行"],
         "buy_amount": [1000000.0]
     })
-    pq_ev = StorageFactory.get_storage("parquet", str(temp_data_dir), "event")
+    pq_ev = StorageFactory.get_storage("parquet", str(temp_data_dir), "events")
     pq_ev.write_event(ev_table, df_ev, mode="overwrite", sort_keys=["symbol"])
     pq_ev.finalize(ev_table, mode="overwrite", sort_keys=["symbol"])
 
     meta_mgr.save(ev_table, "parquet", {
-        "category": "event",
+        "category": "events",
         "schema": {
             "symbol": "String",
             "stock_name": "String",

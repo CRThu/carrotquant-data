@@ -304,14 +304,14 @@ async def test_scheduled_storage_fields_flat_and_events_monthly_parquet(tmp_path
         await persister.save_result("ashare.concept", TableFetchResult(columns=[], rows=[], source="eastmoney"), kind="bad")
 
     # _resolve_sort_keys 边界分支
-    assert persister._resolve_sort_keys(["board_code", "symbol"], "field") == ["board_code", "symbol"]
-    assert persister._resolve_sort_keys(["board_code", "board_name"], "field") == ["board_code"]
-    assert persister._resolve_sort_keys(["trade_date", "symbol"], "field") == ["symbol"]
-    assert persister._resolve_sort_keys(["trade_date", "symbol"], "event") == ["trade_date", "symbol"]
-    assert persister._resolve_sort_keys(["trade_date"], "field") == ["trade_date"]
-    assert persister._resolve_sort_keys(["val"], "field") is None
+    assert persister._resolve_sort_keys(["board_code", "symbol"], "fields") == ["board_code", "symbol"]
+    assert persister._resolve_sort_keys(["board_code", "board_name"], "fields") == ["board_code"]
+    assert persister._resolve_sort_keys(["trade_date", "symbol"], "fields") == ["symbol"]
+    assert persister._resolve_sort_keys(["trade_date", "symbol"], "events") == ["trade_date", "symbol"]
+    assert persister._resolve_sort_keys(["trade_date"], "fields") == ["trade_date"]
+    assert persister._resolve_sort_keys(["val"], "fields") is None
 
-    # 1. fields (ashare.concept, kind="field"): 先模拟历史遗留 year=* 目录，随后平铺覆盖并自动清理旧目录
+    # 1. fields (ashare.concept, kind="fields"): 先模拟历史遗留 year=* 目录，随后平铺覆盖并自动清理旧目录
     legacy_dir = tmp_path / "ashare.concept" / "year=2025" / "month=12"
     legacy_dir.mkdir(parents=True, exist_ok=True)
     pl.DataFrame({"board_code": ["OLD"], "symbol": ["sh.600000"], "trade_date": ["2025-12-31"]}).write_parquet(
@@ -327,12 +327,12 @@ async def test_scheduled_storage_fields_flat_and_events_monthly_parquet(tmp_path
         source="eastmoney",
         trade_date="2026-11-26",
     )
-    assert await persister.save_result("ashare.concept", res_d1, kind="field") == 2
+    assert await persister.save_result("ashare.concept", res_d1, kind="fields") == 2
 
     # 模拟 finalize 抛错失败：回滚清理 .staging，避免与后续新截面拼接污染
     with patch("cq.data.storage.parquet_storage.ParquetStorage.finalize", side_effect=OSError("disk full")):
         with pytest.raises(OSError, match="disk full"):
-            await persister.save_result("ashare.concept", res_d1, kind="field")
+            await persister.save_result("ashare.concept", res_d1, kind="fields")
     assert not (tmp_path / "ashare.concept" / ".staging").exists()
 
     res_d2 = TableFetchResult(
@@ -343,7 +343,7 @@ async def test_scheduled_storage_fields_flat_and_events_monthly_parquet(tmp_path
         source="eastmoney",
         trade_date="2026-11-27",
     )
-    assert await persister.save_result("ashare.concept", res_d2, kind="field") == 1
+    assert await persister.save_result("ashare.concept", res_d2, kind="fields") == 1
 
     concept_file = tmp_path / "ashare.concept" / "data.parquet"
     assert concept_file.is_file()
@@ -358,7 +358,7 @@ async def test_scheduled_storage_fields_flat_and_events_monthly_parquet(tmp_path
 
     meta_reader = MetadataReader(data_dir=tmp_path)
     meta = meta_reader.meta_mgr.load("ashare.concept", "parquet")
-    assert meta["category"] == "event"
+    assert meta["category"] == "fields"
     assert meta["layout"] == "flat"
     assert meta["partition"] == "none"
     assert meta["statistics"]["total_bars"] == 1
@@ -367,7 +367,7 @@ async def test_scheduled_storage_fields_flat_and_events_monthly_parquet(tmp_path
     assert meta_reader.get_row_count("ashare.concept") == 1
     assert "board_code" in meta_reader.get_schema("ashare.concept")
 
-    # 2. events (ashare.dragon_tiger, kind="event"): 月度 Hive 多日累积 + 同日幂等覆盖
+    # 2. events (ashare.dragon_tiger, kind="events"): 月度 Hive 多日累积 + 同日幂等覆盖
     ev_d1 = TableFetchResult(
         columns=["trade_date", "symbol", "net_buy"],
         rows=[
@@ -389,9 +389,9 @@ async def test_scheduled_storage_fields_flat_and_events_monthly_parquet(tmp_path
         source="eastmoney",
         trade_date="2026-11-26",
     )
-    assert await persister.save_result("ashare.dragon_tiger", ev_d1, kind="event") == 2
-    assert await persister.save_result("ashare.dragon_tiger", ev_d2, kind="event") == 1
-    assert await persister.save_result("ashare.dragon_tiger", ev_d1_retry, kind="event") == 1
+    assert await persister.save_result("ashare.dragon_tiger", ev_d1, kind="events") == 2
+    assert await persister.save_result("ashare.dragon_tiger", ev_d2, kind="events") == 1
+    assert await persister.save_result("ashare.dragon_tiger", ev_d1_retry, kind="events") == 1
 
     assert (tmp_path / "ashare.dragon_tiger" / "year=2026" / "month=11" / "data.parquet").is_file()
     ev_all = reader.read_events("ashare.dragon_tiger")
@@ -512,7 +512,7 @@ async def test_scheduled_storage_t0_null_schema_cross_month_and_heal_pending(tmp
     df_healed = DataReader(data_dir=tmp_path).read_events("orphan.event")
     assert df_healed["v"].to_list() == [42.0]
 
-    # ScheduledStorage.heal_pending(kind="field")：多份遗留分片仅保留最新、剔除旧 metadata 死列、迁移并清理 year=* 目录
+    # ScheduledStorage.heal_pending(kind="fields")：多份遗留分片仅保留最新、剔除旧 metadata 死列、迁移并清理 year=* 目录
     from cq.data.storage.metadata import save_metadata
 
     save_metadata(
@@ -554,7 +554,7 @@ async def test_scheduled_storage_t0_null_schema_cross_month_and_heal_pending(tmp
         "trade_date": ["2026-11-26"],
     }).write_parquet(flat_field_stage / "part_0002.parquet")
 
-    assert await persister.heal_pending("orphan.field", kind="field") is True
+    assert await persister.heal_pending("orphan.field", kind="fields") is True
     assert not old_hive_stage.exists()
     assert not flat_field_stage.exists()
     assert not list((tmp_path / "orphan.field").glob("year=*"))
@@ -575,7 +575,7 @@ async def test_scheduled_storage_t0_null_schema_cross_month_and_heal_pending(tmp
             source="eastmoney",
             trade_date=None,
         ),
-        kind="field",
+        kind="fields",
     ) == 1
     assert DataReader(data_dir=tmp_path).read_events("null.td.field")["trade_date"][0] != "None"
 

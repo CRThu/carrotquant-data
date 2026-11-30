@@ -17,16 +17,16 @@ from cq.data.utils.time_utils import ts_to_iso
 
 
 def resolve_table_category(base_dir: Path, table_id: str, fmt: str) -> str:
-    """从元数据或 ProviderManager 推断数据集类别 ('timeseries' 或 'event')。"""
+    """从元数据或 ProviderManager 注册表推断数据集类别 ('timeseries' | 'events' | 'fields')。"""
     meta = load_metadata(base_dir, table_id, fmt)
     if "category" in meta:
         return meta["category"]
 
-    try:
-        provider = ProviderManager().get_provider(table_id)
-        return provider.get_table_category(table_id)
-    except Exception:
-        return "timeseries"
+    spec = ProviderManager.get_table_spec(table_id)
+    if spec is not None:
+        return spec.category
+
+    return "timeseries"
 
 
 class MetadataReader:
@@ -50,7 +50,7 @@ class MetadataReader:
         return detect_table_format(self.data_dir, table_id, requested_format)
 
     def _get_table_category(self, table_id: str, fmt: str) -> str:
-        """获知表的数据分类 ('timeseries' 或 'event')，优先读取本地元数据"""
+        """获知表的数据分类 ('timeseries'、'events' 或 'fields')，优先读取本地元数据"""
         return resolve_table_category(self.data_dir, table_id, fmt)
 
     def list_formats(self, table_id: str) -> List[str]:
@@ -79,16 +79,12 @@ class MetadataReader:
         return self._list_tables_by_category(category="timeseries", requested_format=format)
 
     def list_event_tables(self, format: str = "auto") -> List[str]:
-        """
-        列出本地已下载/存在的所有【事件/静态 (Event)】数据表
-        
-        Args:
-            format: 指定格式 ('auto', 'parquet', 'csv')
-            
-        Returns:
-            List[str]: 事件表 ID 列表
-        """
-        return self._list_tables_by_category(category="event", requested_format=format)
+        """列出本地已下载/存在的所有【时变事件 (events)】数据表"""
+        return self._list_tables_by_category(category="events", requested_format=format)
+
+    def list_field_tables(self, format: str = "auto") -> List[str]:
+        """列出本地已下载/存在的所有【非时变截面 (fields)】数据表"""
+        return self._list_tables_by_category(category="fields", requested_format=format)
 
     def _list_tables_by_category(self, category: str, requested_format: str = "auto") -> List[str]:
         """内部方法：按 category 扫描本地表 ID（优先采信 metadata.json 内部 table_id 与 format）"""
@@ -213,9 +209,15 @@ def list_series_tables(format: str = "auto", data_dir: Optional[Union[str, Path]
 
 
 def list_event_tables(format: str = "auto", data_dir: Optional[Union[str, Path]] = None) -> List[str]:
-    """列出本地所有【事件/静态 (Event)】表 ID"""
+    """列出本地所有【时变事件 (events)】表 ID"""
     mr = MetadataReader(data_dir=data_dir)
     return mr.list_event_tables(format=format)
+
+
+def list_field_tables(format: str = "auto", data_dir: Optional[Union[str, Path]] = None) -> List[str]:
+    """列出本地所有【非时变截面 (fields)】表 ID"""
+    mr = MetadataReader(data_dir=data_dir)
+    return mr.list_field_tables(format=format)
 
 
 def list_formats(table_id: str, data_dir: Optional[Union[str, Path]] = None) -> List[str]:

@@ -6,7 +6,7 @@ import polars as pl
 import os
 from .base import StorageManager
 from .data_merger import DataMerger
-from .metadata import load_metadata, parse_polars_schema, resolve_table_dir
+from .metadata import load_metadata, parse_polars_schema, resolve_data_files, resolve_table_dir
 
 class CSVStorage(StorageManager):
     """
@@ -23,9 +23,9 @@ class CSVStorage(StorageManager):
         layout: str = "hive",
         format_suffix: Optional[bool] = False,
     ):
-        # 逻辑纠偏：如果是 EV，partition 默认为 "none"；如果是 TS，默认为 "symbol"
+        # 若为 events/fields 表，partition 默认为 "none"；timeseries 默认为 "symbol"
         if partition is None:
-            partition = "none" if category == "event" else "symbol"
+            partition = "none" if category in ("events", "fields") else "symbol"
             
         super().__init__(category=category)
         self.data_dir = Path(data_dir)
@@ -92,15 +92,20 @@ class CSVStorage(StorageManager):
         return self._get_table_dir(table_id) / "data.csv"
 
     def _is_flat_event(self, table_id: str) -> bool:
-        """判断该表是否使用平铺布局（无 timestamp 列的板块数据等）。"""
-        return self._get_flat_event_path(table_id).exists()
+        """判断该表是否使用平铺布局（无 timestamp 列的 fields/板块数据等）。"""
+        return self.category == "fields" or bool(
+            resolve_data_files(self._get_table_dir(table_id), "csv", flat_only=True)
+        )
 
     def read_event(self, table_id: str, year: int = None) -> pl.DataFrame:
-        """读取 EV 数据。优先检查平铺文件，其次按年份读取。"""
+        """读取 events/fields 数据。优先检查平铺文件，其次按年份读取。"""
         # 平铺模式
         if self._is_flat_event(table_id):
-            path = self._get_flat_event_path(table_id)
-            return self._read_with_schema(table_id, path)
+            files = resolve_data_files(self._get_table_dir(table_id), "csv", flat_only=True)
+            if not files:
+                return pl.DataFrame()
+            dfs = [self._read_with_schema(table_id, p) for p in files]
+            return dfs[0] if len(dfs) == 1 else pl.concat(dfs, how="diagonal_relaxed")
         # Hive 分区模式
         if year is None:
             return pl.DataFrame()
@@ -206,77 +211,60 @@ class CSVStorage(StorageManager):
 
     def get_all_symbols(self, table_id: str) -> list[str]:
         """扫描所有 year 目录，提取唯一 Symbol (文件名)"""
-        # 如果是 EV 表，直接返回空列表，因为它没有按 symbol 分区
-        if self.category == "event":
+        if self.category in ("events", "fields"):
             return []
-            
+
         table_dir = self._get_table_dir(table_id)
         if not table_dir.exists():
             return []
-        
+
         symbols = set()
-        # 遍历 year={year} 目录下的 csv 文件
         for csv_file in table_dir.glob("year=*/*.csv"):
-            symbols.add(csv_file.stem)
-        
+            if not csv_file.name.startswith("."):
+                symbols.add(csv_file.stem)
+
         return sorted(list(symbols))
 
     def get_total_bars(self, table_id: str) -> int:
-        """利用 scan_csv 的通配符扫描极速汇总总行数"""
-        # 平铺模式
-        if self._is_flat_event(table_id):
-            path = self._get_flat_event_path(table_id)
-            return pl.scan_csv(str(path)).select(pl.len()).collect().item()
-        # Hive 分区模式
-        table_dir = self._get_table_dir(table_id)
-        pattern = table_dir / "year=*" / "*.csv"
-        # 显式路径检查，避免 scan_csv 报错
-        if not any(table_dir.glob("year=*/*.csv")):
+        """利用 scan_csv 按扩展名扫描汇总总行数。"""
+        files = [str(p) for p in resolve_data_files(self._get_table_dir(table_id), "csv")]
+        if not files:
             return 0
-            
-        # 强制指定 timestamp 的 schema_overrides 以确保推断类型正确
         return pl.scan_csv(
-            str(pattern), 
-            schema_overrides={"timestamp": pl.Int64}
+            files,
+            schema_overrides={"timestamp": pl.Int64},
         ).select(pl.len()).collect().item()
 
     def get_global_time_range(self, table_id: str) -> tuple[int, int]:
         """计算数据集全局最小/最大时间戳"""
-        # 平铺模式（无 timestamp）返回 (0, 0)
         if self._is_flat_event(table_id):
             return (0, 0)
-        # Hive 分区模式
-        table_dir = self._get_table_dir(table_id)
-        pattern = table_dir / "year=*" / "*.csv"
-        if not any(table_dir.glob("year=*/*.csv")):
+        files = [str(p) for p in resolve_data_files(self._get_table_dir(table_id), "csv")]
+        if not files:
             return (0, 0)
-            
+
         res = pl.scan_csv(
-            str(pattern), 
-            schema_overrides={"timestamp": pl.Int64}
+            files,
+            schema_overrides={"timestamp": pl.Int64},
         ).select([
             pl.col("timestamp").min().alias("min_ts"),
-            pl.col("timestamp").max().alias("max_ts")
+            pl.col("timestamp").max().alias("max_ts"),
         ]).collect()
-        
-        # 安全读取结果并提供默认值
+
         min_ts = res["min_ts"][0] if not res.is_empty() and res["min_ts"][0] is not None else 0
         max_ts = res["max_ts"][0] if not res.is_empty() and res["max_ts"][0] is not None else 0
         return (min_ts, max_ts)
 
     def get_unique_timestamps(self, table_id: str) -> list[int]:
         """获取全局去重后的时间点"""
-        # 平铺模式（无 timestamp）返回空列表
         if self._is_flat_event(table_id):
             return []
-        # Hive 分区模式
-        table_dir = self._get_table_dir(table_id)
-        pattern = table_dir / "year=*" / "*.csv"
-        if not any(table_dir.glob("year=*/*.csv")):
+        files = [str(p) for p in resolve_data_files(self._get_table_dir(table_id), "csv")]
+        if not files:
             return []
-            
+
         df = pl.scan_csv(
-            str(pattern), 
-            schema_overrides={"timestamp": pl.Int64}
+            files,
+            schema_overrides={"timestamp": pl.Int64},
         ).select("timestamp").unique().sort("timestamp").collect()
         return df["timestamp"].to_list() if not df.is_empty() else []

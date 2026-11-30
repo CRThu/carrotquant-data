@@ -5,42 +5,13 @@ cqdata/service/wizard.py
 """
 
 from typing import List
-from cq.data.provider.baostock_provider import BaostockProvider
-from cq.data.provider.eastmoney_provider import EastMoneyProvider
-from cq.data.provider.tdx_provider import TDXProvider
-from cq.data.provider.stockdb import StockDBProvider
 from cq.data.provider.provider_manager import ProviderManager
 from cq.data.entrypoints.python_api import sync
 
 
 def discover_supported_tables() -> List[str]:
     """获取所有已注册驱动支持的 table_id 清单。"""
-    all_tables: List[str] = []
-
-    # 扫描四大内置驱动 (优先读取静态 _SUPPORTED_TABLE_MAP，避免初始化时的网络连接开销)
-    for prov_cls in [BaostockProvider, EastMoneyProvider, TDXProvider, StockDBProvider]:
-        try:
-            if hasattr(prov_cls, "_SUPPORTED_TABLE_MAP"):
-                all_tables.extend(list(prov_cls._SUPPORTED_TABLE_MAP.keys()))
-            else:
-                inst = prov_cls()
-                all_tables.extend(inst.get_supported_tables())
-        except Exception:
-            pass
-
-    # 扫描动态注册的自定义驱动
-    pm = ProviderManager()
-    for _, prov in pm._custom_providers.items():
-        try:
-            if hasattr(prov, "_SUPPORTED_TABLE_MAP"):
-                all_tables.extend(list(prov._SUPPORTED_TABLE_MAP.keys()))
-            else:
-                inst = prov() if isinstance(prov, type) else prov
-                all_tables.extend(inst.get_supported_tables())
-        except Exception:
-            pass
-
-    return sorted(list(set(all_tables)))
+    return sorted({spec.table_id for spec in ProviderManager.list_table_specs()})
 
 
 def start_wizard() -> None:

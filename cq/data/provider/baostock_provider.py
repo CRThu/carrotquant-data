@@ -14,6 +14,7 @@ from tenacity import (
     retry_if_exception_type,
 )
 from cq.data.provider.base import BaseProvider
+from cq.data.provider.provider_manager import register_provider, register_table
 from cq.data.provider.data_cleaner import DataCleaner
 from cq.data.utils.time_utils import ts_to_str
 
@@ -27,23 +28,24 @@ class BaostockCallError(RuntimeError):
     pass
 
 
+@register_provider(
+    "baostock",
+    name="Baostock",
+    description="开源 A 股历史日线、5 分钟线与后复权因子数据源",
+)
+@register_table("ashare.kline.1d.adj", category="timeseries", name="A股日线 (后复权)", description="个股后复权 K 线数据")
+@register_table("ashare.kline.1d.raw", category="timeseries", name="A股日线 (不复权)", description="个股日线 OHLCV 数据")
+@register_table("ashare.kline.5m.adj", category="timeseries", name="A股5分钟 (后复权)", description="个股高频 5 分钟后复权 K 线数据")
+@register_table("ashare.kline.5m.raw", category="timeseries", name="A股5分钟 (不复权)", description="个股高频 5 分钟 K 线数据")
+@register_table("aindex.kline.1d.raw", category="timeseries", name="指数日线 (不复权)", description="大盘与主要指数日线 OHLCV 数据")
+@register_table("ashare.adj_factor", category="events", name="A股后复权因子", description="个股历史除权除息与后复权因子")
 class BaostockProvider(BaseProvider):
     """
     Baostock 数据源驱动实现
     """
-    
+
     # 类级别可重入线程锁，确保全局 baostock C/socket 模块调用的线程安全
     _lock = threading.RLock()
-
-    # 类常量：table_id 到数据类别的映射
-    _SUPPORTED_TABLE_MAP: dict[str, str] = {
-        "ashare.kline.1d.adj.baostock": "timeseries",
-        "ashare.kline.1d.raw.baostock": "timeseries",
-        "ashare.kline.5m.adj.baostock": "timeseries",
-        "ashare.kline.5m.raw.baostock": "timeseries",
-        "aindex.kline.1d.raw.baostock": "timeseries",
-        "ashare.adj_factor.baostock": "event"
-    }
 
     def __init__(self):
         """
@@ -152,35 +154,6 @@ class BaostockProvider(BaseProvider):
                     raise BaostockCallError(f"Baostock API Error: {res.error_msg} (code={res.error_code})")
                 return res
         return _call()
-
-    def get_supported_tables(self) -> list[str]:
-        """
-        返回 Baostock 支持的所有 table_id 列表。
-        """
-        return list(self._SUPPORTED_TABLE_MAP.keys())
-    
-    def get_table_category(self, table_id: str) -> str:
-        """
-        返回指定 table_id 的数据类别 (TS 或 EV)。
-        
-        Args:
-            table_id: 表标识符 (例如 ashare.kline.1d.adj.baostock)
-            
-        Returns:
-            str: 数据类别，"timeseries" 表示时间序列数据，"event" 表示事件数据。
-        """
-        if table_id not in self._SUPPORTED_TABLE_MAP:
-            raise ValueError(f"Table '{table_id}' is not supported by BaostockProvider.")
-        return self._SUPPORTED_TABLE_MAP[table_id]
-
-    def get_sort_keys(self, table_id: str) -> list[str]:
-        """
-        返回指定 table_id 的排序列列表。
-        """
-        category = self.get_table_category(table_id)
-        if category == "timeseries":
-            return ["timestamp"]
-        return ["timestamp", "symbol"]
 
     def get_all_symbols(self, table_id: str) -> list[str]:
         """

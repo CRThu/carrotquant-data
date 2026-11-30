@@ -17,7 +17,7 @@ def now_ms() -> int:
     return int(time.time() * 1000)
 
 
-_ON_CHANGE_MODES = frozenset({"event", "field"})
+_ON_CHANGE_MODES = frozenset({"events", "fields"})
 
 
 @dataclass
@@ -126,7 +126,7 @@ class SnapshotCache:
         *,
         source: str,
         ts: Optional[int] = None,
-        mode: str = "event",
+        mode: str = "events",
     ) -> int:
         """
         以全量行列表原子替换指定表（供 events / fields 多行或复合主键表使用）。

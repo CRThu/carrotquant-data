@@ -1,0 +1,119 @@
+import polars as pl
+import pytest
+
+from cq.data.provider import (
+    BaseProvider,
+    ProviderManager,
+    SourceSpec,
+    TableSpec,
+    register_provider,
+    register_table,
+)
+
+
+@pytest.fixture
+def isolated_registry():
+    """隔离测试期间对 ProviderManager 全局注册表的修改，结束后恢复原状。"""
+    orig_registry = dict(ProviderManager._registry)
+    orig_sources = dict(ProviderManager._source_specs)
+    orig_specs = dict(ProviderManager._table_specs)
+    orig_providers = dict(ProviderManager._providers)
+    try:
+        yield
+    finally:
+        ProviderManager._registry.clear()
+        ProviderManager._registry.update(orig_registry)
+        ProviderManager._source_specs.clear()
+        ProviderManager._source_specs.update(orig_sources)
+        ProviderManager._table_specs.clear()
+        ProviderManager._table_specs.update(orig_specs)
+        ProviderManager._providers.clear()
+        ProviderManager._providers.update(orig_providers)
+
+
+def test_builtin_providers_registered():
+    """验证四大内置数据源及源级/表级规格已注册至 ProviderManager。"""
+    sources = ProviderManager.get_all_sources()
+    assert {"baostock", "eastmoney", "tdx", "stockdb"} <= set(sources)
+
+    bs_spec = ProviderManager.get_source_spec("baostock")
+    assert isinstance(bs_spec, SourceSpec)
+    assert bs_spec.name == "Baostock"
+    assert bs_spec.description
+
+    specs = ProviderManager.list_table_specs()
+    assert len(specs) >= 24
+
+    spec_map = {s.table_id: s for s in specs}
+    assert spec_map["ashare.kline.1d.raw.baostock"].category == "timeseries"
+    assert spec_map["ashare.adj_factor.baostock"].category == "events"
+    assert spec_map["ashare.concept.eastmoney"].category == "fields"
+    assert spec_map["ashare.concept.eastmoney"].sort_keys == ("board_code", "board_name", "symbol")
+    assert spec_map["ashare.dragon_tiger.eastmoney"].category == "events"
+
+
+def test_register_provider_with_stacked_register_table_decorators(isolated_registry):
+    """验证 @register_provider + 多行 @register_table 叠加装饰器的注册顺序与双向查询。"""
+    init_calls = 0
+
+    @register_provider("mocksrc", name="模拟数据源", desc="用于单测的模拟数据源")
+    @register_table("ashare.kline.1d.raw", category="timeseries", name="日线", desc="日线行情")
+    @register_table("ashare.adj_factor.mocksrc", category="events", name="复权因子")
+    @register_table("ashare.concept", category="fields", sort_keys=["board_code", "symbol"], name="概念板块")
+    class MockMultiTableProvider(BaseProvider):
+        def __init__(self):
+            nonlocal init_calls
+            init_calls += 1
+
+        def fetch(self, table_id: str, symbol: str, start_date: str, end_date: str, **kwargs) -> pl.DataFrame:
+            return pl.DataFrame()
+
+        def get_all_symbols(self, table_id: str) -> list[str]:
+            return ["sh.600000"]
+
+    pm = ProviderManager()
+    assert "mocksrc" in ProviderManager.get_all_sources()
+
+    src_spec = ProviderManager.get_source_spec("mocksrc")
+    assert src_spec == SourceSpec(source="mocksrc", name="模拟数据源", description="用于单测的模拟数据源")
+
+    # 注册表查询不应触发 Provider 实例化
+    assert "mocksrc" in pm.get_sources_for_prefix("ashare.concept")
+    assert init_calls == 0
+
+    spec = ProviderManager.get_table_spec("ashare.concept.mocksrc")
+    assert isinstance(spec, TableSpec)
+    assert spec.source == "mocksrc"
+    assert spec.category == "fields"
+    assert spec.sort_keys == ("board_code", "symbol")
+    assert spec.name == "概念板块"
+
+    kline_spec = ProviderManager.get_table_spec("ashare.kline.1d.raw.mocksrc")
+    assert kline_spec is not None and kline_spec.description == "日线行情"
+
+    prov = pm.get_provider("ashare.kline.1d.raw.mocksrc")
+    assert init_calls == 1
+    assert prov.get_supported_tables() == [
+        "ashare.kline.1d.raw.mocksrc",
+        "ashare.adj_factor.mocksrc",
+        "ashare.concept.mocksrc",
+    ]
+    assert prov.get_table_category("ashare.kline.1d.raw.mocksrc") == "timeseries"
+    assert prov.get_table_category("ashare.adj_factor.mocksrc") == "events"
+    assert prov.get_table_category("ashare.concept.mocksrc") == "fields"
+    assert prov.get_sort_keys("ashare.concept.mocksrc") == ["board_code", "symbol"]
+
+    with pytest.raises(ValueError, match="not supported"):
+        prov.get_table_category("unknown.table.mocksrc")
+
+
+def test_register_provider_invalid_category_fails_fast(isolated_registry):
+    """验证注册表声明非法 category (如旧值 'event') 时立即 Fail-Fast 抛错。"""
+    with pytest.raises(ValueError, match="Invalid category"):
+        @register_provider("badsrc", tables=[{"table": "ashare.test", "category": "event"}])
+        class BadProvider(BaseProvider):
+            def fetch(self, table_id: str, symbol: str, start_date: str, end_date: str, **kwargs) -> pl.DataFrame:
+                return pl.DataFrame()
+
+            def get_all_symbols(self, table_id: str) -> list[str]:
+                return []

@@ -195,7 +195,7 @@ class SyncManager:
                 if batch_dfs:
                     big_df = pl.concat(batch_dfs)
                     
-                    # 获取表类别 (TS 或 EV) 和排序键
+                    # 获取表类别 (timeseries / events / fields) 和排序键
                     category = provider.get_table_category(table_id)
                     sort_keys = provider.get_sort_keys(table_id)
                     
@@ -204,7 +204,7 @@ class SyncManager:
                     for fmt, storage in storages.items():
                         logger.debug(f"[BATCH] Writing partition batch to storage: {fmt} (category={category})")
                         # 批处理循环中：直接写入分片，避免中间过程重复大文件合并与 OOM
-                        if category == "event":
+                        if category in ("events", "fields"):
                             storage.write_event(table_id, big_df, sort_keys=sort_keys)
                         else:
                             # 默认为 TS
@@ -218,7 +218,7 @@ class SyncManager:
             # 全表所有批次成功采集并暂存后，统一触发流式合并与排序刷盘 (Finalize)
             if data_written:
                 mode_to_use = "overwrite" if force_refresh else "append"
-                sort_keys = provider.get_sort_keys(table_id) if category == "event" else None
+                sort_keys = provider.get_sort_keys(table_id) if category in ("events", "fields") else None
                 for fmt, storage in storages.items():
                     logger.info(f"[*] Finalizing staged partitions for {table_id} ({fmt}, mode={mode_to_use})...")
                     def _on_finalize_progress(stage_name: str, cur: int, total: int):

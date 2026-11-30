@@ -96,7 +96,7 @@ def _make_calendar(tmp_path: Path, days: List[str]) -> TradeCalendarService:
 
 def test_snapshot_store_multi_row_and_clear():
     store = SnapshotCache()
-    store.register_table("ashare.dragon_tiger", mode="event")
+    store.register_table("ashare.dragon_tiger", mode="events")
     assert store.is_on_change("ashare.dragon_tiger") is True
 
     cols = ["symbol", "stock_name", "trade_date", "explanation"]
@@ -105,7 +105,7 @@ def test_snapshot_store_multi_row_and_clear():
         {"symbol": "sz.000001", "stock_name": "平安银行", "trade_date": "2026-11-26", "explanation": "原因B"},
         {"symbol": "sh.600000", "stock_name": "浦发银行", "trade_date": "2026-11-26", "explanation": "原因C"},
     ]
-    count = store.replace_rows("ashare.dragon_tiger", cols, rows, source="eastmoney", ts=1000, mode="event")
+    count = store.replace_rows("ashare.dragon_tiger", cols, rows, source="eastmoney", ts=1000, mode="events")
     assert count == 3
 
     payload = store.format_snapshot_payload("ashare.dragon_tiger", symbols=["sz.000001", "sz.000001"])
@@ -223,7 +223,7 @@ async def test_scheduled_runner_event_invalidates_across_day_and_no_fast_fail(tm
     )
     runner = ScheduledTableRunner(
         cfg,
-        kind="event",
+        kind="events",
         calendar=cal,
         cache=store,
         source_factory=lambda _, __: stub_src,
@@ -282,7 +282,7 @@ async def test_scheduled_runner_field_carries_previous_day_cache(tmp_path: Path)
     )
     runner = ScheduledTableRunner(
         cfg,
-        kind="field",
+        kind="fields",
         calendar=cal,
         cache=store,
         source_factory=lambda _, __: _StubTableSource([]),
@@ -400,7 +400,7 @@ async def test_ws_server_on_change_subscribe_and_broadcast(tmp_path: Path):
                 [{"symbol": "sz.000001", "trade_date": "2026-11-26"}],
                 source="stub_em",
                 ts=3000,
-                mode="event",
+                mode="events",
             )
             await runtime._dispatch_snapshot("ashare.dragon_tiger", 3000)
             pushed = json.loads(await ws.recv())
@@ -456,7 +456,7 @@ async def test_event_invalidates_clears_last_error_and_stop_signal_aborts(tmp_pa
     )
     runner = ScheduledTableRunner(
         cfg,
-        kind="event",
+        kind="events",
         calendar=cal,
         cache=store,
         source_factory=lambda _, __: stub_src,
@@ -545,7 +545,7 @@ async def test_scheduled_runner_fallback_cooldown_nontrading_and_interrupted(tmp
 
     runner = ScheduledTableRunner(
         cfg,
-        kind="event",
+        kind="events",
         calendar=cal,
         cache=store,
         source_factory=lambda scfg, _: sources_map[scfg.name],
@@ -563,7 +563,7 @@ async def test_scheduled_runner_fallback_cooldown_nontrading_and_interrupted(tmp
     src_fail = _StubTableSource([RuntimeError("err1"), RuntimeError("err2")])
     runner2 = ScheduledTableRunner(
         EventConfig(table="ashare.inst_trade", update_at="17:30", retry_interval="60s", sources=[SourceItemConfig(name="s")]),
-        kind="event",
+        kind="events",
         calendar=cal,
         cache=store,
         source_factory=lambda _, __: src_fail,
@@ -576,7 +576,7 @@ async def test_scheduled_runner_fallback_cooldown_nontrading_and_interrupted(tmp
     src_int = _StubTableSource([InterruptedError("stop")])
     runner3 = ScheduledTableRunner(
         FieldConfig(table="ashare.concept", update_at="15:30", retry_interval="0s", sources=[SourceItemConfig(name="s")]),
-        kind="field",
+        kind="fields",
         calendar=cal,
         cache=store,
         source_factory=lambda _, __: src_int,
@@ -588,7 +588,7 @@ async def test_scheduled_runner_fallback_cooldown_nontrading_and_interrupted(tmp
     with pytest.raises(ValueError, match="未配置任何数据源"):
         ScheduledTableRunner(
             EventConfig(table="ashare.empty_test", sources=[]),
-            kind="event",
+            kind="events",
             calendar=cal,
             cache=store,
             source_factory=lambda _, __: src_int,
@@ -605,7 +605,7 @@ async def test_event_waits_for_update_at_when_empty_while_field_fetches_immediat
     )
     event_runner = ScheduledTableRunner(
         EventConfig(table="ashare.dragon_tiger", update_at="17:30", retry_interval="0s", sources=[SourceItemConfig(name="s")]),
-        kind="event",
+        kind="events",
         calendar=cal,
         cache=store,
         source_factory=lambda _, __: event_src,
@@ -625,7 +625,7 @@ async def test_event_waits_for_update_at_when_empty_while_field_fetches_immediat
     )
     field_runner = ScheduledTableRunner(
         FieldConfig(table="ashare.concept", update_at="17:30", retry_interval="0s", sources=[SourceItemConfig(name="s")]),
-        kind="field",
+        kind="fields",
         calendar=cal,
         cache=store,
         source_factory=lambda _, __: field_src,

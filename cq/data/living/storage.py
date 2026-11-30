@@ -230,7 +230,7 @@ class ScheduledStorage:
         if storage is None:
             storage = ParquetStorage(
                 data_dir=str(self.data_dir),
-                category="event",
+                category="events",
                 partition="month",
                 tz=tz_name,
                 compression_level=self._compression_level,
@@ -246,7 +246,7 @@ class ScheduledStorage:
     @staticmethod
     def _resolve_sort_keys(cols: Sequence[str] | set[str], kind: str) -> Optional[List[str]]:
         col_set = set(cols)
-        if kind == "field":
+        if kind == "fields":
             board_keys = [c for c in ("board_code", "symbol") if c in col_set]
             if board_keys:
                 return board_keys
@@ -277,7 +277,7 @@ class ScheduledStorage:
         dedup_keys: Optional[List[str]],
     ) -> None:
         """写入并原子收敛单次定时表数据；失败时清理本次遗留的未提交 .staging 分片。"""
-        if kind == "field":
+        if kind == "fields":
             storage.cleanup(table)
         try:
             storage.write_event(table, df, mode=mode, sort_keys=sort_keys)
@@ -290,7 +290,7 @@ class ScheduledStorage:
         except Exception:
             storage.cleanup(table)
             raise
-        if kind == "field":
+        if kind == "fields":
             self._cleanup_legacy_hive_dirs(table)
 
     def _save_sync(self, table: str, result: TableFetchResult, *, kind: str, tz_name: str) -> int:
@@ -309,7 +309,7 @@ class ScheduledStorage:
         elif df["trade_date"].null_count() > 0:
             df = df.with_columns(pl.col("trade_date").cast(pl.String).fill_null(trade_date))
 
-        if kind == "field":
+        if kind == "fields":
             # fields 仅保留最新全量截面：移除时间轴列以启用平铺模式直接 overwrite 替换 data.parquet
             drop_cols = [c for c in ("timestamp", "datetime") if c in df.columns]
             if drop_cols:
@@ -346,7 +346,7 @@ class ScheduledStorage:
             table,
             "parquet",
             storage,
-            category="event",
+            category=kind,
             df_hint=df,
             tz_name=tz_name,
             format_suffix=False,
@@ -358,12 +358,12 @@ class ScheduledStorage:
         table: str,
         result: TableFetchResult,
         *,
-        kind: str = "event",
+        kind: str = "events",
         tz_name: Optional[str] = None,
     ) -> int:
         """将定时表最新拉取结果归档至 Parquet，返回写入行数。"""
-        if kind not in ("event", "field"):
-            raise ValueError(f"kind 必须是 'event' 或 'field'，收到: {kind!r}")
+        if kind not in ("events", "fields"):
+            raise ValueError(f"kind 必须是 'events' 或 'fields'，收到: {kind!r}")
         if not result.rows:
             return 0
         count = await asyncio.to_thread(
@@ -373,7 +373,7 @@ class ScheduledStorage:
             kind=kind,
             tz_name=tz_name or self.tz_name,
         )
-        layout_desc = "平铺覆盖 Parquet" if kind == "field" else "月度 Parquet"
+        layout_desc = "平铺覆盖 Parquet" if kind == "fields" else "月度 Parquet"
         logger.info(f"[Living:Storage:{table}] 已归档 {count} 行至{layout_desc}")
         return count
 
@@ -381,12 +381,12 @@ class ScheduledStorage:
         self,
         table: str,
         *,
-        kind: str = "event",
+        kind: str = "events",
         tz_name: Optional[str] = None,
     ) -> bool:
         """启动自愈：若指定定时表存在未清理的 .staging 分片，自动收敛落盘。"""
-        if kind not in ("event", "field"):
-            raise ValueError(f"kind 必须是 'event' 或 'field'，收到: {kind!r}")
+        if kind not in ("events", "fields"):
+            raise ValueError(f"kind 必须是 'events' 或 'fields'，收到: {kind!r}")
         table_dir = self.data_dir / table
         if not table_dir.exists():
             return False
@@ -402,18 +402,18 @@ class ScheduledStorage:
 
         def _finalize() -> None:
             df_hint: Optional[pl.DataFrame] = None
-            if kind == "field":
+            if kind == "fields":
                 # fields 采用全量覆盖：仅取最新一份分片并剥离旧时间列，迁移收敛至平铺 data.parquet
                 latest_df = pl.read_parquet(staging_files[-1])
                 drop_cols = [c for c in ("timestamp", "datetime") if c in latest_df.columns]
                 if drop_cols:
                     latest_df = latest_df.drop(drop_cols)
-                sort_keys = self._resolve_sort_keys(latest_df.columns, "field")
+                sort_keys = self._resolve_sort_keys(latest_df.columns, "fields")
                 self._finalize_and_cleanup(
                     storage,
                     table,
                     latest_df,
-                    kind="field",
+                    kind="fields",
                     mode="overwrite",
                     sort_keys=sort_keys,
                     dedup_keys=None,
@@ -421,7 +421,7 @@ class ScheduledStorage:
                 df_hint = latest_df
             else:
                 cols = pl.scan_parquet(staging_files[0]).collect_schema().names()
-                sort_keys = self._resolve_sort_keys(cols, "event")
+                sort_keys = self._resolve_sort_keys(cols, "events")
                 storage.finalize(
                     table,
                     mode="append",
@@ -433,7 +433,7 @@ class ScheduledStorage:
                 table,
                 "parquet",
                 storage,
-                category="event",
+                category=kind,
                 df_hint=df_hint,
                 tz_name=target_tz,
                 format_suffix=False,

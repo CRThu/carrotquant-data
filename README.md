@@ -102,30 +102,30 @@ graph TB
 
 | Table ID | 类型 | 说明 | 数据源 |
 |----------|------|------|--------|
-| `ashare.kline.1d.adj.baostock` | TS | A 股日线后复权 | Baostock |
-| `ashare.kline.1d.raw.baostock` | TS | A 股日线不复权 | Baostock |
-| `ashare.kline.5m.adj.baostock` | TS | A 股 5 分钟线后复权 | Baostock |
-| `ashare.kline.5m.raw.baostock` | TS | A 股 5 分钟线不复权 | Baostock |
-| `aindex.kline.1d.raw.baostock` | TS | A 股指数日线 | Baostock |
-| `ashare.adj_factor.baostock` | EV | A 股复权因子 | Baostock |
-| `ashare.concept.eastmoney` | EV | 概念板块成分股 | 东方财富 |
-| `ashare.industry.eastmoney` | EV | 行业板块成分股 | 东方财富 |
-| `ashare.dragon_tiger.eastmoney` | EV | 龙虎榜 | 东方财富 |
-| `ashare.inst_trade.eastmoney` | EV | 机构买卖每日统计 | 东方财富 |
-| `ashare.kline.1d.raw.tdx` | TS | A 股日线 (通达信) | [TDX](https://github.com/rainx/tdxPy) |
-| `ashare.kline.5m.raw.tdx` | TS | A 股 5 分钟线 (通达信) | [TDX](https://github.com/rainx/tdxPy) |
-| `ashare.kline.1m.raw.tdx` | TS | A 股 1 分钟线 (通达信) | [TDX](https://github.com/rainx/tdxPy) |
-| `aindex.kline.1d.raw.tdx` | TS | 指数日线 (通达信) | [TDX](https://github.com/rainx/tdxPy) |
-| `aindex.kline.5m.raw.tdx` | TS | 指数 5 分钟线 (通达信) | [TDX](https://github.com/rainx/tdxPy) |
-| `aindex.kline.1m.raw.tdx` | TS | 指数 1 分钟线 (通达信) | [TDX](https://github.com/rainx/tdxPy) |
-| `ashare.kline.1d.raw.stockdb` | TS | A 股日线全截面多因子 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) |
-| `ashare.kline.1m.raw.stockdb` | TS | A 股 1 分钟线 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) |
-| `ashare.adj_factor.stockdb` | EV | A 股复权因子 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) |
-| `ashare.concept.stockdb` | EV | 同花顺概念成分股 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) |
-| `ashare.industry.stockdb` | EV | 申万行业成分股 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) |
-| `aetf.kline.1d.raw.stockdb` | TS | 场内 ETF 日线 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) ⚠️ |
-| `aetf.kline.1m.raw.stockdb` | TS | 场内 ETF 1 分钟线 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) ⚠️ |
-| `aetf.adj_factor.stockdb` | EV | 场内 ETF 独立复权因子 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) ⚠️ |
+| `ashare.kline.1d.adj.baostock` | timeseries | A 股日线后复权 | Baostock |
+| `ashare.kline.1d.raw.baostock` | timeseries | A 股日线不复权 | Baostock |
+| `ashare.kline.5m.adj.baostock` | timeseries | A 股 5 分钟线后复权 | Baostock |
+| `ashare.kline.5m.raw.baostock` | timeseries | A 股 5 分钟线不复权 | Baostock |
+| `aindex.kline.1d.raw.baostock` | timeseries | A 股指数日线 | Baostock |
+| `ashare.adj_factor.baostock` | events | A 股复权因子 | Baostock |
+| `ashare.concept.eastmoney` | fields | 概念板块成分股 | 东方财富 |
+| `ashare.industry.eastmoney` | fields | 行业板块成分股 | 东方财富 |
+| `ashare.dragon_tiger.eastmoney` | events | 龙虎榜 | 东方财富 |
+| `ashare.inst_trade.eastmoney` | events | 机构买卖每日统计 | 东方财富 |
+| `ashare.kline.1d.raw.tdx` | timeseries | A 股日线 (通达信) | [TDX](https://github.com/rainx/tdxPy) |
+| `ashare.kline.5m.raw.tdx` | timeseries | A 股 5 分钟线 (通达信) | [TDX](https://github.com/rainx/tdxPy) |
+| `ashare.kline.1m.raw.tdx` | timeseries | A 股 1 分钟线 (通达信) | [TDX](https://github.com/rainx/tdxPy) |
+| `aindex.kline.1d.raw.tdx` | timeseries | 指数日线 (通达信) | [TDX](https://github.com/rainx/tdxPy) |
+| `aindex.kline.5m.raw.tdx` | timeseries | 指数 5 分钟线 (通达信) | [TDX](https://github.com/rainx/tdxPy) |
+| `aindex.kline.1m.raw.tdx` | timeseries | 指数 1 分钟线 (通达信) | [TDX](https://github.com/rainx/tdxPy) |
+| `ashare.kline.1d.raw.stockdb` | timeseries | A 股日线全截面多因子 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) |
+| `ashare.kline.1m.raw.stockdb` | timeseries | A 股 1 分钟线 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) |
+| `ashare.adj_factor.stockdb` | events | A 股复权因子 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) |
+| `ashare.concept.stockdb` | fields | 同花顺概念成分股 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) |
+| `ashare.industry.stockdb` | fields | 申万行业成分股 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) |
+| `aetf.kline.1d.raw.stockdb` | timeseries | 场内 ETF 日线 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) ⚠️ |
+| `aetf.kline.1m.raw.stockdb` | timeseries | 场内 ETF 1 分钟线 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) ⚠️ |
+| `aetf.adj_factor.stockdb` | events | 场内 ETF 独立复权因子 | [StockDB (free-stockdb)](https://github.com/hello245m/free-stockdb) ⚠️ |
 
 > [!WARNING]
 > **StockDB 稳定性提示**：实测 StockDB (free-stockdb) 0.3.5 版本存在静默截断、TCP 通信丢包、半包粘包等底层数据异常及静默漏数据错误，**不推荐使用**。日线行情推荐首选 **Baostock** 或 **通达信 (TDX)**；高频 1m/5m 行情推荐首选 **通达信 (TDX)**（支持读取本地 `vipdoc` 物理文件，稳定可靠无网络损耗）。

@@ -18,7 +18,13 @@ from ._parquet_compactor import (
     write_partitioned_staging,
 )
 from .base import StorageManager
-from .metadata import load_metadata, parse_polars_schema, resolve_parquet_scan_source, resolve_table_dir
+from .metadata import (
+    load_metadata,
+    parse_polars_schema,
+    resolve_data_files,
+    resolve_parquet_scan_source,
+    resolve_table_dir,
+)
 
 
 class ParquetStorage(StorageManager):
@@ -145,14 +151,19 @@ class ParquetStorage(StorageManager):
         return self._get_table_dir(table_id) / "data.parquet"
 
     def _is_flat_event(self, table_id: str) -> bool:
-        """判断该表是否使用平铺布局（无 timestamp 列的板块数据等）。"""
-        return self._get_flat_event_path(table_id).exists()
+        """判断该表是否使用平铺布局（无 timestamp 列的 fields/板块数据等）。"""
+        return self.category == "fields" or bool(
+            resolve_data_files(self._get_table_dir(table_id), "parquet", flat_only=True)
+        )
 
     def read_event(self, table_id: str, year: int = None, month: int = None) -> pl.DataFrame:
-        """读取 EV 数据。优先检查平铺文件，其次按年份/月份读取。"""
+        """读取 EV/Fields 数据。优先检查平铺文件，其次按年份/月份读取。"""
         if self._is_flat_event(table_id):
-            path = self._get_flat_event_path(table_id)
-            return self._read_with_schema(table_id, path) if path.exists() else pl.DataFrame()
+            files = resolve_data_files(self._get_table_dir(table_id), "parquet", flat_only=True)
+            if not files:
+                return pl.DataFrame()
+            dfs = [self._read_with_schema(table_id, p) for p in files]
+            return dfs[0] if len(dfs) == 1 else pl.concat(dfs, how="diagonal_relaxed")
 
         if year is None:
             raise ValueError("Year must be specified for partitioned event data")
@@ -316,18 +327,12 @@ class ParquetStorage(StorageManager):
                     shutil.rmtree(m, ignore_errors=True)
 
     def _get_active_parquet_files(self, table_id: str) -> list[Path]:
-        """获取所有正式落盘的 data.parquet 文件路径 (仅过滤表根目录下的 .staging/.merge_chunks 等临时子目录)"""
-        table_dir = self._get_table_dir(table_id)
-        if not table_dir.exists():
-            return []
-        return sorted([
-            p for p in table_dir.glob("**/data.parquet")
-            if not any(part.startswith((".", "_")) for part in p.relative_to(table_dir).parts)
-        ])
+        """获取所有正式落盘的 Parquet 文件路径（按扩展名扫描并排除 .staging/.tmp 等临时文件）。"""
+        return resolve_data_files(self._get_table_dir(table_id), "parquet")
 
     def get_all_symbols(self, table_id: str) -> list[str]:
         """扫描所有 parquet 文件，提取唯一证券代码"""
-        if self.category == "event":
+        if self.category in ("events", "fields"):
             return []
 
         parquet_files = self._get_active_parquet_files(table_id)
@@ -345,12 +350,6 @@ class ParquetStorage(StorageManager):
 
     def get_total_bars(self, table_id: str) -> int:
         """极速统计总行数 (基于 Parquet Metadata)"""
-        if self._is_flat_event(table_id):
-            path = self._get_flat_event_path(table_id)
-            if not path.exists():
-                return 0
-            return pl.scan_parquet(str(path)).select(pl.len()).collect().item()
-
         parquet_files = [str(p) for p in self._get_active_parquet_files(table_id)]
         if not parquet_files:
             return 0

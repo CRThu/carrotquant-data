@@ -87,11 +87,11 @@ def test_writer_flat_event_table(tmp_path):
     res = writer.write(
         table_id="custom.board.static",
         df=df,
-        category="event",
+        category="fields",
         formats=["parquet", "csv"]
     )
     
-    assert res["category"] == "event"
+    assert res["category"] == "fields"
     assert res["rows_written"] == 3
     
     # 验证物理文件为平铺 layout

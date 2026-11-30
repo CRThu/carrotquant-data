@@ -145,7 +145,8 @@ def tables_cmd(
     """
     all_tables = list_tables(format=format)
     series_tables = [t["table_id"] for t in all_tables if t["category"] == "timeseries"]
-    event_tables = [t["table_id"] for t in all_tables if t["category"] == "event"]
+    event_tables = [t["table_id"] for t in all_tables if t["category"] == "events"]
+    field_tables = [t["table_id"] for t in all_tables if t["category"] == "fields"]
 
     typer.echo("==================== 本地数据表概览 ====================")
     typer.echo("【时间序列 (TimeSeries) 表】:")
@@ -155,11 +156,18 @@ def tables_cmd(
         for t in series_tables:
             typer.echo(f"  - {t}")
 
-    typer.echo("\n【事件/静态 (Event) 表】:")
+    typer.echo("\n【时变事件 (Events) 表】:")
     if not event_tables:
         typer.echo("  (暂无事件表)")
     else:
         for t in event_tables:
+            typer.echo(f"  - {t}")
+
+    typer.echo("\n【非时变截面 (Fields) 表】:")
+    if not field_tables:
+        typer.echo("  (暂无截面表)")
+    else:
+        for t in field_tables:
             typer.echo(f"  - {t}")
     typer.echo("==========================================================")
 
@@ -171,17 +179,16 @@ def sources_cmd():
     """
     from cq.data.provider.provider_manager import ProviderManager
 
-    pm = ProviderManager()
     sources = list_sources()
 
     typer.echo("==================== 系统可用数据源 ====================")
     for src in sources:
-        try:
-            prov = pm._providers.get(src) or pm.get_provider(f"probe.{src}")
-            supported_tables = prov.get_supported_tables()
-        except Exception:
-            supported_tables = []
-        typer.echo(f"【数据源: {src}】(支持 {len(supported_tables)} 张表):")
+        src_spec = ProviderManager.get_source_spec(src)
+        supported_tables = [s.table_id for s in ProviderManager.list_table_specs(source=src)]
+        label = f"{src} ({src_spec.name})" if src_spec and src_spec.name and src_spec.name != src else src
+        typer.echo(f"【数据源: {label}】(支持 {len(supported_tables)} 张表):")
+        if src_spec and src_spec.description:
+            typer.echo(f"  说明: {src_spec.description}")
         for t in supported_tables:
             typer.echo(f"  - {t}")
         typer.echo("")
@@ -234,7 +241,7 @@ def tdx_download_cmd(
 def import_cmd(
     file: str = typer.Argument(..., help="要导入的外部数据文件路径 (.csv 或 .parquet)"),
     table_id: str = typer.Option(..., "--table", "-t", help="目标数据表 ID (如 my_custom_table)"),
-    category: str = typer.Option("timeseries", "--category", "-c", help="数据表类别 ('timeseries' 或 'event')，默认为 'timeseries'"),
+    category: str = typer.Option("timeseries", "--category", "-c", help="数据表类别 ('timeseries', 'events', 'fields')，默认为 'timeseries'"),
     formats: str = typer.Option("parquet", "--formats", "-f", help="目标存储格式，逗号分隔 (如 parquet,csv)"),
     mode: str = typer.Option("append", "--mode", "-m", help="写入模式 (append 增量合并，overwrite 覆盖)"),
     data_dir: Optional[str] = typer.Option(None, "--data-dir", help="指定数据存储根目录")

@@ -183,10 +183,10 @@ class TestStockDBProviderCapabilities:
         assert p.get_table_category("ashare.kline.1d.raw.stockdb") == "timeseries"
         assert p.get_sort_keys("ashare.kline.1d.raw.stockdb") == ["timestamp"]
 
-        assert p.get_table_category("ashare.adj_factor.stockdb") == "event"
+        assert p.get_table_category("ashare.adj_factor.stockdb") == "events"
         assert p.get_sort_keys("ashare.adj_factor.stockdb") == ["timestamp", "symbol"]
 
-        assert p.get_table_category("ashare.concept.stockdb") == "event"
+        assert p.get_table_category("ashare.concept.stockdb") == "fields"
         assert p.get_sort_keys("ashare.concept.stockdb") == ["board_code", "symbol"]
 
 

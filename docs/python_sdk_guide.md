@@ -196,7 +196,7 @@ df_inst = cq.data.ashare.inst_trade.get(symbols=None, start_date=None, end_date=
 
 #### 3.1.6 访问器属性与自省控制 (Table-Level Source & Format)
 
-系统严格遵循**单一事实来源（SSOT）**与**权责到表**的设计原则：
+系统严格遵循**权责到表**的设计原则：
 - **数据源 (`source`) 强绑定于具体表**：每张表独立自洽维护自身的数据源与支持列表，严禁通过市场级或全局级强塞通用 source，彻底杜绝跨表污染（例如 TDX 仅支持行情 K 线，绝不允许污染概念板块表）；
 - **存储格式 (`format`) 严格收敛于具体表**：每张表独立自洽维护自身持久化存储格式（默认 `"parquet"`），支持独立切换，表与表之间绝对物理隔离；
 - **防呆强类型校验**：赋值不支持的 `source` 或非法 `format` 时，立即抛出 `ValueError` 显式拦截，坚决杜绝运行期隐式错乱。
@@ -206,13 +206,13 @@ df_inst = cq.data.ashare.inst_trade.get(symbols=None, start_date=None, end_date=
 | 访问器路径 | 说明 | 类别 | 默认数据源 (`source`) | 支持的数据源 (`supported_sources`) | 默认格式 (`format`) |
 | :--- | :--- | :---: | :---: | :--- | :---: |
 | `cq.data.ashare.kline` | A 股个股 K 线 | TS | `"baostock"` | `['baostock', 'stockdb', 'tdx']` | `"parquet"` |
-| `cq.data.ashare.adj_factor` | A 股个股后复权因子 | EV | `"baostock"` | `['baostock', 'stockdb']` | `"parquet"` |
-| `cq.data.ashare.concept` | 概念板块成分股 | EV | `"eastmoney"` | `['eastmoney', 'stockdb']` | `"parquet"` |
-| `cq.data.ashare.industry` | 行业板块成分股 | EV | `"eastmoney"` | `['eastmoney', 'stockdb']` | `"parquet"` |
-| `cq.data.ashare.dragon_tiger` | 龙虎榜每日统计 | EV | `"eastmoney"` | `['eastmoney']` | `"parquet"` |
-| `cq.data.ashare.inst_trade` | 机构席位交易统计 | EV | `"eastmoney"` | `['eastmoney']` | `"parquet"` |
+| `cq.data.ashare.adj_factor` | A 股个股后复权因子 | Events | `"baostock"` | `['baostock', 'stockdb']` | `"parquet"` |
+| `cq.data.ashare.concept` | 概念板块成分股 | Fields | `"eastmoney"` | `['eastmoney', 'stockdb']` | `"parquet"` |
+| `cq.data.ashare.industry` | 行业板块成分股 | Fields | `"eastmoney"` | `['eastmoney', 'stockdb']` | `"parquet"` |
+| `cq.data.ashare.dragon_tiger` | 龙虎榜每日统计 | Events | `"eastmoney"` | `['eastmoney']` | `"parquet"` |
+| `cq.data.ashare.inst_trade` | 机构席位交易统计 | Events | `"eastmoney"` | `['eastmoney']` | `"parquet"` |
 | `cq.data.aetf.kline` | 场内基金与 ETF K 线 | TS | `"stockdb"` | `['stockdb']` | `"parquet"` |
-| `cq.data.aetf.adj_factor` | 场内基金独立复权因子 | EV | `"stockdb"` | `['stockdb']` | `"parquet"` |
+| `cq.data.aetf.adj_factor` | 场内基金独立复权因子 | Events | `"stockdb"` | `['stockdb']` | `"parquet"` |
 | `cq.data.aindex.kline` | 大盘指数 K 线 | TS | `"baostock"` | `['baostock', 'tdx']` | `"parquet"` |
 
 ##### 2. 表级属性查询、修改与防呆校验示例
@@ -294,7 +294,7 @@ result = cq.data.write(
 - **参数说明 (Args)**:
   - `table_id` (`str`, 必填): 数据表 ID (如 `"my_factor"` 或 `"crypto.kline.1d.binance"`)。
   - `df` (`pl.DataFrame`, 必填): 要写入的 Polars DataFrame。
-  - `category` (`str`, 可选): 数据集类别 (`"timeseries"` 或 `"event"`)，默认为 `"timeseries"`。写入纯静态平铺表时需显式传入 `"event"`。
+  - `category` (`str`, 可选): 数据集类别 (`"timeseries"`、`"events"` 或 `"fields"`)，默认为 `"timeseries"`。写入时变离散事件表用 `"events"`，写入无时间列的非时变静态平铺表用 `"fields"`。
   - `formats` (`str` 或 `List[str]`, 可选): 存储格式，默认 `"parquet"` (可选 `"parquet"`, `"csv"`, 或 `["parquet", "csv"]`)。
   - `mode` (`str`, 可选): 写入模式，默认 `"append"` (增量合并去重)。支持 `"append"` 与 `"overwrite"` (覆盖)。
   - `sort_keys` (`List[str]`, 可选): 事件表平铺模式下的自定义排序列。
@@ -314,9 +314,11 @@ result = cq.data.write(
 import cq.data
 from cq.data.provider.base import BaseProvider
 
-@cq.data.register_provider("my_source")
+@cq.data.register_provider("my_source", name="我的数据源", description="自定义行情与板块数据源")
+@cq.data.register_table("custom.kline.1d", category="timeseries", name="自定义日线")
+@cq.data.register_table("custom.board", category="fields", sort_keys=["board_code", "symbol"], name="自定义板块")
 class MyCustomProvider(BaseProvider):
-    # 实现 fetch, get_all_symbols, get_supported_tables, get_table_category, get_sort_keys
+    # 实现 fetch 与 get_all_symbols（表元信息由注册器自动托管）
     ...
 
 # 定义后即可直接调度同步

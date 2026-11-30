@@ -49,7 +49,7 @@ def test_custom_table_full_sdk_lifecycle(tmp_path):
         write(
             table_id="crypto.funding_rate.binance",
             df=df_event,
-            category="event"
+            category="events"
         )
         
         # 3. 探查表清单
