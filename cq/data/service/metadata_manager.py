@@ -12,7 +12,7 @@ class MetadataManager:
         self.data_dir = Path(target_dir)
 
     def _get_metadata_path(self, table_id: str, format: str) -> Path:
-        """元数据路径：data_dir/{format}/{table_id}/metadata.json"""
+        """元数据路径：data_dir/{table_id}.{format}/metadata.json"""
         return get_metadata_path(self.data_dir, table_id, format)
 
     def load(self, table_id: str, format: str) -> dict:

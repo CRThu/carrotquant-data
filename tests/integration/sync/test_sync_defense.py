@@ -93,7 +93,7 @@ def test_sync_manager_initial_silent(temp_data_dir, mock_baostock):
     sync_mgr.sync(table_id, "csv", "1990-01-01", "1990-01-02")
     
     # 验证表目录不存在
-    table_dir = temp_data_dir / "csv" / table_id
+    table_dir = temp_data_dir / f"{table_id}.csv"
     assert not table_dir.exists(), "初次同步无数据不应该创建表目录"
 
 def test_sync_manager_incremental_silent(temp_data_dir, mock_baostock):
@@ -105,7 +105,7 @@ def test_sync_manager_incremental_silent(temp_data_dir, mock_baostock):
     format = "csv"
     
     # 1. 手动注入数据
-    storage = CSVStorage(str(temp_data_dir / "csv"))
+    storage = CSVStorage(str(temp_data_dir), format_suffix=True)
     test_df = pl.DataFrame({
         "timestamp": [1704067200000], 
         "datetime": ["2024-01-01T00:00:00.000"],
@@ -126,7 +126,7 @@ def test_sync_manager_incremental_silent(temp_data_dir, mock_baostock):
     metadata_mgr.save(table_id, format, initial_metadata)
     
     # 记录初始元数据修改时间
-    metadata_path = Path(temp_data_dir) / format / table_id / "metadata.json"
+    metadata_path = Path(temp_data_dir) / f"{table_id}.{format}" / "metadata.json"
     initial_mtime = metadata_path.stat().st_mtime
     initial_content = metadata_path.read_text()
     
@@ -148,16 +148,14 @@ def test_storage_empty_write_interception(temp_data_dir):
     测试存储层空拦截：空 DataFrame 不写入文件
     """
     # CSV
-    csv_root = temp_data_dir / "csv"
-    csv_storage = CSVStorage(str(csv_root))
+    csv_storage = CSVStorage(str(temp_data_dir), format_suffix=True)
     csv_storage.write_series("test.table", pl.DataFrame())
-    assert not (csv_root / "test.table").exists(), "空数据不应该创建表目录"
+    assert not (temp_data_dir / "test.table.csv").exists(), "空数据不应该创建表目录"
 
     # Parquet
-    pq_root = temp_data_dir / "parquet"
-    pq_storage = ParquetStorage(str(pq_root))
+    pq_storage = ParquetStorage(str(temp_data_dir), format_suffix=True)
     pq_storage.write_series("test.table", pl.DataFrame())
-    assert not (pq_root / "test.table").exists(), "空数据不应该创建表目录"
+    assert not (temp_data_dir / "test.table.parquet").exists(), "空数据不应该创建表目录"
 
 def test_sync_manager_provider_exception(temp_data_dir):
     """
@@ -188,7 +186,7 @@ def test_sync_manager_provider_exception(temp_data_dir):
         assert "模拟网络异常" in str(exc_info.value)
         
         # 验证表目录不存在（异常中断不应该创建）
-        table_dir = temp_data_dir / "csv" / table_id
+        table_dir = temp_data_dir / f"{table_id}.csv"
         assert not table_dir.exists(), "异常中断不应该创建表目录"
 
 def test_sync_manager_partial_failure(temp_data_dir):
@@ -230,7 +228,7 @@ def test_sync_manager_partial_failure(temp_data_dir):
         assert "第二个 symbol 失败" in str(exc_info.value)
         
         # Fail-Fast 策略：失败时不写入任何数据
-        csv_storage = CSVStorage(str(temp_data_dir / "csv"))
+        csv_storage = CSVStorage(str(temp_data_dir), format_suffix=True)
         symbols = csv_storage.get_all_symbols(table_id)
         # 由于是批量写入，第一个symbol成功后会立即写入，但第二个失败会中断
         # 实际行为取决于批量大小，这里验证没有数据写入也是合理的
@@ -240,7 +238,7 @@ def test_storage_duplicate_timestamp_handling(temp_data_dir):
     """
     测试存储层重复 timestamp 处理：毫秒级对齐和 unique 排序
     """
-    csv_storage = CSVStorage(str(temp_data_dir / "csv"))
+    csv_storage = CSVStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.duplicate"
     
     # 写入包含重复 timestamp 的数据
@@ -275,7 +273,7 @@ def test_storage_cross_year_partition(temp_data_dir):
     """
     测试存储层跨年分区：验证年份目录创建
     """
-    csv_storage = CSVStorage(str(temp_data_dir / "csv"))
+    csv_storage = CSVStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.cross.year"
     
     # 写入跨年数据
@@ -289,8 +287,8 @@ def test_storage_cross_year_partition(temp_data_dir):
     csv_storage.write_series(table_id, df)
     
     # 验证年份目录存在
-    year_2024_dir = temp_data_dir / "csv" / table_id / "year=2024"
-    year_2025_dir = temp_data_dir / "csv" / table_id / "year=2025"
+    year_2024_dir = temp_data_dir / f"{table_id}.csv" / "year=2024"
+    year_2025_dir = temp_data_dir / f"{table_id}.csv" / "year=2025"
     
     assert year_2024_dir.exists(), "2024 年目录应该存在"
     assert year_2025_dir.exists(), "2025 年目录应该存在"

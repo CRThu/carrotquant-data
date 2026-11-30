@@ -17,6 +17,7 @@ from cq.data.storage.metadata import (
     detect_table_format,
     parse_polars_schema,
     resolve_parquet_scan_source,
+    resolve_table_dir,
 )
 from cq.data.storage.storage_factory import StorageFactory
 from cq.data.utils.time_utils import parse_date_to_ts, align_to_day_end
@@ -130,7 +131,7 @@ class DataReader:
         metadata: Optional[dict] = None,
     ) -> Optional[str]:
         """确定 Parquet 扫描的数据源路径或通配符 Pattern。"""
-        table_dir = self.data_dir / "parquet" / table_id
+        table_dir = resolve_table_dir(self.data_dir, table_id, "parquet")
         if metadata is None:
             metadata = self.meta_mgr.load(table_id, "parquet")
         return resolve_parquet_scan_source(table_dir, metadata=metadata)
@@ -164,7 +165,7 @@ class DataReader:
 
         # 4. Parquet 极速流式 Lazy 分支 (0 内存积压，谓词与投影完全下推)
         if fmt == "parquet":
-            table_dir = self.data_dir / "parquet" / table_id
+            table_dir = resolve_table_dir(self.data_dir, table_id, "parquet")
             if not table_dir.exists():
                 return pl.DataFrame()
 
@@ -214,7 +215,8 @@ class DataReader:
         storage = StorageFactory.get_storage(
             storage_format=fmt,
             data_dir=str(self.data_dir),
-            category=category
+            category=category,
+            format_suffix=None,
         )
 
         # 5. 决定涉及的年份 (CSV 模式)
@@ -229,7 +231,7 @@ class DataReader:
 
         # 如果无法从日期推导年份，扫描磁盘获取存在数据的年份
         if years is None:
-            base_dir = self.data_dir / fmt / table_id
+            base_dir = resolve_table_dir(self.data_dir, table_id, fmt)
             if base_dir.exists():
                 year_dirs = [d.name for d in base_dir.glob("year=*") if d.is_dir()]
                 found_years = []

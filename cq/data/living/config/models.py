@@ -5,6 +5,7 @@ Living 模块强类型配置模型体系 (Pydantic v2)。
 严格遵循约定优于配置与单一事实来源 (SSOT) 原则，零冗余兼容垫片。
 """
 
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import urlsplit
@@ -118,7 +119,7 @@ class CalendarConfig(CachedSourceConfig):
     市场交易日历配置。
     统筹本地日历缓存、顺位回退数据源 (sources) 与日内开盘时段 (sessions)。
     """
-    file: str = Field(default="data/living/cache/trade_calendar.json", description="本地日历缓存文件路径")
+    file: str = Field(default="data/living/.cache/trade_calendar.json", description="本地日历缓存文件路径")
     update_at: Optional[str] = Field(default="08:30", description="每日自动刷新时间 (HH:MM)；设为 null 关闭自动更新")
     sources: List[SourceItemConfig] = Field(
         default_factory=lambda: [
@@ -144,7 +145,7 @@ class SymbolsConfig(CachedSourceConfig):
     支持本地缓存与每日盘前顺位发现刷新 (sources)。
     """
     kind: str = Field(default="ashare", description="标的类别标识 (如 ashare, aindex)")
-    file: str = Field(default="data/living/cache/symbols.json", description="本地标的池缓存文件路径")
+    file: str = Field(default="data/living/.cache/symbols.json", description="本地标的池缓存文件路径")
     update_at: Optional[str] = Field(default="09:15", description="每日自动刷新时间 (HH:MM)；设为 null 关闭自动更新")
     sources: List[SourceItemConfig] = Field(default_factory=list, description="标的池顺位发现数据源列表")
 
@@ -388,6 +389,7 @@ class LimiterConfig(BaseModel):
 
 class LivingConfig(BaseModel):
     """Living 守护服务全局配置聚合根"""
+    root: str = Field(default=".", description="Living 运行时基准根目录 (默认当前工作目录 cwd)")
     server: ServerConfig = Field(default_factory=ServerConfig, description="WebSocket 服务监听与鉴权配置")
     log: LogConfig = Field(default_factory=LogConfig, description="日志落盘配置")
     storage: StorageConfig = Field(default_factory=StorageConfig, description="数据持久化落盘配置")
@@ -407,9 +409,17 @@ class LivingConfig(BaseModel):
     events: List[EventConfig] = Field(default_factory=list, description="强时效事件表配置列表 (如龙虎榜)")
     fields: List[FieldConfig] = Field(default_factory=list, description="缓变维度映射表配置列表 (如概念/行业板块)")
 
+    @field_validator("root")
+    @classmethod
+    def normalize_root(cls, value: Optional[str]) -> str:
+        if value is None:
+            return "."
+        cleaned = str(value).strip()
+        return cleaned or "."
+
     @model_validator(mode="after")
-    def validate_unique_tables(self) -> "LivingConfig":
-        """确保 streams、events、fields 之间不存在同名 table 冲突。"""
+    def resolve_and_validate(self) -> "LivingConfig":
+        """校验表名唯一性，并在 root 非默认 '.' 时按 root 重定向所有相对路径。"""
         seen: Dict[str, str] = {}
         for section, items in (
             ("streams", self.streams),
@@ -422,6 +432,39 @@ class LivingConfig(BaseModel):
                         f"重复的数据表定义 '{item.table}' (同时出现在 {seen[item.table]} 与 {section})"
                     )
                 seen[item.table] = section
+
+        if self.root != ".":
+            self.apply_root(self.root)
+        return self
+
+    def apply_root(self, root_dir: Union[str, Path]) -> "LivingConfig":
+        """将 root 及所有相对路径（storage/log/cache）统一基于 root_dir 解析；绝对路径保持不变。"""
+        cleaned = str(root_dir).strip() or "."
+        self.root = cleaned
+        if cleaned == ".":
+            return self
+
+        base = Path(cleaned).expanduser()
+
+        def _rebase(raw_path: Optional[str], default_rel: Optional[str] = None) -> Optional[str]:
+            target = raw_path if raw_path is not None else default_rel
+            if target is None:
+                return None
+            p = Path(target)
+            return str(p) if p.is_absolute() else str(base / p)
+
+        self.storage.dir = _rebase(self.storage.dir, "data/living")
+        self.log.dir = _rebase(self.log.dir, "logs/living")
+        for cal in self.calendars.values():
+            cal.file = _rebase(cal.file) or cal.file
+        for sym in self.symbols.values():
+            sym.file = _rebase(sym.file) or sym.file
+        for ev in self.events:
+            if ev.file is not None:
+                ev.file = _rebase(ev.file)
+        for fd in self.fields:
+            if fd.file is not None:
+                fd.file = _rebase(fd.file)
         return self
 
     def get_calendar(self, name: str) -> Optional[CalendarConfig]:
@@ -458,9 +501,14 @@ class LivingConfig(BaseModel):
         return None
 
 
-def load_living_config(config_path: Union[str, Path]) -> LivingConfig:
+def load_living_config(
+    config_path: Union[str, Path],
+    *,
+    root: Optional[str] = None,
+) -> LivingConfig:
     """
-    从 YAML 或 JSON 文件加载并校验 LivingConfig
+    从 YAML 或 JSON 文件加载并校验 LivingConfig。
+    root 优先级：显式参数 root > 环境变量 CQDATA_LIVING_ROOT > YAML living.root > '.' (cwd)。
     """
     path = Path(config_path)
     if not path.is_file():
@@ -472,5 +520,13 @@ def load_living_config(config_path: Union[str, Path]) -> LivingConfig:
     if not isinstance(raw_dict, dict):
         raise ValueError(f"Invalid configuration format in {path}, expected dictionary")
 
-    root_data = raw_dict.get("living", raw_dict)
+    root_data = dict(raw_dict.get("living", raw_dict))
+    env_root = os.getenv("CQDATA_LIVING_ROOT")
+    effective_root = (
+        root.strip() if root is not None and root.strip()
+        else (env_root.strip() if env_root and env_root.strip() else None)
+    )
+    if effective_root is not None:
+        root_data["root"] = effective_root
+
     return LivingConfig.model_validate(root_data)

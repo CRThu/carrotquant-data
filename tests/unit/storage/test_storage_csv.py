@@ -7,7 +7,7 @@ from cq.data.service.metadata_manager import MetadataManager
 
 def _stamp_metadata(storage, table_id, df, category="timeseries"):
     """辅助函数：为测试生成元数据"""
-    meta_mgr = MetadataManager(storage.data_dir.parent)
+    meta_mgr = MetadataManager(storage.data_dir)
     meta_mgr.save(table_id, "csv", {
         "table_id": table_id, "category": category, "format": "csv",
         "schema": {k: str(v) for k, v in df.schema.items()}
@@ -19,7 +19,7 @@ def test_csv_storage_timestamp_merge(temp_data_dir):
     测试 CSV 存储层的增量覆盖逻辑（Keep Last）
     当写入的数据中包含已有时间戳但数值不同时，旧数据应被新数据覆盖
     """
-    storage = CSVStorage(str(temp_data_dir / "csv"))
+    storage = CSVStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.csv.timestamp_merge"
     
     # 第一次写入
@@ -57,7 +57,7 @@ def test_csv_storage_cross_year_partition(temp_data_dir):
     测试 CSV 存储层的跨年分区写入
     验证是否正确根据 Hive 分区规则（year=YYYY）分拆到不同的文件夹
     """
-    storage = CSVStorage(str(temp_data_dir / "csv"))
+    storage = CSVStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.csv.cross_year"
     
     # 写入跨年数据
@@ -72,12 +72,12 @@ def test_csv_storage_cross_year_partition(temp_data_dir):
     _stamp_metadata(storage, table_id, df)
     
     # 验证 2024 年目录和文件
-    year_2024_dir = temp_data_dir / "csv" / table_id / "year=2024"
+    year_2024_dir = temp_data_dir / f"{table_id}.csv" / "year=2024"
     assert year_2024_dir.exists(), "2024 年目录应该存在"
     assert (year_2024_dir / "sh.600000.csv").exists(), "2024 年的 sh.600000.csv 文件应该存在"
     
     # 验证 2025 年目录和文件
-    year_2025_dir = temp_data_dir / "csv" / table_id / "year=2025"
+    year_2025_dir = temp_data_dir / f"{table_id}.csv" / "year=2025"
     assert year_2025_dir.exists(), "2025 年目录应该存在"
     assert (year_2025_dir / "sh.600000.csv").exists(), "2025 年的 sh.600000.csv 文件应该存在"
 
@@ -87,7 +87,7 @@ def test_csv_storage_metadata_stats(temp_data_dir):
     测试 CSV 存储引擎的统计接口
     验证在多分区文件夹（2024, 2025）存在的情况下，能正确汇总计算全局的股票总数和总行数
     """
-    storage = CSVStorage(str(temp_data_dir / "csv"))
+    storage = CSVStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.csv.metadata_stats"
     
     # 写入 2024 年的数据
@@ -128,7 +128,7 @@ def test_csv_storage_write_read(temp_data_dir):
     """
     测试 CSV 存储层的基本写入和读取功能
     """
-    storage = CSVStorage(str(temp_data_dir / "csv"))
+    storage = CSVStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.csv.write_read"
     
     # 写入数据
@@ -147,7 +147,7 @@ def test_csv_storage_write_read(temp_data_dir):
     _stamp_metadata(storage, table_id, df)
     
     # 验证文件系统中是否生成了 year=2023/sh.600000.csv 这种结构的路径
-    year_dir = temp_data_dir / "csv" / table_id / "year=2023"
+    year_dir = temp_data_dir / f"{table_id}.csv" / "year=2023"
     assert year_dir.exists(), "2023 年目录应该存在"
     
     csv_file = year_dir / "sh.600000.csv"
@@ -166,7 +166,7 @@ def test_csv_storage_multiple_symbols(temp_data_dir):
     """
     测试 CSV 存储层的多 symbol 支持
     """
-    storage = CSVStorage(str(temp_data_dir / "csv"))
+    storage = CSVStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.csv.multi_symbols"
     
     # 写入多个 symbol 的数据
@@ -195,7 +195,7 @@ def test_csv_storage_empty_write(temp_data_dir):
     """
     测试 CSV 存储层的空数据写入拦截
     """
-    storage = CSVStorage(str(temp_data_dir / "csv"))
+    storage = CSVStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.csv.empty"
     
     # 写入空 DataFrame
@@ -203,7 +203,7 @@ def test_csv_storage_empty_write(temp_data_dir):
     storage.write_series(table_id, empty_df)
     
     # 验证不应该创建表目录
-    table_dir = temp_data_dir / "csv" / table_id
+    table_dir = temp_data_dir / f"{table_id}.csv"
     assert not table_dir.exists(), "空数据不应该创建表目录"
 
 
@@ -211,7 +211,7 @@ def test_csv_storage_incremental_update(temp_data_dir):
     """
     测试 CSV 存储层的增量更新能力
     """
-    storage = CSVStorage(str(temp_data_dir / "csv"))
+    storage = CSVStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.csv.incremental"
     
     # 第一次写入
@@ -246,7 +246,7 @@ def test_csv_storage_deduplication(temp_data_dir):
     """
     测试 CSV 存储层的幂等/去重能力
     """
-    storage = CSVStorage(str(temp_data_dir / "csv"))
+    storage = CSVStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.csv.dedup"
     
     # 写入包含重复 timestamp 的数据
@@ -281,7 +281,7 @@ def test_csv_storage_sorting(temp_data_dir):
     """
     测试 CSV 存储层的排序能力
     """
-    storage = CSVStorage(str(temp_data_dir / "csv"))
+    storage = CSVStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.csv.sorting"
     
     # 写入乱序数据
@@ -306,7 +306,7 @@ def test_csv_storage_global_time_range(temp_data_dir):
     """
     测试 CSV 存储层的全局时间范围计算
     """
-    storage = CSVStorage(str(temp_data_dir / "csv"))
+    storage = CSVStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.csv.time_range"
     
     # 写入跨年数据
@@ -331,7 +331,7 @@ def test_csv_storage_ev_no_symbol(temp_data_dir):
     测试 CSV 存储对无 symbol 列 EV 数据的处理
     验证系统能够正确处理没有 symbol 列的宏观数据（如利率、指数成分变动）
     """
-    storage = CSVStorage(str(temp_data_dir / "csv"), category="event")
+    storage = CSVStorage(str(temp_data_dir), format_suffix=True, category="event")
     table_id = "test.csv.ev_no_symbol"
     
     # 创建测试数据：没有 symbol 列，只有 timestamp 和 value
@@ -345,14 +345,14 @@ def test_csv_storage_ev_no_symbol(temp_data_dir):
     _stamp_metadata(storage, table_id, df, category="event")
     
     # 手动补齐元数据
-    meta_mgr = MetadataManager(storage.data_dir.parent)
+    meta_mgr = MetadataManager(storage.data_dir)
     meta_mgr.save(table_id, "csv", {
         "table_id": table_id, "category": "event", "format": "csv",
         "schema": {k: str(v) for k, v in df.schema.items()}
     })
     
     # 验证文件创建
-    table_dir = temp_data_dir / "csv" / table_id
+    table_dir = temp_data_dir / f"{table_id}.csv"
     data_file = table_dir / "year=2024" / "data.csv"
     
     assert data_file.exists(), "数据文件未创建"
@@ -395,11 +395,11 @@ def test_csv_read_without_metadata_raises(temp_data_dir):
     测试 CSV 读取无 metadata.json 时应抛出 RuntimeError
     """
     import os
-    storage = CSVStorage(str(temp_data_dir / "csv"))
+    storage = CSVStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.csv.no_metadata"
 
     # 手动创建 CSV 文件但不创建 metadata.json
-    year_dir = temp_data_dir / "csv" / table_id / "year=2024"
+    year_dir = temp_data_dir / f"{table_id}.csv" / "year=2024"
     year_dir.mkdir(parents=True, exist_ok=True)
     csv_file = year_dir / "sh.600000.csv"
 
@@ -422,7 +422,7 @@ def test_csv_read_with_schema_override(temp_data_dir):
     """
     测试 CSV 读取支持 schema_override 参数（跳过 metadata 加载）
     """
-    storage = CSVStorage(str(temp_data_dir / "csv"))
+    storage = CSVStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.csv.schema_override"
 
     df = pl.DataFrame({
@@ -445,7 +445,7 @@ def test_csv_write_series_with_schema_cast(temp_data_dir):
     """
     测试 CSV 写入后的数据类型一致性
     """
-    storage = CSVStorage(str(temp_data_dir / "csv"))
+    storage = CSVStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.csv.schema_cast"
 
     df = pl.DataFrame({

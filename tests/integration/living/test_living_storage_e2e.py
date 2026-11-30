@@ -269,13 +269,13 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         for _ in range(40):
             if (
                 runner._storage.has_staged_data("2026-11-27")
-                and (tmp_path / "parquet" / "ashare.dragon_tiger" / "year=2026" / "month=11" / "data.parquet").is_file()
-                and (tmp_path / "parquet" / "ashare.concept" / "data.parquet").is_file()
+                and (tmp_path / "ashare.dragon_tiger" / "year=2026" / "month=11" / "data.parquet").is_file()
+                and (tmp_path / "ashare.concept" / "data.parquet").is_file()
             ):
                 break
             await asyncio.sleep(0.05)
 
-        assert (tmp_path / "parquet" / "ashare.concept" / "data.parquet").is_file()
+        assert (tmp_path / "ashare.concept" / "data.parquet").is_file()
 
         assert runner._storage.has_staged_data("2026-11-27") is True
         # 仅存在 .staging 时 DataReader 隔离，不读取未归档分片
@@ -288,7 +288,7 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         await server.stop()
 
     # 4. 模拟进程崩溃遗留 .staging（streams 与 fields），重新启动 LivingRuntime 验证 prepare() 自动自愈
-    orphan_stream_stage = tmp_path / "parquet" / "ashare.snapshot" / "year=2026" / "month=11" / "day=26" / ".staging"
+    orphan_stream_stage = tmp_path / "ashare.snapshot" / "year=2026" / "month=11" / "day=26" / ".staging"
     orphan_stream_stage.mkdir(parents=True, exist_ok=True)
     ts_crash = int(datetime(2026, 11, 26, 14, 58, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
     (
@@ -304,7 +304,7 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         .write_parquet(orphan_stream_stage / "part_crash.parquet")
     )
 
-    orphan_field_stage = tmp_path / "parquet" / "ashare.concept" / ".staging"
+    orphan_field_stage = tmp_path / "ashare.concept" / ".staging"
     orphan_field_stage.mkdir(parents=True, exist_ok=True)
     pl.DataFrame({
         "board_code": ["BK01"],
@@ -325,8 +325,8 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
     await rt_recover.prepare()
     assert not orphan_stream_stage.exists()
     assert not orphan_field_stage.exists()
-    assert (tmp_path / "parquet" / "ashare.snapshot" / "year=2026" / "month=11" / "day=26" / "data.parquet").is_file()
-    assert (tmp_path / "parquet" / "ashare.concept" / "data.parquet").is_file()
+    assert (tmp_path / "ashare.snapshot" / "year=2026" / "month=11" / "day=26" / "data.parquet").is_file()
+    assert (tmp_path / "ashare.concept" / "data.parquet").is_file()
 
     # 5. 验证与离线 Python SDK、FastAPI REST 与 Typer CLI 100% 互通（退出前恢复全局 settings）
     orig_data_dir = settings.data_dir

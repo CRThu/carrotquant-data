@@ -8,7 +8,7 @@ from cq.data.service.metadata_manager import MetadataManager
 def _stamp_metadata(storage, table_id, df, category="timeseries", mode="append", sort_keys=None):
     """辅助函数：为测试收敛分片并生成元数据，完成任务生命周期闭环"""
     storage.finalize(table_id, mode=mode, sort_keys=sort_keys)
-    meta_mgr = MetadataManager(storage.data_dir.parent)
+    meta_mgr = MetadataManager(storage.data_dir)
     meta_mgr.save(table_id, "parquet", {
         "table_id": table_id, 
         "category": category, 
@@ -21,7 +21,7 @@ def test_parquet_storage_write_read(temp_data_dir):
     """
     测试 Parquet 的 Hive 分区写入（按年/月分区）
     """
-    storage = ParquetStorage(str(temp_data_dir / "parquet"))
+    storage = ParquetStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.parquet.write_read"
     
     # 写入 2023 年 1 月的数据
@@ -40,7 +40,7 @@ def test_parquet_storage_write_read(temp_data_dir):
     _stamp_metadata(storage, table_id, df)
     
     # 验证文件系统中是否生成了 year=2023/data.parquet 这种结构的路径
-    year_dir = temp_data_dir / "parquet" / table_id / "year=2023"
+    year_dir = temp_data_dir / f"{table_id}.parquet" / "year=2023"
     assert year_dir.exists(), "2023 年目录应该存在"
     
     parquet_file = year_dir / "data.parquet"
@@ -64,7 +64,7 @@ def test_parquet_storage_deduplication(temp_data_dir):
     测试 Parquet 存储层的幂等/去重能力
     写入两条具有相同 symbol 和 timestamp 但数值不同的数据，验证读取时应仅保留最新的一条
     """
-    storage = ParquetStorage(str(temp_data_dir / "parquet"))
+    storage = ParquetStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.parquet.dedup"
     
     # 第一次写入
@@ -103,7 +103,7 @@ def test_parquet_storage_sorting(temp_data_dir):
     测试 Parquet 存储层的排序能力
     写入乱序的股票数据，验证物理磁盘上的 Parquet 文件内部是否已按照 timestamp 和 symbol 升序排列
     """
-    storage = ParquetStorage(str(temp_data_dir / "parquet"))
+    storage = ParquetStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.parquet.sorting"
     
     # 写入乱序数据
@@ -123,7 +123,7 @@ def test_parquet_storage_sorting(temp_data_dir):
     assert symbols == sorted(symbols), "symbol 列表应该按字母顺序排列"
     
     # 验证物理存储的排序（直接读取 Parquet 文件）
-    parquet_file = temp_data_dir / "parquet" / table_id / "year=2023" / "data.parquet"
+    parquet_file = temp_data_dir / f"{table_id}.parquet" / "year=2023" / "data.parquet"
     assert parquet_file.exists(), "Parquet 文件应该存在"
     
     # 直接读取物理文件验证排序
@@ -147,7 +147,7 @@ def test_parquet_storage_cross_year(temp_data_dir):
     """
     测试 Parquet 存储层的跨年分区能力
     """
-    storage = ParquetStorage(str(temp_data_dir / "parquet"))
+    storage = ParquetStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.parquet.cross_year"
     
     # 写入跨年数据
@@ -162,12 +162,12 @@ def test_parquet_storage_cross_year(temp_data_dir):
     _stamp_metadata(storage, table_id, df)
     
     # 验证 2024 年目录和文件
-    year_2024_dir = temp_data_dir / "parquet" / table_id / "year=2024"
+    year_2024_dir = temp_data_dir / f"{table_id}.parquet" / "year=2024"
     assert year_2024_dir.exists(), "2024 年目录应该存在"
     assert (year_2024_dir / "data.parquet").exists(), "data.parquet 文件应该存在"
     
     # 验证 2025 年目录和文件
-    year_2025_dir = temp_data_dir / "parquet" / table_id / "year=2025"
+    year_2025_dir = temp_data_dir / f"{table_id}.parquet" / "year=2025"
     assert year_2025_dir.exists(), "2025 年目录应该存在"
     assert (year_2025_dir / "data.parquet").exists(), "data.parquet 文件应该存在"
 
@@ -176,7 +176,7 @@ def test_parquet_storage_multiple_symbols(temp_data_dir):
     """
     测试 Parquet 存储层的多 symbol 支持
     """
-    storage = ParquetStorage(str(temp_data_dir / "parquet"))
+    storage = ParquetStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.parquet.multi_symbols"
     
     # 写入多个 symbol 的数据
@@ -205,7 +205,7 @@ def test_parquet_storage_empty_write(temp_data_dir):
     """
     测试 Parquet 存储层的空数据写入拦截
     """
-    storage = ParquetStorage(str(temp_data_dir / "parquet"))
+    storage = ParquetStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.parquet.empty"
     
     # 写入空 DataFrame
@@ -213,7 +213,7 @@ def test_parquet_storage_empty_write(temp_data_dir):
     storage.write_series(table_id, empty_df)
     
     # 验证不应该创建表目录
-    table_dir = temp_data_dir / "parquet" / table_id
+    table_dir = temp_data_dir / f"{table_id}.parquet"
     assert not table_dir.exists(), "空数据不应该创建表目录"
 
 
@@ -221,7 +221,7 @@ def test_parquet_storage_metadata_stats(temp_data_dir):
     """
     测试 Parquet 存储层的统计接口
     """
-    storage = ParquetStorage(str(temp_data_dir / "parquet"))
+    storage = ParquetStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.parquet.stats"
     
     # 写入跨年、多 symbol 的数据
@@ -255,7 +255,7 @@ def test_parquet_storage_ev_no_symbol(temp_data_dir):
     测试 Parquet 存储对无 symbol 列 EV 数据的处理
     验证系统能够正确处理没有 symbol 列的宏观数据（如利率、指数成分变动）
     """
-    storage = ParquetStorage(str(temp_data_dir / "parquet"), category="event")
+    storage = ParquetStorage(str(temp_data_dir), format_suffix=True, category="event")
     table_id = "test.parquet.ev_no_symbol"
     
     # 创建测试数据：没有 symbol 列，只有 timestamp 和 value
@@ -269,7 +269,7 @@ def test_parquet_storage_ev_no_symbol(temp_data_dir):
     _stamp_metadata(storage, table_id, df, category="event", mode="overwrite", sort_keys=["timestamp"])
     
     # 验证文件创建
-    table_dir = temp_data_dir / "parquet" / table_id
+    table_dir = temp_data_dir / f"{table_id}.parquet"
     data_file = table_dir / "year=2024" / "data.parquet"
     
     assert data_file.exists(), "数据文件未创建"
@@ -311,11 +311,11 @@ def test_parquet_read_without_metadata_raises(temp_data_dir):
     """
     测试 Parquet 读取无 metadata.json 时应抛出 RuntimeError
     """
-    storage = ParquetStorage(str(temp_data_dir / "parquet"))
+    storage = ParquetStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.parquet.no_metadata"
 
     # 手动创建 Parquet 文件但不创建 metadata.json
-    year_dir = temp_data_dir / "parquet" / table_id / "year=2024"
+    year_dir = temp_data_dir / f"{table_id}.parquet" / "year=2024"
     year_dir.mkdir(parents=True, exist_ok=True)
     parquet_file = year_dir / "data.parquet"
 
@@ -337,7 +337,7 @@ def test_parquet_read_with_schema_override(temp_data_dir):
     """
     测试 Parquet 读取支持 schema_override 参数
     """
-    storage = ParquetStorage(str(temp_data_dir / "parquet"))
+    storage = ParquetStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.parquet.schema_override"
 
     df = pl.DataFrame({
@@ -360,7 +360,7 @@ def test_parquet_write_series_with_schema_cast(temp_data_dir):
     """
     测试 Parquet 写入后的数据类型一致性
     """
-    storage = ParquetStorage(str(temp_data_dir / "parquet"))
+    storage = ParquetStorage(str(temp_data_dir), format_suffix=True)
     table_id = "test.parquet.schema_cast"
 
     df = pl.DataFrame({

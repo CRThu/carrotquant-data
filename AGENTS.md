@@ -100,8 +100,9 @@ graph TB
     end
 
     subgraph Disk["磁盘存储"]
-        PQ_FILES[("parquet/{table_id}/**/*.parquet")]
-        CSV_FILES[("csv/{table_id}/**/*.csv")]
+        PQ_FILES[("offline/{table_id}.parquet/**/*.parquet")]
+        CSV_FILES[("offline/{table_id}.csv/**/*.csv")]
+        LIVE_FILES[("living/{table_id}/**/*.parquet")]
         META[("metadata.json")]
     end
 
@@ -245,35 +246,42 @@ LivingRuntime & StreamRunner (异步多流调度协调器)
 
 ```
 data/
-├── csv/
-│   └── {table_id}/
-│       ├── year={yyyy}/{symbol}.csv            # TS (TimeSeries) 模式
-│       ├── year={yyyy}/data.csv                # EV (Event 有 timestamp) 模式
-│       ├── data.csv                            # EV (Event 无 timestamp) 平铺模式
+├── offline/
+│   ├── {table_id}.csv/
+│   │   ├── year={yyyy}/{symbol}.csv            # TS (TimeSeries) 模式
+│   │   ├── year={yyyy}/data.csv                # EV (Event 有 timestamp) 模式
+│   │   ├── data.csv                            # EV (Event 无 timestamp) 平铺模式
+│   │   └── metadata.json
+│   └── {table_id}.parquet/
+│       ├── year={yyyy}/data.parquet            # TS (年度分区) & EV (有 timestamp) 模式
+│       ├── year={yyyy}/month={mm}/data.parquet  # TS (月度分区，如 1m 高频) 模式
+│       ├── data.parquet                        # EV (无 timestamp) 平铺模式
 │       └── metadata.json
-└── parquet/
-    └── {table_id}/
-        ├── year={yyyy}/data.parquet            # TS (年度分区) & EV (有 timestamp) 模式
-        ├── year={yyyy}/month={mm}/data.parquet  # TS (月度分区，如 1m 高频) 模式
-        │   └── .staging/date={yyyymmdd}/chunk_{hhmm}.parquet # Living 盘中微批暂存
-        ├── data.parquet                        # EV (无 timestamp) 平铺模式
+└── living/
+    ├── .cache/                                 # 日历 / 标的池 / 维度表运行时缓存
+    └── {table_id}/                             # Living 单格式直铺表目录
+        ├── year={yyyy}/month={mm}/day={dd}/
+        │   ├── data.parquet
+        │   └── .staging/*.parquet              # 盘中微批暂存
+        ├── data.parquet                        # fields 平铺覆盖模式
         └── metadata.json
 ```
 
 ### 6.2 路径模板表
 
-| 数据类型 | CSV 路径 | Parquet 路径 |
+| 数据类型 | CSV 路径 (离线) | Parquet 路径 (离线 / Living) |
 |:---|:---|:---|
-| TS 年度分区 | `csv/{table_id}/year={yyyy}/{symbol}.csv` | `parquet/{table_id}/year={yyyy}/data.parquet` |
-| TS 月度分区 | - | `parquet/{table_id}/year={yyyy}/month={mm}/data.parquet` |
-| Living 盘中微批暂存 | - | `parquet/{table_id}/year={yyyy}/month={mm}/.staging/date={yyyymmdd}/chunk_{hhmm}.parquet` |
-| EV 有 timestamp | `csv/{table_id}/year={yyyy}/data.csv` | `parquet/{table_id}/year={yyyy}/data.parquet` |
-| EV 无 timestamp | `csv/{table_id}/data.csv` | `parquet/{table_id}/data.parquet` |
-| 元数据 | `{format}/{table_id}/metadata.json` | `{format}/{table_id}/metadata.json` |
+| TS 年度分区 | `offline/{table_id}.csv/year={yyyy}/{symbol}.csv` | `offline/{table_id}.parquet/year={yyyy}/data.parquet` |
+| TS 月度分区 | - | `offline/{table_id}.parquet/year={yyyy}/month={mm}/data.parquet` |
+| Living 盘中微批暂存 | - | `living/{table_id}/year={yyyy}/month={mm}/day={dd}/.staging/*.parquet` |
+| EV 有 timestamp | `offline/{table_id}.csv/year={yyyy}/data.csv` | `offline/{table_id}.parquet/year={yyyy}/data.parquet` |
+| EV 无 timestamp | `offline/{table_id}.csv/data.csv` | `offline/{table_id}.parquet/data.parquet` |
+| 元数据 | `offline/{table_id}.csv/metadata.json` | `offline/{table_id}.parquet/metadata.json` / `living/{table_id}/metadata.json` |
 
 ### 6.3 元数据规范 (metadata.json)
 
-每个表及格式维护独立的 `metadata.json`，包含顶层显式版本号 `"version": 1`、`schema` 与 `statistics`：
+每个表及格式维护独立的 `metadata.json`，包含顶层显式版本号 `"version": 1`、`table_id`、`format`、`schema` 与 `statistics`：
+- **外层目录解耦与重复表校验**：读取与表发现优先以 `metadata.json` 中的 `table_id` 与 `format` 为准（外层目录名可带 `.{format}` 后缀、无后缀或使用自定义别名）；同一数据目录下若出现多个非隐藏（非 `.` 开头）子目录声明相同 `(table_id, format)`，系统立即抛出 `ValueError` 提示冲突；
 - `statistics.updated_at` 为数据成功刷盘时的系统 ISO8601 时间戳（如 `"2026-11-24T16:25:00.000+08:00"`）；
 - EV 表严禁包含 `symbol_count` 和 `time_steps` 字段，巡检时跳过大文件扫描；
 - 复权因子仅保留后复权因子 `back_adj_factor`，剔除历史前复权因子，防止历史变更污染水位线。

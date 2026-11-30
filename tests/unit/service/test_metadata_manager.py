@@ -99,17 +99,17 @@ class TestMetadataManagerPath:
     """测试元数据路径生成"""
 
     def test_get_metadata_path_format(self, temp_data_dir):
-        """路径应符合 storage_root/{format}/{table_id}/metadata.json 格式"""
+        """路径应符合 storage_root/{table_id}.{format}/metadata.json 格式"""
         mgr = MetadataManager(str(temp_data_dir))
         path = mgr._get_metadata_path("ashare.kline.1d.adj.baostock", "csv")
-        expected = temp_data_dir / "csv" / "ashare.kline.1d.adj.baostock" / "metadata.json"
+        expected = temp_data_dir / "ashare.kline.1d.adj.baostock.csv" / "metadata.json"
         assert path == expected
 
     def test_get_metadata_path_parquet(self, temp_data_dir):
         """Parquet 格式路径验证"""
         mgr = MetadataManager(str(temp_data_dir))
         path = mgr._get_metadata_path("ashare.kline.1d.adj.baostock", "parquet")
-        expected = temp_data_dir / "parquet" / "ashare.kline.1d.adj.baostock" / "metadata.json"
+        expected = temp_data_dir / "ashare.kline.1d.adj.baostock.parquet" / "metadata.json"
         assert path == expected
 
     def test_save_load_roundtrip_csv(self, temp_data_dir):

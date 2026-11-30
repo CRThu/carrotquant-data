@@ -14,7 +14,7 @@ from cq.data.storage.parquet_storage import ParquetStorage
 def test_csv_storage_multithreaded_concurrency(tmp_path):
     """验证多线程并发向同一 CSVStorage 表写入时，原子落盘不报错且无废文件残留"""
     from cq.data.service.metadata_manager import MetadataManager
-    storage = CSVStorage(str(tmp_path / "csv"))
+    storage = CSVStorage(str(tmp_path), format_suffix=True)
     table_id = "ashare.kline.1d.raw.baostock"
 
     def worker_write(thread_id: int):
@@ -40,7 +40,7 @@ def test_csv_storage_multithreaded_concurrency(tmp_path):
     df_read = storage.read_series(table_id, symbol="sh.600000", year=2024)
     assert len(df_read) == 10
 
-    table_dir = tmp_path / "csv" / table_id
+    table_dir = tmp_path / f"{table_id}.csv"
     tmp_files = list(table_dir.glob("**/*.tmp"))
     assert len(tmp_files) == 0
 
@@ -48,7 +48,7 @@ def test_csv_storage_multithreaded_concurrency(tmp_path):
 def test_parquet_storage_multithreaded_concurrency(tmp_path):
     """验证多线程并发向同一 ParquetStorage 表写入时，原子落盘不报错且无废文件残留"""
     from cq.data.service.metadata_manager import MetadataManager
-    storage = ParquetStorage(str(tmp_path / "parquet"))
+    storage = ParquetStorage(str(tmp_path), format_suffix=True)
     table_id = "ashare.kline.1d.adj.baostock"
 
     def worker_write(thread_id: int):
@@ -76,6 +76,6 @@ def test_parquet_storage_multithreaded_concurrency(tmp_path):
     df_read = storage.read_series(table_id, symbol="sh.600000", year=2024)
     assert len(df_read) == 10
 
-    table_dir = tmp_path / "parquet" / table_id
+    table_dir = tmp_path / f"{table_id}.parquet"
     tmp_files = list(table_dir.glob("**/*.tmp"))
     assert len(tmp_files) == 0

@@ -18,7 +18,7 @@ from ._parquet_compactor import (
     write_partitioned_staging,
 )
 from .base import StorageManager
-from .metadata import load_metadata, parse_polars_schema, resolve_parquet_scan_source
+from .metadata import load_metadata, parse_polars_schema, resolve_parquet_scan_source, resolve_table_dir
 
 
 class ParquetStorage(StorageManager):
@@ -30,12 +30,13 @@ class ParquetStorage(StorageManager):
 
     def __init__(
         self,
-        data_dir: str = "data/parquet",
+        data_dir: str = "data/offline",
         category: str = "timeseries",
         partition: str = None,
         layout: str = "hive",
         tz: Optional[str] = None,
         compression_level: Optional[int] = None,
+        format_suffix: Optional[bool] = False,
     ):
         # 分区策略规约：默认年度分区 "year"；支持 "month" 月度分区与 "day" 日度分区
         if partition is None:
@@ -53,7 +54,20 @@ class ParquetStorage(StorageManager):
         self._layout = layout
         self._tz = tz
         self._compression_level = compression_level
+        self.format_suffix = format_suffix
         self._lock = threading.Lock()
+
+    def _table_key(self, table_id: str) -> str:
+        return self._get_table_dir(table_id).name
+
+    def _get_table_dir(self, table_id: str) -> Path:
+        return resolve_table_dir(self.data_dir, table_id, "parquet", format_suffix=self.format_suffix)
+
+    def _load_table_metadata(self, table_id: str) -> dict:
+        meta = load_metadata(self.data_dir, table_id, "parquet", format_suffix=self.format_suffix)
+        if not meta and self.format_suffix is False:
+            meta = load_metadata(self.data_dir.parent, table_id, "parquet", format_suffix=False)
+        return meta
 
     def _sink_parquet(self, q: pl.LazyFrame, path: Path) -> None:
         """流式写入 Parquet；仅在显式配置 compression_level 时覆盖压缩等级。"""
@@ -72,24 +86,26 @@ class ParquetStorage(StorageManager):
 
     def resolve_scan_source(self, table_id: str, metadata: Optional[dict] = None) -> Optional[str]:
         """解析供 Polars Lazy scan_parquet 使用的文件或通配路径。"""
-        table_dir = self.data_dir / table_id
+        table_dir = self._get_table_dir(table_id)
         if metadata is None:
-            metadata = load_metadata(self.data_dir.parent, table_id, "parquet")
+            metadata = self._load_table_metadata(table_id)
         return resolve_parquet_scan_source(table_dir, metadata=metadata)
 
     def _get_series_path(self, table_id: str, year: int, month: int = None, day: int = None) -> Path:
         """获取 TS Parquet 文件的完整路径。支持年度、月度与日度分区。"""
+        table_dir = self._get_table_dir(table_id)
         if day is not None and month is not None:
-            return self.data_dir / table_id / f"year={year}" / f"month={month:02d}" / f"day={day:02d}" / "data.parquet"
+            return table_dir / f"year={year}" / f"month={month:02d}" / f"day={day:02d}" / "data.parquet"
         if month is not None:
-            return self.data_dir / table_id / f"year={year}" / f"month={month:02d}" / "data.parquet"
-        return self.data_dir / table_id / f"year={year}" / "data.parquet"
+            return table_dir / f"year={year}" / f"month={month:02d}" / "data.parquet"
+        return table_dir / f"year={year}" / "data.parquet"
 
     def _get_event_path(self, table_id: str, year: int, month: int = None) -> Path:
         """获取 EV 数据文件的完整路径。支持年度与月度分区，文件名固定为 data。"""
+        table_dir = self._get_table_dir(table_id)
         if month is not None:
-            return self.data_dir / table_id / f"year={year}" / f"month={month:02d}" / "data.parquet"
-        return self.data_dir / table_id / f"year={year}" / "data.parquet"
+            return table_dir / f"year={year}" / f"month={month:02d}" / "data.parquet"
+        return table_dir / f"year={year}" / "data.parquet"
 
     def _read_with_schema(self, table_id: str, path: Path, schema_override: dict = None) -> pl.DataFrame:
         """辅助方法：使用元数据中的 Schema 强锁类型读取 Parquet"""
@@ -98,7 +114,7 @@ class ParquetStorage(StorageManager):
             valid_schema = {k: v for k, v in schema_override.items() if k in df.columns}
             return df.cast(valid_schema)
 
-        metadata = load_metadata(self.data_dir.parent, table_id, "parquet")
+        metadata = self._load_table_metadata(table_id)
         schema_dict = metadata.get("schema")
         if schema_dict:
             return df.cast(parse_polars_schema(schema_dict, columns=df.columns))
@@ -126,7 +142,7 @@ class ParquetStorage(StorageManager):
 
     def _get_flat_event_path(self, table_id: str) -> Path:
         """获取平铺 EV 数据文件路径（无 Hive 分区）。"""
-        return self.data_dir / table_id / "data.parquet"
+        return self._get_table_dir(table_id) / "data.parquet"
 
     def _is_flat_event(self, table_id: str) -> bool:
         """判断该表是否使用平铺布局（无 timestamp 列的板块数据等）。"""
@@ -145,7 +161,7 @@ class ParquetStorage(StorageManager):
 
     def _get_staging_dir(self, table_id: str, year: int = None, month: int = None, day: int = None) -> Path:
         """获取分片暂存目录 (.staging)"""
-        return get_staging_dir(self.data_dir, table_id, year, month, day)
+        return get_staging_dir(self.data_dir, self._table_key(table_id), year, month, day)
 
     def write_series(self, table_id: str, df: pl.DataFrame, mode: str = "append"):
         """
@@ -157,7 +173,7 @@ class ParquetStorage(StorageManager):
         with self._lock:
             write_partitioned_staging(
                 self.data_dir,
-                table_id,
+                self._table_key(table_id),
                 df,
                 partition=self._partition,
                 tz=self._tz,
@@ -174,7 +190,7 @@ class ParquetStorage(StorageManager):
         with self._lock:
             write_partitioned_staging(
                 self.data_dir,
-                table_id,
+                self._table_key(table_id),
                 df,
                 partition=self._partition,
                 tz=self._tz,
@@ -220,7 +236,7 @@ class ParquetStorage(StorageManager):
                 shutil.rmtree(flat_staging, ignore_errors=True)
 
             # 2. 各级 Hive 分区暂存目录 (year=YYYY / year=YYYY/month=MM / year=YYYY/month=MM/day=DD)
-            table_dir = self.data_dir / table_id
+            table_dir = self._get_table_dir(table_id)
             if not table_dir.exists():
                 return
 
@@ -292,7 +308,7 @@ class ParquetStorage(StorageManager):
             if flat_staging.exists():
                 shutil.rmtree(flat_staging, ignore_errors=True)
 
-            table_dir = self.data_dir / table_id
+            table_dir = self._get_table_dir(table_id)
             if table_dir.exists():
                 for s in table_dir.glob("**/.staging"):
                     shutil.rmtree(s, ignore_errors=True)
@@ -301,7 +317,7 @@ class ParquetStorage(StorageManager):
 
     def _get_active_parquet_files(self, table_id: str) -> list[Path]:
         """获取所有正式落盘的 data.parquet 文件路径 (仅过滤表根目录下的 .staging/.merge_chunks 等临时子目录)"""
-        table_dir = self.data_dir / table_id
+        table_dir = self._get_table_dir(table_id)
         if not table_dir.exists():
             return []
         return sorted([

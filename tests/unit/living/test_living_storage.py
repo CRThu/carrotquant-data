@@ -158,7 +158,7 @@ async def test_stream_storage_dedup_staging_archive_and_read(tmp_path):
     assert persister.pending_count() == 0
     assert persister.has_staged_data("2026-11-27") is True
 
-    stage_dir = tmp_path / "parquet" / "ashare.snapshot" / "year=2026" / "month=11" / "day=27" / ".staging"
+    stage_dir = tmp_path / "ashare.snapshot" / "year=2026" / "month=11" / "day=27" / ".staging"
     assert stage_dir.is_dir()
     assert len(list(stage_dir.glob("*.parquet"))) == 1
 
@@ -167,7 +167,7 @@ async def test_stream_storage_dedup_staging_archive_and_read(tmp_path):
     assert archived is True
     assert not stage_dir.exists()
 
-    data_file = tmp_path / "parquet" / "ashare.snapshot" / "year=2026" / "month=11" / "day=27" / "data.parquet"
+    data_file = tmp_path / "ashare.snapshot" / "year=2026" / "month=11" / "day=27" / "data.parquet"
     assert data_file.is_file()
 
     # 验证按 ["symbol", "timestamp"] 排序及 MetadataReader / DataReader 直接读取
@@ -223,7 +223,7 @@ async def test_stream_storage_heal_pending_on_startup(tmp_path):
     p1.append([_make_index_frame("sh.000001", 3290.0, ts_old)])
     await p1.flush_chunk()
 
-    stage_dir = tmp_path / "parquet" / "aindex.snapshot" / "year=2026" / "month=11" / "day=26" / ".staging"
+    stage_dir = tmp_path / "aindex.snapshot" / "year=2026" / "month=11" / "day=26" / ".staging"
     assert stage_dir.is_dir()
 
     # 模拟重启后的新实例执行自愈（此时 _schema_dict 为空，需自动推断补写 metadata.json）
@@ -232,7 +232,7 @@ async def test_stream_storage_heal_pending_on_startup(tmp_path):
     assert healed is True
     assert not stage_dir.exists()
 
-    data_file = tmp_path / "parquet" / "aindex.snapshot" / "year=2026" / "month=11" / "day=26" / "data.parquet"
+    data_file = tmp_path / "aindex.snapshot" / "year=2026" / "month=11" / "day=26" / "data.parquet"
     assert data_file.is_file()
     meta = MetadataReader(data_dir=tmp_path).meta_mgr.load("aindex.snapshot", "parquet")
     assert meta["partition"] == "day"
@@ -312,7 +312,7 @@ async def test_scheduled_storage_fields_flat_and_events_monthly_parquet(tmp_path
     assert persister._resolve_sort_keys(["val"], "field") is None
 
     # 1. fields (ashare.concept, kind="field"): 先模拟历史遗留 year=* 目录，随后平铺覆盖并自动清理旧目录
-    legacy_dir = tmp_path / "parquet" / "ashare.concept" / "year=2025" / "month=12"
+    legacy_dir = tmp_path / "ashare.concept" / "year=2025" / "month=12"
     legacy_dir.mkdir(parents=True, exist_ok=True)
     pl.DataFrame({"board_code": ["OLD"], "symbol": ["sh.600000"], "trade_date": ["2025-12-31"]}).write_parquet(
         legacy_dir / "data.parquet"
@@ -333,7 +333,7 @@ async def test_scheduled_storage_fields_flat_and_events_monthly_parquet(tmp_path
     with patch("cq.data.storage.parquet_storage.ParquetStorage.finalize", side_effect=OSError("disk full")):
         with pytest.raises(OSError, match="disk full"):
             await persister.save_result("ashare.concept", res_d1, kind="field")
-    assert not (tmp_path / "parquet" / "ashare.concept" / ".staging").exists()
+    assert not (tmp_path / "ashare.concept" / ".staging").exists()
 
     res_d2 = TableFetchResult(
         columns=["board_code", "board_name", "symbol", "stock_name"],
@@ -345,9 +345,9 @@ async def test_scheduled_storage_fields_flat_and_events_monthly_parquet(tmp_path
     )
     assert await persister.save_result("ashare.concept", res_d2, kind="field") == 1
 
-    concept_file = tmp_path / "parquet" / "ashare.concept" / "data.parquet"
+    concept_file = tmp_path / "ashare.concept" / "data.parquet"
     assert concept_file.is_file()
-    assert not list((tmp_path / "parquet" / "ashare.concept").glob("year=*"))
+    assert not list((tmp_path / "ashare.concept").glob("year=*"))
 
     reader = DataReader(data_dir=tmp_path)
     df_field = reader.read_events("ashare.concept")
@@ -393,7 +393,7 @@ async def test_scheduled_storage_fields_flat_and_events_monthly_parquet(tmp_path
     assert await persister.save_result("ashare.dragon_tiger", ev_d2, kind="event") == 1
     assert await persister.save_result("ashare.dragon_tiger", ev_d1_retry, kind="event") == 1
 
-    assert (tmp_path / "parquet" / "ashare.dragon_tiger" / "year=2026" / "month=11" / "data.parquet").is_file()
+    assert (tmp_path / "ashare.dragon_tiger" / "year=2026" / "month=11" / "data.parquet").is_file()
     ev_all = reader.read_events("ashare.dragon_tiger")
     assert len(ev_all) == 2
     assert ev_all.filter(pl.col("trade_date") == "2026-11-26")["symbol"].to_list() == ["sh.600000"]
@@ -499,7 +499,7 @@ async def test_scheduled_storage_t0_null_schema_cross_month_and_heal_pending(tmp
         )
 
     # ScheduledStorage.heal_pending 自愈孤立 .staging 分片
-    orphan_stage = tmp_path / "parquet" / "orphan.event" / "year=2026" / "month=11" / ".staging"
+    orphan_stage = tmp_path / "orphan.event" / "year=2026" / "month=11" / ".staging"
     orphan_stage.mkdir(parents=True, exist_ok=True)
     pl.DataFrame({
         "trade_date": ["2026-11-25"],
@@ -534,8 +534,9 @@ async def test_scheduled_storage_t0_null_schema_cross_month_and_heal_pending(tmp
             },
             "statistics": {"total_bars": 1},
         },
+        format_suffix=False,
     )
-    old_hive_stage = tmp_path / "parquet" / "orphan.field" / "year=2026" / "month=11" / ".staging"
+    old_hive_stage = tmp_path / "orphan.field" / "year=2026" / "month=11" / ".staging"
     old_hive_stage.mkdir(parents=True, exist_ok=True)
     pl.DataFrame({
         "board_code": ["BK_OLD"],
@@ -545,7 +546,7 @@ async def test_scheduled_storage_t0_null_schema_cross_month_and_heal_pending(tmp
         "datetime": ["2026-11-25T15:00:00.000+08:00"],
     }).write_parquet(old_hive_stage / "part_0001.parquet")
 
-    flat_field_stage = tmp_path / "parquet" / "orphan.field" / ".staging"
+    flat_field_stage = tmp_path / "orphan.field" / ".staging"
     flat_field_stage.mkdir(parents=True, exist_ok=True)
     pl.DataFrame({
         "board_code": ["BK_NEW"],
@@ -556,8 +557,8 @@ async def test_scheduled_storage_t0_null_schema_cross_month_and_heal_pending(tmp
     assert await persister.heal_pending("orphan.field", kind="field") is True
     assert not old_hive_stage.exists()
     assert not flat_field_stage.exists()
-    assert not list((tmp_path / "parquet" / "orphan.field").glob("year=*"))
-    assert (tmp_path / "parquet" / "orphan.field" / "data.parquet").is_file()
+    assert not list((tmp_path / "orphan.field").glob("year=*"))
+    assert (tmp_path / "orphan.field" / "data.parquet").is_file()
     df_healed_field = DataReader(data_dir=tmp_path).read_events("orphan.field")
     assert df_healed_field["board_code"].to_list() == ["BK_NEW"]
     assert "timestamp" not in df_healed_field.columns
@@ -650,13 +651,13 @@ async def test_runtime_persistence_lifecycle_and_disabled_flag(tmp_path):
     # 模拟到达 15:05 盘后归档时间点
     await runner.maybe_persist(now=datetime(2026, 11, 27, 15, 5, 0, tzinfo=ZoneInfo("Asia/Shanghai")))
     assert runner._storage.has_staged_data("2026-11-27") is False
-    assert (tmp_path / "parquet" / "aindex.snapshot" / "year=2026" / "month=11" / "day=27" / "data.parquet").is_file()
+    assert (tmp_path / "aindex.snapshot" / "year=2026" / "month=11" / "day=27" / "data.parquet").is_file()
 
     # 定时表刷新即落盘（events 落月度 Parquet，fields 落平铺覆盖 Parquet）
     await runtime.scheduled_runners["ashare.dragon_tiger"].poll_once()
     await runtime.scheduled_runners["ashare.concept"].poll_once()
-    assert (tmp_path / "parquet" / "ashare.dragon_tiger" / "year=2026" / "month=11" / "data.parquet").is_file()
-    assert (tmp_path / "parquet" / "ashare.concept" / "data.parquet").is_file()
+    assert (tmp_path / "ashare.dragon_tiger" / "year=2026" / "month=11" / "data.parquet").is_file()
+    assert (tmp_path / "ashare.concept" / "data.parquet").is_file()
 
     # storage_enabled=False 时流与定时表均不创建持久化目录
     disabled_dir = tmp_path / "disabled_out"
@@ -800,11 +801,12 @@ async def test_scheduled_table_runner_retry_on_persist_failure(tmp_path):
         ],
     )
     fetch_calls = {"n": 0}
+    today_str = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d")
     ev_res = TableFetchResult(
         columns=["trade_date", "symbol", "net_buy"],
-        rows=[{"trade_date": "2026-11-27", "symbol": "sh.600000", "net_buy": 88.0}],
+        rows=[{"trade_date": today_str, "symbol": "sh.600000", "net_buy": 88.0}],
         source="eastmoney",
-        trade_date="2026-11-27",
+        trade_date=today_str,
     )
 
     class _CountingSource(BaseTableSource):

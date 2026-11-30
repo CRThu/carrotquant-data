@@ -24,8 +24,8 @@ class Settings:
 
     def __init__(self):
         # 核心配置字段默认值
-        self.data_dir: str = "data"
-        self.log_dir: str = "logs"
+        self.data_dir: str = "data/offline"
+        self.log_dir: str = "logs/offline"
         self.log_level: str = "INFO"
 
         # 初始化时自动加载配置

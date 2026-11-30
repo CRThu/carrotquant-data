@@ -80,17 +80,17 @@ def test_detect_parquet_layout_and_scan_source(tmp_path: Path):
     assert resolve_parquet_scan_source(t_year).replace("\\", "/").endswith("year=*/data.parquet")
 
     # 4. ParquetStorage 与 DataReader 返回一致扫描路径，detect_table_format 准确识别格式
-    assert ParquetStorage(data_dir=str(base)).resolve_scan_source("t.month") == DataReader(data_dir=tmp_path)._resolve_parquet_source("t.month")
+    assert ParquetStorage(data_dir=str(tmp_path)).resolve_scan_source("t.month") == DataReader(data_dir=tmp_path)._resolve_parquet_source("t.month")
     assert detect_table_format(tmp_path, "t.month", "auto") == "parquet"
-    (tmp_path / "csv" / "t.csv_only").mkdir(parents=True)
-    (tmp_path / "csv" / "t.csv_only" / "metadata.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "t.csv_only.csv").mkdir(parents=True)
+    (tmp_path / "t.csv_only.csv" / "data.csv").write_text("a,b\n1,2\n", encoding="utf-8")
     assert detect_table_format(tmp_path, "t.csv_only", "auto") == "csv"
 
 
 def test_refresh_metadata_handles_monthly_schema_fallback(tmp_path: Path):
     """验证无 df_hint 时，refresh_metadata_from_storage 与 SyncManager._update_metadata 能从月度分区采样 Schema。"""
     table_id = "ashare.kline.1m.raw.mock"
-    storage = ParquetStorage(data_dir=str(tmp_path / "parquet"), category="timeseries", partition="month")
+    storage = ParquetStorage(data_dir=str(tmp_path), category="timeseries", partition="month", format_suffix=True)
     df = pl.DataFrame({
         "symbol": ["sh.600000"],
         "timestamp": [1704850200000],
@@ -112,8 +112,8 @@ def test_refresh_metadata_handles_monthly_schema_fallback(tmp_path: Path):
     assert refresh_metadata_from_storage(tmp_path, "nonexistent.table", "parquet", storage, category="timeseries") is None
 
     # 无 df_hint 时以磁盘 Parquet 列为准（自动淘汰 old_meta 遗留死列），同时保留全 Null 列类型
-    flat_storage = ParquetStorage(data_dir=str(tmp_path / "parquet"), category="event")
-    flat_dir = tmp_path / "parquet" / "ashare.flat_refresh"
+    flat_storage = ParquetStorage(data_dir=str(tmp_path), category="event", format_suffix=True)
+    flat_dir = tmp_path / "ashare.flat_refresh.parquet"
     flat_dir.mkdir(parents=True, exist_ok=True)
     pl.DataFrame({"board_code": ["BK01"], "extra_rate": pl.Series([None], dtype=pl.Null)}).write_parquet(
         flat_dir / "data.parquet"

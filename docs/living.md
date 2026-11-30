@@ -47,6 +47,9 @@
 
 ```yaml
 living:
+  # 运行时基准根目录 (默认 "." 即当前工作目录；可通过 --root 或 CQDATA_LIVING_ROOT 重定向所有相对路径)
+  root: "."
+
   # WebSocket 实时服务配置 (CarrotQuant Realtime Protocol v1 - Pure WS)
   server:
     ws: "ws://127.0.0.1:8765/ws"
@@ -65,7 +68,7 @@ living:
   # 市场交易日历定义库 (统筹各市场交易日比对源与日内开盘时段)
   calendars:
     cn_stock:
-      file: "config/trade_calendar.json"
+      file: "data/living/.cache/trade_calendar.json"
       update_at: "08:30"
       sources:
         - szse
@@ -184,6 +187,7 @@ living:
 
 | 字段路径 | 类型 | 缺省默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
+| `living.root` | `string` | `"."` | 运行时基准根目录（默认当前工作目录 `cwd`，支持 CLI `--root` / 环境变量 `CQDATA_LIVING_ROOT` 覆盖，所有相对路径均基于此目录解析）。 |
 | `living.server.ws` | `string` | `"ws://127.0.0.1:8765/ws"` | WebSocket 服务完整地址（自动解析 `host`、`port`、`ws_path`）。 |
 | `living.server.token` | `string \| null` | `null` | 可选握手鉴权令牌（支持 `Authorization: Bearer <token>` 或 `?token=<token>`）。 |
 | `living.log.dir` | `string \| null` | `null` | 日志落盘目录（`null` 时沿用 `settings.log_dir` / `CQDATA_LOG_DIR`；`config/living.yaml` 默认显式设为 `"logs/living"`；CLI `--log-dir` 优先）。 |
@@ -191,14 +195,14 @@ living:
 | `living.storage.enabled` | `bool` | `true` | 是否启用实时流与定时表的 Parquet 持久化落盘（CLI `--no-storage` 可覆盖禁用）。 |
 | `living.storage.dir` | `string \| null` | `null` | 数据持久化根目录（`null` 时沿用 `settings.data_dir` / `CQDATA_DATA_DIR`；`config/living.yaml` 默认显式设为 `"data/living"`；CLI `--data-dir` 优先）。 |
 | `living.calendars` | `dict` | `{"cn_stock": ...}` | 市场交易日历定义库（统筹交易日历与交易时段）。 |
-| `calendars.<key>.file` | `string` | `"config/trade_calendar.json"` | 本地日历缓存文件路径。 |
+| `calendars.<key>.file` | `string` | `"data/living/.cache/trade_calendar.json"` | 本地日历缓存文件路径。 |
 | `calendars.<key>.update_at` | `string \| null` | `"08:30"` | 每日定时刷新时间（`HH:MM`）；设为 `null` 关闭自动更新。 |
 | `calendars.<key>.sources` | `list` | `["szse", "baostock"]` | 日历顺位回退源列表（书写顺序即优先级）。支持字符串或字典展开混写。 |
 | `calendars.<key>.sessions` | `list` | `["09:30-11:30", "13:00-15:00"]` | 开盘交易时段列表，支持自动跨日判定。 |
 | `calendars.<key>.timezone` | `string` | `"Asia/Shanghai"` | 所属市场时区（国内市场为 `Asia/Shanghai`，美股为 `America/New_York`）。 |
 | `living.symbols` | `dict` | `{}` | 标的代码池定义库（全市场代码发现与本地缓存）。 |
 | `symbols.<key>.kind` | `string` | `"ashare"` | 标的类别标识（如 `ashare`、`aindex`）。 |
-| `symbols.<key>.file` | `string` | `"config/symbols.json"` | 本地标的池缓存文件路径。 |
+| `symbols.<key>.file` | `string` | `"data/living/.cache/symbols.json"` | 本地标的池缓存文件路径。 |
 | `symbols.<key>.update_at` | `string \| null` | `"09:15"` | 每日全量刷新时间（`HH:MM`）；超 7 天未更新视为缓存失效。 |
 | `symbols.<key>.sources` | `list` | `[]` | 标的池顺位发现数据源列表。 |
 | `living.limiters` | `dict` | `{}` | 源级共享限流策略库（按源名自动匹配或由 `limiter` 字段引用）。 |
@@ -295,7 +299,8 @@ providers:
 高频行情如果盘中每次请求都落盘，会导致极高的 IO 碎片；如果全存内存，进程异常退出会导致数据丢失。系统复用离线 `ParquetStorage` / `MetadataManager` 能力，实现**三级 Hive 分区 + 局部二级持久化**：
 
 ```
-data/living/parquet/
+data/living/
+├── .cache/                                      # 日历 / 标的池 / fields 运行时缓存
 ├── ashare.snapshot/
 │   ├── metadata.json                            # 表级 Schema 与统计水位线 (DataReader 直接可读)
 │   └── year=2026/
@@ -318,7 +323,7 @@ data/living/parquet/
 │       └── month=11/
 │           └── data.parquet
 │
-└── ashare.concept/                              # fields：保留 config/*.json 缓存，磁盘平铺全量覆盖最新截面
+└── ashare.concept/                              # fields：保留 .cache/*.json 缓存，磁盘平铺全量覆盖最新截面
     └── data.parquet
 ```
 

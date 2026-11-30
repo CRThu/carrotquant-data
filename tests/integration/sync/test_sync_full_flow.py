@@ -72,7 +72,7 @@ def test_sync_full_flow(temp_data_dir):
 
             # --- Step 3: 验证物理巡检与元数据 1:1 匹配 ---
             from cq.data.storage.csv_storage import CSVStorage
-            storage = CSVStorage(str(temp_data_dir / "csv"))
+            storage = CSVStorage(str(temp_data_dir), format_suffix=True)
             total_disk_bars = storage.get_total_bars(table_id)
             assert total_disk_bars == metadata["statistics"]["total_bars"]
 
@@ -176,5 +176,5 @@ def test_sync_empty_data_defense(temp_data_dir):
             sync_mgr.sync(table_id, "csv", "2024-01-01", "2024-01-05")
             
             # 验证表目录不存在
-            table_dir = temp_data_dir / "csv" / table_id
+            table_dir = temp_data_dir / f"{table_id}.csv"
             assert not table_dir.exists(), "空数据不应该创建表目录"

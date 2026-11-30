@@ -49,14 +49,126 @@ def parse_polars_schema(
     return parsed
 
 
-def get_metadata_path(base_dir: Path, table_id: str, fmt: str) -> Path:
-    """返回元文件路径：{base_dir}/{fmt}/{table_id}/metadata.json。"""
-    return Path(base_dir) / fmt / table_id / "metadata.json"
+def _infer_dir_identity(table_dir: Path) -> Optional[Tuple[str, str]]:
+    """
+    识别单个表目录的 (table_id, format)：
+    1. 优先读取 metadata.json 中的 table_id 与 format（外层目录名可完全解耦）；
+    2. 无完整元数据时仅根据目录内实际存在的数据文件扩展名 (.parquet/.csv) 判定格式，
+       不凭空目录名后缀盲猜。
+    """
+    if not table_dir.is_dir() or table_dir.name.startswith("."):
+        return None
+
+    meta_path = table_dir / "metadata.json"
+    meta_tid: Optional[str] = None
+    meta_fmt: Optional[str] = None
+    if meta_path.is_file():
+        try:
+            with open(meta_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                if isinstance(data.get("table_id"), str) and data["table_id"].strip():
+                    meta_tid = data["table_id"].strip()
+                if isinstance(data.get("format"), str) and data["format"].strip():
+                    meta_fmt = data["format"].strip().lower()
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    if meta_tid and meta_fmt in ("parquet", "csv"):
+        return (meta_tid, meta_fmt)
+
+    name = table_dir.name
+    dir_tid = name
+    for ext in (".parquet", ".csv"):
+        if name.endswith(ext) and len(name) > len(ext):
+            dir_tid = name[: -len(ext)]
+            break
+
+    resolved_tid = meta_tid or dir_tid
+    if meta_fmt in ("parquet", "csv"):
+        return (resolved_tid, meta_fmt)
+
+    if any(table_dir.glob("*.parquet")) or any(table_dir.glob("**/*.parquet")):
+        return (resolved_tid, "parquet")
+    if any(table_dir.glob("*.csv")) or any(table_dir.glob("**/*.csv")):
+        return (resolved_tid, "csv")
+    return None
 
 
-def load_metadata(base_dir: Path, table_id: str, fmt: str) -> Dict[str, Any]:
+def scan_table_dirs(base_dir: Path | str) -> Dict[Tuple[str, str], Path]:
+    """
+    扫描 base_dir 下所有非隐藏表目录，返回 {(table_id, format): table_dir}。
+    若同一 (table_id, format) 存在多个物理目录，立即抛出 ValueError 提醒。
+    """
+    base = Path(base_dir)
+    if not base.is_dir():
+        return {}
+
+    grouped: Dict[Tuple[str, str], list[Path]] = {}
+    for entry in sorted(base.iterdir(), key=lambda p: p.name):
+        ident = _infer_dir_identity(entry)
+        if ident is None:
+            continue
+        grouped.setdefault(ident, []).append(entry)
+
+    duplicates = {k: v for k, v in grouped.items() if len(v) > 1}
+    if duplicates:
+        details = "; ".join(
+            f"{tid} ({fmt}): {[str(p) for p in paths]}"
+            for (tid, fmt), paths in sorted(duplicates.items())
+        )
+        raise ValueError(f"发现重复的表目录，请保留唯一目录或将备份目录以 '.' 开头隐藏: {details}")
+
+    return {k: v[0] for k, v in grouped.items()}
+
+
+def resolve_table_dir(
+    base_dir: Path | str,
+    table_id: str,
+    fmt: str,
+    *,
+    format_suffix: Optional[bool] = None,
+) -> Path:
+    """
+    解析表物理根目录：
+    - format_suffix=True : {base_dir}/{table_id}.{fmt} (离线写入默认)
+    - format_suffix=False: {base_dir}/{table_id} (Living 写入默认)
+    - format_suffix=None : 扫描 base_dir 优先按 metadata.json 匹配 (table_id, fmt)，
+                           发现重复表立即抛错，未找到时返回 {base_dir}/{table_id}.{fmt}
+    """
+    base = Path(base_dir)
+    fmt_lower = fmt.lower()
+    suffixed = base / f"{table_id}.{fmt_lower}"
+    if format_suffix is True:
+        return suffixed
+    plain = base / table_id
+    if format_suffix is False:
+        return plain
+
+    matched = scan_table_dirs(base).get((table_id, fmt_lower))
+    return matched if matched is not None else suffixed
+
+
+def get_metadata_path(
+    base_dir: Path,
+    table_id: str,
+    fmt: str,
+    *,
+    format_suffix: Optional[bool] = None,
+) -> Path:
+    """返回元文件路径：{table_dir}/metadata.json。"""
+    return resolve_table_dir(base_dir, table_id, fmt, format_suffix=format_suffix) / "metadata.json"
+
+
+def load_metadata(
+    base_dir: Path,
+    table_id: str,
+    fmt: str,
+    *,
+    format_suffix: Optional[bool] = None,
+) -> Dict[str, Any]:
     """加载 metadata.json，缺失或损坏时返回空字典；旧版缺 version 时自动补齐 1。"""
-    path = get_metadata_path(base_dir, table_id, fmt)
+    path = get_metadata_path(base_dir, table_id, fmt, format_suffix=format_suffix)
     if not path.exists():
         return {}
     try:
@@ -69,9 +181,16 @@ def load_metadata(base_dir: Path, table_id: str, fmt: str) -> Dict[str, Any]:
         return {}
 
 
-def save_metadata(base_dir: Path, table_id: str, fmt: str, metadata: Dict[str, Any]) -> None:
+def save_metadata(
+    base_dir: Path,
+    table_id: str,
+    fmt: str,
+    metadata: Dict[str, Any],
+    *,
+    format_suffix: bool = True,
+) -> None:
     """原子化写入 metadata.json（写 .tmp -> fsync -> os.replace）。"""
-    path = get_metadata_path(base_dir, table_id, fmt)
+    path = get_metadata_path(base_dir, table_id, fmt, format_suffix=format_suffix)
     path.parent.mkdir(parents=True, exist_ok=True)
     if "version" not in metadata:
         metadata["version"] = 1
@@ -85,14 +204,13 @@ def save_metadata(base_dir: Path, table_id: str, fmt: str, metadata: Dict[str, A
 
 
 def detect_table_format(base_dir: Path, table_id: str, requested_format: str = "auto") -> str:
-    """确定指定表在磁盘上的实际存储格式（auto 时优先 parquet，其次 csv）。"""
+    """确定指定表在磁盘上的实际存储格式（auto 时优先 parquet，其次 csv；重复表直接抛错）。"""
+    table_map = scan_table_dirs(base_dir)
     if requested_format != "auto":
         return requested_format.lower()
 
-    base = Path(base_dir)
     for fmt in ("parquet", "csv"):
-        fmt_dir = base / fmt / table_id
-        if fmt_dir.exists() and (get_metadata_path(base, table_id, fmt).exists() or any(fmt_dir.glob("**/*"))):
+        if (table_id, fmt) in table_map:
             return fmt
     return "parquet"
 
@@ -213,18 +331,23 @@ def refresh_metadata_from_storage(
     schema_dict_hint: Optional[Dict[str, str]] = None,
     tz_name: Optional[str] = None,
     meta_mgr: Optional[Any] = None,
+    format_suffix: bool = True,
 ) -> Optional[Dict[str, Any]]:
     """
     物理巡检表目录，统一构建并原子化保存 metadata.json。
     若磁盘记录为 0（无论是首次无数据还是增量无新记录）均不改写元数据并返回 None。
     """
     base = Path(base_dir)
-    old_meta = meta_mgr.load(table_id, fmt) if meta_mgr is not None else load_metadata(base, table_id, fmt)
+    old_meta = (
+        meta_mgr.load(table_id, fmt)
+        if meta_mgr is not None
+        else load_metadata(base, table_id, fmt, format_suffix=format_suffix)
+    )
     total_bars = storage.get_total_bars(table_id)
     if total_bars == 0:
         return None
 
-    table_path = base / fmt / table_id
+    table_path = resolve_table_dir(base, table_id, fmt, format_suffix=format_suffix)
     schema_dict = _extract_schema_dict(table_path, fmt, storage, old_meta or {}, df_hint, schema_dict_hint)
 
     is_flat = (table_path / "data.csv").exists() or (table_path / "data.parquet").exists()
@@ -275,5 +398,5 @@ def refresh_metadata_from_storage(
     if meta_mgr is not None:
         meta_mgr.save(table_id, fmt, metadata)
     else:
-        save_metadata(base, table_id, fmt, metadata)
+        save_metadata(base, table_id, fmt, metadata, format_suffix=format_suffix)
     return metadata

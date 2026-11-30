@@ -11,7 +11,7 @@ from typing import List, Tuple, Dict, Optional, Union
 from cq.data.config import settings
 from cq.data.service.metadata_manager import MetadataManager
 from cq.data.provider.provider_manager import ProviderManager
-from cq.data.storage.metadata import detect_table_format, load_metadata
+from cq.data.storage.metadata import detect_table_format, load_metadata, scan_table_dirs
 from cq.data.storage.storage_factory import StorageFactory
 from cq.data.utils.time_utils import ts_to_iso
 
@@ -63,12 +63,8 @@ class MetadataReader:
         Returns:
             List[str]: 本地存在的格式列表，例如 ['parquet', 'csv']
         """
-        formats = []
-        for fmt in ["parquet", "csv"]:
-            fmt_dir = self.data_dir / fmt / table_id
-            if fmt_dir.exists() and (self.meta_mgr._get_metadata_path(table_id, fmt).exists() or any(fmt_dir.glob("**/*"))):
-                formats.append(fmt)
-        return formats
+        table_map = scan_table_dirs(self.data_dir)
+        return [fmt for fmt in ("parquet", "csv") if (table_id, fmt) in table_map]
 
     def list_series_tables(self, format: str = "auto") -> List[str]:
         """
@@ -95,22 +91,16 @@ class MetadataReader:
         return self._list_tables_by_category(category="event", requested_format=format)
 
     def _list_tables_by_category(self, category: str, requested_format: str = "auto") -> List[str]:
-        """内部方法：按 category 扫描本地表 ID"""
-        target_formats = ["parquet", "csv"] if requested_format == "auto" else [requested_format.lower()]
+        """内部方法：按 category 扫描本地表 ID（优先采信 metadata.json 内部 table_id 与 format）"""
+        table_map = scan_table_dirs(self.data_dir)
+        target_formats = {"parquet", "csv"} if requested_format == "auto" else {requested_format.lower()}
         found_tables = set()
 
-        for fmt in target_formats:
-            fmt_dir = self.data_dir / fmt
-            if not fmt_dir.exists():
+        for (table_id, fmt) in table_map:
+            if fmt not in target_formats:
                 continue
-
-            for p in fmt_dir.iterdir():
-                if p.is_dir():
-                    table_id = p.name
-                    # 校验 category
-                    table_cat = self._get_table_category(table_id, fmt)
-                    if table_cat == category:
-                        found_tables.add(table_id)
+            if self._get_table_category(table_id, fmt) == category:
+                found_tables.add(table_id)
 
         return sorted(list(found_tables))
 
@@ -130,7 +120,8 @@ class MetadataReader:
         storage = StorageFactory.get_storage(
             storage_format=fmt,
             data_dir=str(self.data_dir),
-            category=category
+            category=category,
+            format_suffix=None,
         )
         return storage.get_all_symbols(table_id)
 
@@ -162,7 +153,8 @@ class MetadataReader:
         storage = StorageFactory.get_storage(
             storage_format=fmt,
             data_dir=str(self.data_dir),
-            category=category
+            category=category,
+            format_suffix=None,
         )
         min_ts, max_ts = storage.get_global_time_range(table_id)
         if min_ts == 0 and max_ts == 0:

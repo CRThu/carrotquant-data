@@ -496,8 +496,8 @@ cq.data.configure("./config.yaml")
 
 - **配置文件格式参考 ([config.yaml.sample](file:///d:/Quant/CarrotQuant.Data/config/config.yaml.sample))**:
   ```yaml
-  data_dir: "data"       # 数据存储根路径
-  log_dir: "logs"        # 日志输出目录
+  data_dir: "data/offline"  # 数据存储根路径
+  log_dir: "logs/offline"   # 日志输出目录
   log_level: "INFO"      # 日志输出级别
   ```
 
@@ -523,8 +523,8 @@ cq.data.settings.log_level = "DEBUG"
 ```
 
 - **常用属性 (Attributes)**:
-  - `data_dir` (`str`): 本地持久化数据存储根目录 (默认 `"data"`)。
-  - `log_dir` (`str`): 日志存放目录 (默认 `"logs"`)。
+  - `data_dir` (`str`): 本地持久化数据存储根目录 (默认 `"data/offline"`)。
+  - `log_dir` (`str`): 日志存放目录 (默认 `"logs/offline"`)。
   - `log_level` (`str`): 控制台与文件日志输出级别 (默认 `"INFO"`)。
   - `defaults` (`dict`): 加载的 YAML 默认配置字典。
 

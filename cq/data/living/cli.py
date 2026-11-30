@@ -84,6 +84,7 @@ async def _probe_streams(
 @living_app.command(name="run")
 def run_cmd(
     config: str = typer.Option("config/living.yaml", "--config", "-c", help="配置文件路径 (YAML/JSON)"),
+    root: Optional[str] = typer.Option(None, "--root", "-r", help="运行时基准根目录 (重定向所有相对数据/缓存/日志路径)"),
     stream: Optional[str] = typer.Option(None, "--stream", "-s", help="指定运行的数据流表名或别名 (默认启动所有流)"),
     ws: Optional[str] = typer.Option(None, "--ws", help="覆盖 WebSocket 监听地址 (如 ws://0.0.0.0:8765/ws)"),
     token: Optional[str] = typer.Option(None, "--token", help="覆盖 WebSocket 鉴权令牌"),
@@ -95,7 +96,7 @@ def run_cmd(
     """
     前台启动 Living 实时行情采集与 WebSocket 广播守护进程
     """
-    cfg = load_living_config(config)
+    cfg = load_living_config(config, root=root)
     resolved_log_dir = log_dir or cfg.log.dir or settings.log_dir
     resolved_log_level = (log_level or cfg.log.level or settings.log_level).upper()
     resolved_storage_enabled = False if no_storage else cfg.storage.enabled
@@ -153,12 +154,13 @@ def run_cmd(
 @living_app.command(name="probe")
 def probe_cmd(
     config: str = typer.Option("config/living.yaml", "--config", "-c", help="配置文件路径"),
+    root: Optional[str] = typer.Option(None, "--root", "-r", help="运行时基准根目录"),
     stream: Optional[str] = typer.Option(None, "--stream", "-s", help="指定测试的数据流表名或别名"),
 ):
     """
     执行各数据源的网络连通性、单包响应延迟与数据格式健康检查
     """
-    cfg = load_living_config(config)
+    cfg = load_living_config(config, root=root)
     typer.secho("[*] 启动数据源探针健康检测...", fg=typer.colors.CYAN)
     all_ok = asyncio.run(_probe_streams(cfg, stream_filter=stream))
     if not all_ok:
@@ -168,11 +170,12 @@ def probe_cmd(
 @living_app.command(name="status")
 def status_cmd(
     config: str = typer.Option("config/living.yaml", "--config", "-c", help="配置文件路径"),
+    root: Optional[str] = typer.Option(None, "--root", "-r", help="运行时基准根目录"),
 ):
     """
     查询 Living 守护服务当前运行状态与统计指标
     """
-    cfg = load_living_config(config)
+    cfg = load_living_config(config, root=root)
     typer.echo(f"Living 服务配置地址: {cfg.server.ws}")
     typer.echo(f"已定义数据流数: {len(cfg.streams)}")
     typer.echo(f"已定义事件表数: {len(cfg.events)}")

@@ -134,3 +134,77 @@ def test_get_row_count(mock_storage_env, temp_data_dir):
     ts_table, ev_table = mock_storage_env
     assert get_row_count(ts_table, data_dir=temp_data_dir) == 2
     assert get_row_count(ev_table, data_dir=temp_data_dir) == 1
+
+
+def test_dual_format_coexistence_with_suffix_isolation(temp_data_dir):
+    """验证同表名在 {table_id}.parquet 与 {table_id}.csv 目录下平铺共存且互不覆盖。"""
+    from cq.data.service.data_reader import DataReader
+    from cq.data.service.data_writer import DataWriter
+
+    table_id = "ashare.kline.1d.raw.dual"
+    ts1 = parse_date_to_ts("2024-01-02")
+    df = pl.DataFrame({
+        "symbol": ["sh.600000"],
+        "timestamp": [ts1],
+        "datetime": [ts_to_iso(ts1)],
+        "close": [10.5],
+    })
+
+    writer = DataWriter(data_dir=temp_data_dir)
+    writer.write(table_id, df, formats=["parquet", "csv"])
+
+    assert (temp_data_dir / f"{table_id}.parquet" / "metadata.json").is_file()
+    assert (temp_data_dir / f"{table_id}.csv" / "metadata.json").is_file()
+    assert not (temp_data_dir / "parquet").exists()
+    assert not (temp_data_dir / "csv").exists()
+
+    assert set(list_formats(table_id, data_dir=temp_data_dir)) == {"parquet", "csv"}
+    assert table_id in list_series_tables(format="parquet", data_dir=temp_data_dir)
+    assert table_id in list_series_tables(format="csv", data_dir=temp_data_dir)
+
+    reader = DataReader(data_dir=temp_data_dir)
+    df_pq = reader.read_series(table_id, format="parquet")
+    df_csv = reader.read_series(table_id, format="csv")
+    assert df_pq["close"].to_list() == [10.5]
+    assert df_csv["close"].to_list() == [10.5]
+
+
+def test_decoupled_dir_name_and_duplicate_table_fail(temp_data_dir):
+    """验证外层目录名与内部 table_id 解耦识别，且重复表直接抛错提醒（点号开头备份目录跳过）。"""
+    from cq.data.service.data_reader import DataReader
+    from cq.data.service.data_writer import DataWriter
+
+    table_id = "ashare.kline.1d.raw.aliased"
+    ts1 = parse_date_to_ts("2024-01-03")
+    df = pl.DataFrame({
+        "symbol": ["sh.600000"],
+        "timestamp": [ts1],
+        "datetime": [ts_to_iso(ts1)],
+        "close": [11.2],
+    })
+
+    writer = DataWriter(data_dir=temp_data_dir)
+    writer.write(table_id, df, formats=["parquet"])
+
+    # 将外层目录重命名为完全无关的别名目录
+    orig_dir = temp_data_dir / f"{table_id}.parquet"
+    alias_dir = temp_data_dir / "my_custom_alias_dir"
+    orig_dir.rename(alias_dir)
+
+    assert table_id in list_series_tables(data_dir=temp_data_dir)
+    assert list_formats(table_id, data_dir=temp_data_dir) == ["parquet"]
+    read_df = DataReader(data_dir=temp_data_dir).read_series(table_id)
+    assert read_df["close"].to_list() == [11.2]
+
+    # 以 '.' 开头的备份目录应被安全忽略，不触发重复告警
+    import shutil
+    shutil.copytree(alias_dir, temp_data_dir / ".bak_copy")
+    assert DataReader(data_dir=temp_data_dir).read_series(table_id)["close"].to_list() == [11.2]
+
+    # 同一 data_dir 下出现两份非隐藏目录声明相同 (table_id, format) 时立即抛错提醒
+    dup_dir = temp_data_dir / table_id
+    shutil.copytree(alias_dir, dup_dir)
+    with pytest.raises(ValueError, match="发现重复的表目录"):
+        list_series_tables(data_dir=temp_data_dir)
+    with pytest.raises(ValueError, match="发现重复的表目录"):
+        DataReader(data_dir=temp_data_dir).read_series(table_id)

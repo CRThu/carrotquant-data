@@ -2,6 +2,8 @@
 # CarrotQuant Living 实时数据守护进程配置文件 (SSOT)
 # ==============================================================================
 living:
+  root: "."
+
   # WebSocket 实时服务配置 (CarrotQuant Realtime Protocol v1 - Pure WS)
   server:
     ws: "ws://127.0.0.1:8765/ws"
@@ -23,7 +25,7 @@ living:
   calendars:
     # A 股股票与指数交易日历
     cn_stock:
-      file: "data/living/cache/trade_calendar.json"
+      file: "data/living/.cache/trade_calendar.json"
       update_at: "08:30"
       # 日历顺位回退数据源 (书写顺序即优先级，主力源健康时直接采信，异常时顺位回退)
       sources:
@@ -70,7 +72,7 @@ living:
   symbols:
     cn_ashare:
       kind: "ashare"
-      file: "data/living/cache/symbols_ashare.json"
+      file: "data/living/.cache/symbols_ashare.json"
       update_at: "09:15"
       sources:
         - sina
@@ -78,7 +80,7 @@ living:
 
     cn_aindex:
       kind: "aindex"
-      file: "data/living/cache/symbols_aindex.json"
+      file: "data/living/.cache/symbols_aindex.json"
       update_at: "09:15"
       sources:
         - sina
@@ -188,7 +190,7 @@ living:
   fields:
     - table: ashare.concept
       calendar: cn_stock
-      file: "data/living/cache/field_concept.json"
+      file: "data/living/.cache/field_concept.json"
       update_at: "08:50"
       retry_interval: "5m"
       sources:
@@ -196,7 +198,7 @@ living:
 
     - table: ashare.industry
       calendar: cn_stock
-      file: "data/living/cache/field_industry.json"
+      file: "data/living/.cache/field_industry.json"
       update_at: "08:55"
       retry_interval: "5m"
       sources:

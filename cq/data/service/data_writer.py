@@ -14,7 +14,7 @@ from loguru import logger
 
 from cq.data.config import settings
 from cq.data.service.metadata_manager import MetadataManager
-from cq.data.storage.metadata import detect_parquet_layout, refresh_metadata_from_storage
+from cq.data.storage.metadata import detect_parquet_layout, refresh_metadata_from_storage, resolve_table_dir
 from cq.data.storage.storage_factory import StorageFactory
 from cq.data.utils.time_utils import ts_to_iso, parse_date_to_ts
 from cq.data.provider.data_cleaner import DataCleaner
@@ -168,7 +168,10 @@ class DataWriter:
             effective_partition = partition
             if fmt == "parquet" and (effective_partition is None or str(effective_partition).lower() == "auto"):
                 old_meta = self.meta_mgr.load(table_id, "parquet")
-                _, detected = detect_parquet_layout(self.data_dir / "parquet" / table_id, old_meta)
+                _, detected = detect_parquet_layout(
+                    resolve_table_dir(self.data_dir, table_id, "parquet", format_suffix=True),
+                    old_meta,
+                )
                 if detected in ("day", "month", "year"):
                     effective_partition = detected
 

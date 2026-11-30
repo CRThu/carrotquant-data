@@ -6,7 +6,7 @@ from .task_planner import TaskPlanner
 from ..provider.provider_manager import ProviderManager
 from .metadata_manager import MetadataManager
 from ..utils.time_utils import ts_to_iso, ts_to_str
-from ..storage.metadata import detect_parquet_layout, refresh_metadata_from_storage
+from ..storage.metadata import detect_parquet_layout, refresh_metadata_from_storage, resolve_table_dir
 from ..storage.storage_factory import StorageFactory
 from ..config.settings import settings
 from .sync_tracker import sync_tracker
@@ -102,7 +102,10 @@ class SyncManager:
                 effective_partition = partition.lower()
             else:
                 old_meta = self.metadata_mgr.load(table_id, "parquet")
-                _, detected = detect_parquet_layout(Path(self.data_dir) / "parquet" / table_id, old_meta)
+                _, detected = detect_parquet_layout(
+                    resolve_table_dir(self.data_dir, table_id, "parquet", format_suffix=True),
+                    old_meta,
+                )
                 if detected in ("day", "month", "year"):
                     effective_partition = detected
                 else:

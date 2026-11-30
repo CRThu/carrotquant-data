@@ -95,8 +95,8 @@ def test_writer_flat_event_table(tmp_path):
     assert res["rows_written"] == 3
     
     # 验证物理文件为平铺 layout
-    assert (tmp_path / "parquet" / "custom.board.static" / "data.parquet").exists()
-    assert (tmp_path / "csv" / "custom.board.static" / "data.csv").exists()
+    assert (tmp_path / "custom.board.static.parquet" / "data.parquet").exists()
+    assert (tmp_path / "custom.board.static.csv" / "data.csv").exists()
     
     # 验证元数据
     meta_mgr = MetadataManager(str(tmp_path))

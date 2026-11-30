@@ -297,3 +297,55 @@ def test_cli_living_commands(config_dir, monkeypatch):
     result_probe_fail = runner.invoke(app, ["living", "probe", "--config", str(yaml_path)])
     assert result_probe_fail.exit_code == 1
     assert "[FAIL]" in result_probe_fail.output
+
+
+def test_living_root_resolution_and_precedence(config_dir, tmp_path, monkeypatch):
+    """测试 living.root 重定向相对路径、保留绝对路径，以及 CLI > ENV > YAML 优先级。"""
+    from pathlib import Path
+    from cq.data.living.config import load_living_config
+
+    yaml_path = config_dir / "living.yaml"
+
+    # 1. 默认 root="." 保持 .cache 相对路径
+    cfg_default = load_living_config(yaml_path)
+    assert cfg_default.root == "."
+    assert cfg_default.calendars["cn_stock"].file == "data/living/.cache/trade_calendar.json"
+    assert cfg_default.symbols["cn_ashare"].file == "data/living/.cache/symbols_ashare.json"
+
+    # 2. 环境变量 CQDATA_LIVING_ROOT 重定向相对路径
+    env_root = tmp_path / "env_root"
+    monkeypatch.setenv("CQDATA_LIVING_ROOT", str(env_root))
+    cfg_env = load_living_config(yaml_path)
+    assert Path(cfg_env.storage.dir) == env_root / "data/living"
+    assert Path(cfg_env.log.dir) == env_root / "logs/living"
+    assert Path(cfg_env.calendars["cn_stock"].file) == env_root / "data/living/.cache/trade_calendar.json"
+    assert Path(cfg_env.fields[0].file) == env_root / "data/living/.cache/field_concept.json"
+
+    # 3. 显式参数 root 覆盖环境变量，且绝对路径保持不变
+    cli_root = tmp_path / "cli_root"
+    abs_cal = (tmp_path / "abs_cal.json").resolve()
+    custom_yaml = tmp_path / "custom_living.yaml"
+    custom_yaml.write_text(
+        f"""
+living:
+  root: "."
+  log:
+    dir: "logs/living"
+  storage:
+    dir: "data/living"
+  calendars:
+    cn_stock:
+      file: "{abs_cal.as_posix()}"
+      sessions: ["09:30-11:30"]
+""",
+        encoding="utf-8",
+    )
+    cfg_cli = load_living_config(custom_yaml, root=str(cli_root))
+    assert Path(cfg_cli.storage.dir) == cli_root / "data/living"
+    assert Path(cfg_cli.log.dir) == cli_root / "logs/living"
+    assert Path(cfg_cli.calendars["cn_stock"].file) == abs_cal
+
+    # 4. CLI status 支持 --root 参数
+    res_status = runner.invoke(app, ["living", "status", "--config", str(yaml_path), "--root", str(cli_root)])
+    assert res_status.exit_code == 0
+    assert "Living 服务配置地址" in res_status.output

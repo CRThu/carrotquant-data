@@ -36,8 +36,9 @@ CarrotQuant.Data/
 │   ├── src/          # 视图 View、组件 Component、Hooks 与转换服务
 │   └── package.json
 ├── tests/            # 单元测试与集成测试
-├── config/           # 项目配置文件存放目录
-├── logs/             # 系统运行日志目录
+├── config/           # 项目配置文件存放目录 (含 config/living.yaml)
+├── data/             # 本地数据存储 (offline/{table_id}.{parquet|csv} 与 living/{table_id})
+├── logs/             # 系统运行日志目录 (offline/ 与 living/ 对称拆分)
 ├── AGENTS.md         # AI Agent 架构指南
 └── pyproject.toml    # 项目构建及依赖配置
 ```

@@ -148,11 +148,11 @@ def test_sync_manager_real_parquet_staging_flow(tmp_path):
         sm.sync(table_id, formats=["parquet"], batch_size=2)
 
     # 验证 1m 缺省落地为月度 Hive 分区
-    final_file = tmp_path / "parquet" / table_id / "year=2025" / "month=01" / "data.parquet"
+    final_file = tmp_path / f"{table_id}.parquet" / "year=2025" / "month=01" / "data.parquet"
     assert final_file.exists()
 
     # 验证暂存目录已完全清除
-    staging_dir = tmp_path / "parquet" / table_id / "year=2025" / "month=01" / ".staging"
+    staging_dir = tmp_path / f"{table_id}.parquet" / "year=2025" / "month=01" / ".staging"
     assert not staging_dir.exists()
 
     # 验证最终数据包含全量 4 只股票
@@ -187,10 +187,10 @@ def test_sync_manager_real_parquet_staging_flow_explicit_year(tmp_path):
     with patch.object(sm.provider_mgr, "get_provider", return_value=mock_provider):
         sm.sync(table_id, formats=["parquet"], batch_size=2, partition="year")
 
-    final_file = tmp_path / "parquet" / table_id / "year=2025" / "data.parquet"
+    final_file = tmp_path / f"{table_id}.parquet" / "year=2025" / "data.parquet"
     assert final_file.exists()
 
-    staging_dir = tmp_path / "parquet" / table_id / "year=2025" / ".staging"
+    staging_dir = tmp_path / f"{table_id}.parquet" / "year=2025" / ".staging"
     assert not staging_dir.exists()
 
     res = pl.read_parquet(final_file)

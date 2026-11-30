@@ -56,8 +56,8 @@ def test_sync_multi_storage_consistency(temp_data_dir):
             assert csv_metadata["statistics"]["symbol_count"] == parquet_metadata["statistics"]["symbol_count"]
             
             # 验证两种格式的物理数据一致
-            csv_storage = CSVStorage(str(temp_data_dir / "csv"))
-            parquet_storage = ParquetStorage(str(temp_data_dir / "parquet"))
+            csv_storage = CSVStorage(str(temp_data_dir), format_suffix=True)
+            parquet_storage = ParquetStorage(str(temp_data_dir), format_suffix=True)
             
             csv_total = csv_storage.get_total_bars(table_id)
             parquet_total = parquet_storage.get_total_bars(table_id)
@@ -115,8 +115,8 @@ def test_sync_multi_storage_incremental(temp_data_dir):
             sync_mgr.sync(table_id, "parquet", "2024-01-01", "2024-01-05")
             
             # 验证两种格式的最终数据量一致
-            csv_storage = CSVStorage(str(temp_data_dir / "csv"))
-            parquet_storage = ParquetStorage(str(temp_data_dir / "parquet"))
+            csv_storage = CSVStorage(str(temp_data_dir), format_suffix=True)
+            parquet_storage = ParquetStorage(str(temp_data_dir), format_suffix=True)
             
             csv_total = csv_storage.get_total_bars(table_id)
             parquet_total = parquet_storage.get_total_bars(table_id)
@@ -167,8 +167,8 @@ def test_sync_multi_storage_symbol_consistency(temp_data_dir):
             sync_mgr.sync(table_id, "parquet", "2024-01-01", "2024-01-02")
             
             # 验证两种格式的 symbol 列表一致
-            csv_storage = CSVStorage(str(temp_data_dir / "csv"))
-            parquet_storage = ParquetStorage(str(temp_data_dir / "parquet"))
+            csv_storage = CSVStorage(str(temp_data_dir), format_suffix=True)
+            parquet_storage = ParquetStorage(str(temp_data_dir), format_suffix=True)
             
             csv_symbols = set(csv_storage.get_all_symbols(table_id))
             parquet_symbols = set(parquet_storage.get_all_symbols(table_id))
@@ -192,8 +192,8 @@ def test_sync_multi_storage_timestamp_alignment(temp_data_dir):
             sync_mgr.sync(table_id, "parquet", "2024-01-01", "2024-01-02")
             
             # 验证两种格式的 timestamp 集合一致
-            csv_storage = CSVStorage(str(temp_data_dir / "csv"))
-            parquet_storage = ParquetStorage(str(temp_data_dir / "parquet"))
+            csv_storage = CSVStorage(str(temp_data_dir), format_suffix=True)
+            parquet_storage = ParquetStorage(str(temp_data_dir), format_suffix=True)
             
             csv_timestamps = set(csv_storage.get_unique_timestamps(table_id))
             parquet_timestamps = set(parquet_storage.get_unique_timestamps(table_id))
@@ -269,14 +269,14 @@ def test_sync_multi_storage_file_generation(temp_data_dir):
             sync_mgr.sync(table_id, "parquet", "2024-01-01", "2024-01-02")
             
             # 验证 CSV 格式的文件存在
-            csv_table_dir = temp_data_dir / "csv" / table_id
+            csv_table_dir = temp_data_dir / f"{table_id}.csv"
             assert csv_table_dir.exists(), "CSV 表目录应该存在"
             
             csv_metadata = csv_table_dir / "metadata.json"
             assert csv_metadata.exists(), "CSV metadata.json 应该存在"
             
             # 验证 Parquet 格式的文件存在
-            parquet_table_dir = temp_data_dir / "parquet" / table_id
+            parquet_table_dir = temp_data_dir / f"{table_id}.parquet"
             assert parquet_table_dir.exists(), "Parquet 表目录应该存在"
             
             parquet_metadata = parquet_table_dir / "metadata.json"
@@ -355,8 +355,8 @@ def test_sync_multi_storage_concurrent_formats(temp_data_dir):
                 "CSV 和 Parquet 的 end_timestamp 应该一致"
             
             # 验证物理数据一致性
-            csv_storage = CSVStorage(str(temp_data_dir / "csv"))
-            parquet_storage = ParquetStorage(str(temp_data_dir / "parquet"))
+            csv_storage = CSVStorage(str(temp_data_dir), format_suffix=True)
+            parquet_storage = ParquetStorage(str(temp_data_dir), format_suffix=True)
             
             # 验证每个 symbol 的数据量一致
             for symbol in ["sh.600000", "sz.000001"]:

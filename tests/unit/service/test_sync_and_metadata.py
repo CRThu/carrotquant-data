@@ -100,7 +100,7 @@ def test_metadata_and_sync_flow_csv(temp_data_dir):
             assert "time_steps" in stats, "TS 类型应包含 time_steps"
 
             # 验证物理统计与元数据一致
-            storage = CSVStorage(str(temp_data_dir / "csv"))
+            storage = CSVStorage(str(temp_data_dir), format_suffix=True)
             assert storage.get_total_bars(table_id) == stats["total_bars"]
             assert len(storage.get_all_symbols(table_id)) == stats["symbol_count"]
 
@@ -126,7 +126,7 @@ def test_metadata_and_sync_flow_parquet(temp_data_dir):
             assert "time_steps" in stats
 
             # 验证物理统计与元数据一致
-            storage = ParquetStorage(str(temp_data_dir / "parquet"))
+            storage = ParquetStorage(str(temp_data_dir), format_suffix=True)
             assert storage.get_total_bars(table_id) == stats["total_bars"]
             assert len(storage.get_all_symbols(table_id)) == stats["symbol_count"]
             time_range = storage.get_global_time_range(table_id)
@@ -151,7 +151,7 @@ def test_metadata_physical_stats_consistency(temp_data_dir):
             stats = metadata["statistics"]
 
             # 重新通过物理巡检获取统计
-            storage = CSVStorage(str(temp_data_dir / "csv"))
+            storage = CSVStorage(str(temp_data_dir), format_suffix=True)
             physical_total = storage.get_total_bars(table_id)
             physical_symbols = storage.get_all_symbols(table_id)
             physical_timestamps = storage.get_unique_timestamps(table_id)

@@ -119,7 +119,7 @@ class TestStockDBSyncIntegration:
             )
 
             # 验证物理文件与元数据
-            meta_path = temp_data_dir / "parquet" / "ashare.kline.1m.raw.stockdb" / "metadata.json"
+            meta_path = temp_data_dir / "ashare.kline.1m.raw.stockdb.parquet" / "metadata.json"
             assert meta_path.exists()
 
             # 使用 SDK 读取
@@ -164,8 +164,8 @@ class TestStockDBSyncIntegration:
             )
 
             # 验证物理文件
-            kline_meta = temp_data_dir / "parquet" / "aetf.kline.1m.raw.stockdb" / "metadata.json"
-            factor_meta = temp_data_dir / "parquet" / "aetf.adj_factor.stockdb" / "metadata.json"
+            kline_meta = temp_data_dir / "aetf.kline.1m.raw.stockdb.parquet" / "metadata.json"
+            factor_meta = temp_data_dir / "aetf.adj_factor.stockdb.parquet" / "metadata.json"
             assert kline_meta.exists()
             assert factor_meta.exists()
 
@@ -191,8 +191,8 @@ class TestStockDBSyncIntegration:
             )
 
             # 验证平铺表文件存在 (Event 表 flat 存储模式)
-            concept_file = temp_data_dir / "parquet" / "ashare.concept.stockdb" / "data.parquet"
-            industry_file = temp_data_dir / "parquet" / "ashare.industry.stockdb" / "data.parquet"
+            concept_file = temp_data_dir / "ashare.concept.stockdb.parquet" / "data.parquet"
+            industry_file = temp_data_dir / "ashare.industry.stockdb.parquet" / "data.parquet"
             assert concept_file.exists()
             assert industry_file.exists()
 

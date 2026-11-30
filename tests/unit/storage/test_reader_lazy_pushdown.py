@@ -47,9 +47,9 @@ def test_reader_lazy_pushdown_and_monthly_pruning(temp_env):
     assert res["status"] == "success"
 
     # 验证物理落盘目录为月度结构
-    p_jan = temp_env / "parquet" / table_id / "year=2024" / "month=01" / "data.parquet"
-    p_feb = temp_env / "parquet" / table_id / "year=2024" / "month=02" / "data.parquet"
-    p_mar = temp_env / "parquet" / table_id / "year=2024" / "month=03" / "data.parquet"
+    p_jan = temp_env / f"{table_id}.parquet" / "year=2024" / "month=01" / "data.parquet"
+    p_feb = temp_env / f"{table_id}.parquet" / "year=2024" / "month=02" / "data.parquet"
+    p_mar = temp_env / f"{table_id}.parquet" / "year=2024" / "month=03" / "data.parquet"
     assert p_jan.exists()
     assert p_feb.exists()
     assert p_mar.exists()

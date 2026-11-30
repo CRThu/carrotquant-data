@@ -209,7 +209,7 @@ class TestUpdateMetadataSilent:
             sync_mgr = SyncManager()
 
             # 手动注入数据和元数据
-            storage = CSVStorage(str(temp_data_dir / "csv"))
+            storage = CSVStorage(str(temp_data_dir), format_suffix=True)
             test_df = pl.DataFrame({
                 "timestamp": [1704067200000],
                 "datetime": ["2024-01-01T00:00:00.000+08:00"],
@@ -252,7 +252,7 @@ class TestUpdateMetadataSilent:
             sync_mgr = SyncManager()
 
             # 手动注入数据和元数据
-            storage = CSVStorage(str(temp_data_dir / "csv"))
+            storage = CSVStorage(str(temp_data_dir), format_suffix=True)
             test_df = pl.DataFrame({
                 "timestamp": [1704067200000],
                 "datetime": ["2024-01-01T00:00:00.000+08:00"],

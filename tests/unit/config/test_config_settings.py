@@ -6,12 +6,13 @@ from cq.data.config.settings import Settings
 
 
 def test_settings_default_fallback(monkeypatch):
-    """测试无任何配置或环境变量时全自动回退至默认 'data'"""
+    """测试无任何配置或环境变量时全自动回退至默认 'data/offline' 与 'logs/offline'"""
     monkeypatch.delenv("CQDATA_DATA_DIR", raising=False)
+    monkeypatch.delenv("CQDATA_LOG_DIR", raising=False)
     monkeypatch.delenv("CQDATA_CONFIG_PATH", raising=False)
     s = Settings()
-    assert s.data_dir == "data"
-    assert s.log_dir == "logs"
+    assert s.data_dir == "data/offline"
+    assert s.log_dir == "logs/offline"
     assert s.log_level == "INFO"
 
 

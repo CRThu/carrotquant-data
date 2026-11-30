@@ -15,7 +15,7 @@ def test_list_boards_and_api_endpoint(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "data_dir", str(tmp_path))
     
     table_id = "ashare.concept.eastmoney"
-    storage = ParquetStorage(str(tmp_path / "parquet"))
+    storage = ParquetStorage(str(tmp_path), format_suffix=True)
     
     df = pl.DataFrame({
         "board_code": ["BK0001", "BK0001", "BK0002"],
@@ -75,7 +75,7 @@ def test_list_boards_industry(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "data_dir", str(tmp_path))
     
     table_id = "ashare.industry.eastmoney"
-    storage = ParquetStorage(str(tmp_path / "parquet"))
+    storage = ParquetStorage(str(tmp_path), format_suffix=True)
     
     df = pl.DataFrame({
         "board_code": ["BK0437", "BK0437"],

@@ -55,11 +55,12 @@ class StreamStorage:
         self.data_dir = Path(storage_dir)
         self.tz_name = timezone
         self._storage = ParquetStorage(
-            data_dir=str(self.data_dir / "parquet"),
+            data_dir=str(self.data_dir),
             category="timeseries",
             partition="day",
             tz=timezone,
             compression_level=compression_level,
+            format_suffix=False,
         )
         self._lock = threading.Lock()
         self._async_lock: Optional[asyncio.Lock] = None
@@ -102,7 +103,7 @@ class StreamStorage:
 
     def has_staged_data(self, target_date: Optional[str] = None) -> bool:
         """检查磁盘上是否存在尚未归档的 .staging 分片。"""
-        table_dir = self.data_dir / "parquet" / self.table
+        table_dir = self.data_dir / self.table
         if not table_dir.exists():
             return False
 
@@ -153,7 +154,6 @@ class StreamStorage:
         dt = datetime.strptime(target_date[:10], "%Y-%m-%d")
         expected_parent = (
             self.data_dir
-            / "parquet"
             / self.table
             / f"year={dt.year}"
             / f"month={dt.month:02d}"
@@ -171,6 +171,7 @@ class StreamStorage:
             category="timeseries",
             schema_dict_hint=self._schema_dict,
             tz_name=self.tz_name,
+            format_suffix=False,
         )
 
     async def _archive_unlocked(self, target_date: Optional[str], *, flush_first: bool) -> bool:
@@ -228,11 +229,12 @@ class ScheduledStorage:
         storage = self._storages.get(tz_name)
         if storage is None:
             storage = ParquetStorage(
-                data_dir=str(self.data_dir / "parquet"),
+                data_dir=str(self.data_dir),
                 category="event",
                 partition="month",
                 tz=tz_name,
                 compression_level=self._compression_level,
+                format_suffix=False,
             )
             self._storages[tz_name] = storage
         return storage
@@ -256,7 +258,7 @@ class ScheduledStorage:
 
     def _cleanup_legacy_hive_dirs(self, table: str) -> None:
         """fields 切换为平铺覆盖后，清理同表目录下遗留的 year=* 历史 Hive 目录。"""
-        table_dir = self.data_dir / "parquet" / table
+        table_dir = self.data_dir / table
         if not table_dir.exists():
             return
         for legacy_dir in table_dir.glob("year=*"):
@@ -347,6 +349,7 @@ class ScheduledStorage:
             category="event",
             df_hint=df,
             tz_name=tz_name,
+            format_suffix=False,
         )
         return len(df)
 
@@ -384,7 +387,7 @@ class ScheduledStorage:
         """启动自愈：若指定定时表存在未清理的 .staging 分片，自动收敛落盘。"""
         if kind not in ("event", "field"):
             raise ValueError(f"kind 必须是 'event' 或 'field'，收到: {kind!r}")
-        table_dir = self.data_dir / "parquet" / table
+        table_dir = self.data_dir / table
         if not table_dir.exists():
             return False
         staging_files = sorted(
@@ -433,6 +436,7 @@ class ScheduledStorage:
                 category="event",
                 df_hint=df_hint,
                 tz_name=target_tz,
+                format_suffix=False,
             )
 
         await asyncio.to_thread(_finalize)

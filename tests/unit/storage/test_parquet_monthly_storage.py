@@ -37,7 +37,7 @@ def test_parquet_monthly_storage_lifecycle(temp_data_dir):
     })
 
     storage = ParquetStorage(
-        data_dir=str(temp_data_dir / "parquet"),
+        data_dir=str(temp_data_dir), format_suffix=True,
         category="timeseries",
         partition="month"
     )
@@ -57,8 +57,8 @@ def test_parquet_monthly_storage_lifecycle(temp_data_dir):
     storage.write_series(table_id, df1)
 
     # 验证暂存目录结构
-    jan_staging = temp_data_dir / "parquet" / table_id / "year=2024" / "month=01" / ".staging"
-    feb_staging = temp_data_dir / "parquet" / table_id / "year=2024" / "month=02" / ".staging"
+    jan_staging = temp_data_dir / f"{table_id}.parquet" / "year=2024" / "month=01" / ".staging"
+    feb_staging = temp_data_dir / f"{table_id}.parquet" / "year=2024" / "month=02" / ".staging"
     assert jan_staging.exists()
     assert feb_staging.exists()
     assert len(list(jan_staging.glob("*.parquet"))) == 1
@@ -68,8 +68,8 @@ def test_parquet_monthly_storage_lifecycle(temp_data_dir):
     storage.finalize(table_id, mode="append")
 
     # 验证正式数据文件存在，且 .staging 已被自动物理排空
-    jan_file = temp_data_dir / "parquet" / table_id / "year=2024" / "month=01" / "data.parquet"
-    feb_file = temp_data_dir / "parquet" / table_id / "year=2024" / "month=02" / "data.parquet"
+    jan_file = temp_data_dir / f"{table_id}.parquet" / "year=2024" / "month=01" / "data.parquet"
+    feb_file = temp_data_dir / f"{table_id}.parquet" / "year=2024" / "month=02" / "data.parquet"
     assert jan_file.exists()
     assert feb_file.exists()
     assert not jan_staging.exists()
@@ -123,7 +123,7 @@ def test_parquet_yearly_storage_backward_compatibility(temp_data_dir):
     })
 
     storage = ParquetStorage(
-        data_dir=str(temp_data_dir / "parquet"),
+        data_dir=str(temp_data_dir), format_suffix=True,
         category="timeseries",
         partition="year"
     )
@@ -137,7 +137,7 @@ def test_parquet_yearly_storage_backward_compatibility(temp_data_dir):
     storage.finalize(table_id)
 
     # 验证存为 year=2024/data.parquet (非 month)
-    yearly_file = temp_data_dir / "parquet" / table_id / "year=2024" / "data.parquet"
+    yearly_file = temp_data_dir / f"{table_id}.parquet" / "year=2024" / "data.parquet"
     assert yearly_file.exists()
     assert storage.get_total_bars(table_id) == 1
     assert storage.get_unique_timestamps(table_id) == [1705282200000]
@@ -147,7 +147,7 @@ def test_parquet_daily_storage_and_data_reader(temp_data_dir):
     """验证 partition='day' 无元数据物理探测、.staging 共存隔离、统计方法、cleanup 与 DataReader 查询"""
     table_id = "test.snapshot.day"
     storage = ParquetStorage(
-        data_dir=str(temp_data_dir / "parquet"),
+        data_dir=str(temp_data_dir), format_suffix=True,
         category="timeseries",
         partition="day",
         tz="Asia/Shanghai",
@@ -164,8 +164,8 @@ def test_parquet_daily_storage_and_data_reader(temp_data_dir):
     })
     storage.write_series(table_id, df)
 
-    day26_staging = temp_data_dir / "parquet" / table_id / "year=2026" / "month=11" / "day=26" / ".staging"
-    day27_staging = temp_data_dir / "parquet" / table_id / "year=2026" / "month=11" / "day=27" / ".staging"
+    day26_staging = temp_data_dir / f"{table_id}.parquet" / "year=2026" / "month=11" / "day=26" / ".staging"
+    day27_staging = temp_data_dir / f"{table_id}.parquet" / "year=2026" / "month=11" / "day=27" / ".staging"
     assert day26_staging.exists()
     assert day27_staging.exists()
 
@@ -175,8 +175,8 @@ def test_parquet_daily_storage_and_data_reader(temp_data_dir):
 
     # 仅归档 26 日，27 日 .staging 保持不变
     storage.finalize(table_id, mode="append", staging_filter=lambda sd: sd.parent.name == "day=26")
-    day26_file = temp_data_dir / "parquet" / table_id / "year=2026" / "month=11" / "day=26" / "data.parquet"
-    day27_file = temp_data_dir / "parquet" / table_id / "year=2026" / "month=11" / "day=27" / "data.parquet"
+    day26_file = temp_data_dir / f"{table_id}.parquet" / "year=2026" / "month=11" / "day=26" / "data.parquet"
+    day27_file = temp_data_dir / f"{table_id}.parquet" / "year=2026" / "month=11" / "day=27" / "data.parquet"
     assert day26_file.exists()
     assert not day26_staging.exists()
     assert day27_staging.exists()
@@ -237,10 +237,11 @@ def test_parquet_daily_timezone_boundary_and_dot_ancestor(temp_data_dir):
 
     ancestor_root = temp_data_dir / ".cq_hidden" / "_sub_dir"
     storage = ParquetStorage(
-        data_dir=str(ancestor_root / "parquet"),
+        data_dir=str(ancestor_root),
         category="timeseries",
         partition="day",
         tz="Asia/Shanghai",
+        format_suffix=True,
     )
     table_id = "test.tz.day"
     # 2026-11-26 17:30:00 UTC == 2026-11-27 01:30:00+08:00 (必须归入 day=27)
@@ -249,7 +250,7 @@ def test_parquet_daily_timezone_boundary_and_dot_ancestor(temp_data_dir):
     storage.write_series(table_id, df)
     storage.finalize(table_id, mode="append")
 
-    expected_file = ancestor_root / "parquet" / table_id / "year=2026" / "month=11" / "day=27" / "data.parquet"
+    expected_file = ancestor_root / f"{table_id}.parquet" / "year=2026" / "month=11" / "day=27" / "data.parquet"
     assert expected_file.is_file()
     assert storage.get_total_bars(table_id) == 1
     assert storage.get_all_symbols(table_id) == ["sh.600000"]
@@ -270,7 +271,7 @@ def test_parquet_monthly_event_with_dedup_keys(temp_data_dir):
     })
 
     storage = ParquetStorage(
-        data_dir=str(temp_data_dir / "parquet"),
+        data_dir=str(temp_data_dir), format_suffix=True,
         category="event",
         partition="month",
         tz="Asia/Shanghai",
