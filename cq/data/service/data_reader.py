@@ -14,10 +14,12 @@ from cq.data.config import settings
 from cq.data.service.metadata_manager import MetadataManager
 from cq.data.service.metadata_reader import resolve_table_category
 from cq.data.storage.metadata import (
-    detect_table_format,
+    detect_mounted_table_format,
+    load_metadata,
     parse_polars_schema,
     resolve_parquet_scan_source,
     resolve_table_dir,
+    resolve_table_root,
 )
 from cq.data.storage.storage_factory import StorageFactory
 from cq.data.utils.time_utils import parse_date_to_ts, align_to_day_end
@@ -34,18 +36,22 @@ class DataReader:
         初始化 DataReader
         
         Args:
-            data_dir: 自定义数据存储根目录，未指定时使用全局 settings.data_dir
+            data_dir: 自定义数据存储根目录，未指定时使用全局 settings.data_dir 及 settings.mounts
         """
         self.data_dir = Path(data_dir) if data_dir else Path(settings.data_dir)
+        self._mount_dirs = [Path(m) for m in settings.mounts] if data_dir is None else []
         self.meta_mgr = MetadataManager(str(self.data_dir))
+
+    def _resolve_root(self, table_id: str, fmt: str) -> Path:
+        return resolve_table_root(self.data_dir, self._mount_dirs, table_id, fmt)
 
     def _determine_format(self, table_id: str, requested_format: str) -> str:
         """确定实际使用的存储格式。如果 requested_format 为 'auto'，优先选 parquet，其次选 csv。"""
-        return detect_table_format(self.data_dir, table_id, requested_format)
+        return detect_mounted_table_format(self.data_dir, self._mount_dirs, table_id, requested_format)
 
     def _get_table_category(self, table_id: str, fmt: str) -> str:
         """从元数据或 ProviderManager 推断数据集类别 ('timeseries'、'events' 或 'fields')"""
-        return resolve_table_category(self.data_dir, table_id, fmt)
+        return resolve_table_category(self._resolve_root(table_id, fmt), table_id, fmt)
 
     def _apply_column_selection(self, df: pl.DataFrame, columns: Optional[Union[str, List[str]]]) -> pl.DataFrame:
         """按需进行列投影选择 (只选择指定的列返回)"""
@@ -131,9 +137,10 @@ class DataReader:
         metadata: Optional[dict] = None,
     ) -> Optional[str]:
         """确定 Parquet 扫描的数据源路径或通配符 Pattern。"""
-        table_dir = resolve_table_dir(self.data_dir, table_id, "parquet")
+        root_dir = self._resolve_root(table_id, "parquet")
+        table_dir = resolve_table_dir(root_dir, table_id, "parquet")
         if metadata is None:
-            metadata = self.meta_mgr.load(table_id, "parquet")
+            metadata = load_metadata(root_dir, table_id, "parquet")
         return resolve_parquet_scan_source(table_dir, metadata=metadata)
 
     def _read_data(
@@ -165,11 +172,12 @@ class DataReader:
 
         # 4. Parquet 极速流式 Lazy 分支 (0 内存积压，谓词与投影完全下推)
         if fmt == "parquet":
-            table_dir = resolve_table_dir(self.data_dir, table_id, "parquet")
+            root_dir = self._resolve_root(table_id, "parquet")
+            table_dir = resolve_table_dir(root_dir, table_id, "parquet")
             if not table_dir.exists():
                 return pl.DataFrame()
 
-            metadata = self.meta_mgr.load(table_id, "parquet")
+            metadata = load_metadata(root_dir, table_id, "parquet")
             source = self._resolve_parquet_source(table_id, metadata=metadata)
             if not source:
                 return pl.DataFrame()
@@ -212,9 +220,10 @@ class DataReader:
             return q.collect()
 
         # 5. CSV 存储分支逻辑
+        csv_root = self._resolve_root(table_id, fmt)
         storage = StorageFactory.get_storage(
             storage_format=fmt,
-            data_dir=str(self.data_dir),
+            data_dir=str(csv_root),
             category=category,
             format_suffix=None,
         )
@@ -231,7 +240,7 @@ class DataReader:
 
         # 如果无法从日期推导年份，扫描磁盘获取存在数据的年份
         if years is None:
-            base_dir = resolve_table_dir(self.data_dir, table_id, fmt)
+            base_dir = resolve_table_dir(csv_root, table_id, fmt)
             if base_dir.exists():
                 year_dirs = [d.name for d in base_dir.glob("year=*") if d.is_dir()]
                 found_years = []

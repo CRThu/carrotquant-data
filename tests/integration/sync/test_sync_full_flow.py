@@ -67,14 +67,14 @@ def test_sync_full_flow(temp_data_dir):
             # 验证总行数
             metadata = sync_mgr.metadata_mgr.load(table_id, "csv")
             # 2 symbol × 4 timestamps each (no overlap between first and incremental fetch) = 8
-            assert metadata["statistics"]["total_bars"] == 8
+            assert metadata["statistics"]["total_rows"] == 8
             assert metadata["statistics"]["symbol_count"] == 2
 
             # --- Step 3: 验证物理巡检与元数据 1:1 匹配 ---
             from cq.data.storage.csv_storage import CSVStorage
             storage = CSVStorage(str(temp_data_dir), format_suffix=True)
-            total_disk_bars = storage.get_total_bars(table_id)
-            assert total_disk_bars == metadata["statistics"]["total_bars"]
+            total_disk_bars = storage.get_total_rows(table_id)
+            assert total_disk_bars == metadata["statistics"]["total_rows"]
 
 def test_sync_incremental_logic(temp_data_dir):
     """
@@ -110,7 +110,7 @@ def test_sync_incremental_logic(temp_data_dir):
 
             # 验证增量同步后数据量
             metadata = sync_mgr.metadata_mgr.load(table_id, "csv")
-            assert metadata["statistics"]["total_bars"] == 8
+            assert metadata["statistics"]["total_rows"] == 8
 
 def test_sync_force_refresh(temp_data_dir):
     """
@@ -142,7 +142,7 @@ def test_sync_force_refresh(temp_data_dir):
 
             # 验证数据量不变（覆盖写入）
             metadata = sync_mgr.metadata_mgr.load(table_id, "csv")
-            assert metadata["statistics"]["total_bars"] == 4
+            assert metadata["statistics"]["total_rows"] == 4
 
 def test_sync_empty_data_defense(temp_data_dir):
     """

@@ -56,7 +56,7 @@ def mock_storage_env(temp_data_dir):
             "end_timestamp": ts2,
             "start_datetime": ts_to_iso(ts1),
             "end_datetime": ts_to_iso(ts2),
-            "total_bars": 2
+            "total_rows": 2
         }
     })
 
@@ -78,7 +78,7 @@ def mock_storage_env(temp_data_dir):
             "buy_amount": "Float64"
         },
         "statistics": {
-            "total_bars": 1
+            "total_rows": 1
         }
     })
 
@@ -201,10 +201,8 @@ def test_decoupled_dir_name_and_duplicate_table_fail(temp_data_dir):
     shutil.copytree(alias_dir, temp_data_dir / ".bak_copy")
     assert DataReader(data_dir=temp_data_dir).read_series(table_id)["close"].to_list() == [11.2]
 
-    # 同一 data_dir 下出现两份非隐藏目录声明相同 (table_id, format) 时立即抛错提醒
+    # 同一 data_dir 下出现两份非隐藏目录声明相同 (table_id, format) 时记录警告并优先选用首个目录
     dup_dir = temp_data_dir / table_id
     shutil.copytree(alias_dir, dup_dir)
-    with pytest.raises(ValueError, match="发现重复的表目录"):
-        list_series_tables(data_dir=temp_data_dir)
-    with pytest.raises(ValueError, match="发现重复的表目录"):
-        DataReader(data_dir=temp_data_dir).read_series(table_id)
+    assert table_id in list_series_tables(data_dir=temp_data_dir)
+    assert DataReader(data_dir=temp_data_dir).read_series(table_id)["close"].to_list() == [11.2]

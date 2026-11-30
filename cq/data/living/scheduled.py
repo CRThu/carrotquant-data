@@ -24,6 +24,7 @@ from cq.data.living.calendar.service import TradeCalendarService
 from cq.data.living.config.models import EventConfig, FieldConfig, SourceItemConfig
 from cq.data.living.limiter import RateLimiterRegistry
 from cq.data.living.model import TableFetchResult
+from cq.data.living.storage import SCHEDULED_CATEGORIES
 from cq.data.living.utils import atomic_write_json, is_cache_expired, should_refresh_daily_cache
 from cq.data.utils.time_utils import ts_to_iso
 
@@ -94,7 +95,7 @@ class ScheduledTableRunner:
         storage: Optional[Any] = None,
         idle_sleep_seconds: float = 10.0,
     ) -> None:
-        if kind not in ("events", "fields"):
+        if kind not in SCHEDULED_CATEGORIES:
             raise ValueError(f"ScheduledTableRunner.kind 必须是 'events' 或 'fields'，收到: {kind!r}")
 
         self.config = config

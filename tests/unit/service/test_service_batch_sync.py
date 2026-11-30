@@ -43,7 +43,7 @@ def test_sync_manager_batch_write(sync_manager):
     storage = MagicMock()
     # 设置 Storage 返回规范值
     storage.get_all_symbols.return_value = symbols
-    storage.get_total_bars.return_value = 10
+    storage.get_total_rows.return_value = 10
     storage.get_global_time_range.return_value = (0, 0)
     storage.get_unique_timestamps.return_value = []
     storage.read.return_value = pl.DataFrame()
@@ -221,7 +221,7 @@ def test_sync_manager_partition_and_batch_inference():
 
         # 模拟 Storage
         mock_storage = MagicMock()
-        mock_storage.get_total_bars.return_value = 0
+        mock_storage.get_total_rows.return_value = 0
         mock_storage.get_global_time_range.return_value = (0, 0)
         mock_storage.get_unique_timestamps.return_value = []
         MockStorageFactory.get_storage.return_value = mock_storage
@@ -243,7 +243,7 @@ def test_sync_manager_partition_and_batch_inference():
 
         # Case 3: 1m 表有历史元数据 partition='year' -> 继承 year
         MockStorageFactory.reset_mock()
-        sm.metadata_mgr.load.return_value = {"partition": "year"}
+        sm.metadata_mgr.load.return_value = {"partition": "year", "provider": "stockdb"}
         sm.sync("ashare.kline.1m.raw.stockdb", formats="parquet")
         factory_kwargs = MockStorageFactory.get_storage.call_args.kwargs
         assert factory_kwargs["partition"] == "year"

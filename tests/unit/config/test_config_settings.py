@@ -1,65 +1,93 @@
-import os
 from pathlib import Path
+import polars as pl
 import pytest
+
 import cq.data
 from cq.data.config.settings import Settings
+from cq.data.provider.provider_manager import ProviderManager
+from cq.data.service.data_reader import DataReader
+from cq.data.service.metadata_reader import MetadataReader
+from cq.data.service.sync_manager import SyncManager
 
 
 def test_settings_default_fallback(monkeypatch):
     """测试无任何配置或环境变量时全自动回退至默认 'data/offline' 与 'logs/offline'"""
-    monkeypatch.delenv("CQDATA_DATA_DIR", raising=False)
-    monkeypatch.delenv("CQDATA_LOG_DIR", raising=False)
-    monkeypatch.delenv("CQDATA_CONFIG_PATH", raising=False)
+    monkeypatch.delenv("CQDATA_OFFLINE_CONFIG", raising=False)
     s = Settings()
     assert s.data_dir == "data/offline"
     assert s.log_dir == "logs/offline"
     assert s.log_level == "INFO"
+    assert s.mounts == []
+    assert s.plugins == []
 
 
-def test_settings_env_var_override(monkeypatch):
-    """测试通过环境变量 CQDATA_DATA_DIR 覆盖 data_dir"""
-    monkeypatch.setenv("CQDATA_DATA_DIR", "/tmp/env_data_dir")
+def test_settings_yaml_env_interpolation_and_root(tmp_path, monkeypatch):
+    """测试通过 CQDATA_OFFLINE_CONFIG 加载结构化 YAML、${VAR:-default} 插值与 root 路径归一化"""
+    root_dir = tmp_path / "quant_root"
+    custom_yaml = tmp_path / "offline.yaml"
+    custom_yaml.write_text(
+        f"""
+offline:
+  root: "${{TEST_OFFLINE_ROOT:-{root_dir.as_posix()}}}"
+  storage:
+    dir: "data/offline"
+  log:
+    dir: "logs/offline"
+    level: "${{TEST_LOG_LEVEL:-DEBUG}}"
+  providers:
+    eastmoney:
+      min_interval: 1.5
+      proxy: "${{TEST_EM_PROXY:-}}"
+  mounts:
+    - "external_mount"
+""",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("CQDATA_OFFLINE_CONFIG", str(custom_yaml))
+    monkeypatch.setenv("TEST_EM_PROXY", "http://127.0.0.1:7890")
     s = Settings()
-    assert s.data_dir == "/tmp/env_data_dir"
 
-
-def test_settings_dotenv_loading(tmp_path, monkeypatch):
-    """测试通过本地 .env 文件自动加载环境变量与配置"""
-    env_file = tmp_path / ".env"
-    env_file.write_text("CQDATA_DATA_DIR=/from/dotenv/data\nCQDATA_LOG_LEVEL=DEBUG\n", encoding="utf-8")
-
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("CQDATA_DATA_DIR", raising=False)
-    monkeypatch.delenv("CQDATA_LOG_LEVEL", raising=False)
-
-    s = Settings()
-    assert s.data_dir == "/from/dotenv/data"
+    assert Path(s.data_dir) == root_dir / "data/offline"
+    assert Path(s.log_dir) == root_dir / "logs/offline"
     assert s.log_level == "DEBUG"
+    assert [Path(m) for m in s.mounts] == [root_dir / "external_mount"]
+    assert s.get_provider_config("eastmoney") == {
+        "min_interval": 1.5,
+        "proxy": "http://127.0.0.1:7890",
+    }
 
 
-def test_settings_custom_config_yaml_env(tmp_path, monkeypatch):
-    """测试通过 CQDATA_CONFIG_PATH 环境变量指定自定义 YAML 文件路径"""
-    custom_yaml = tmp_path / "custom_config.yaml"
-    custom_yaml.write_text("data_dir: '/custom/path/from/yaml'\n", encoding="utf-8")
-
-    monkeypatch.delenv("CQDATA_DATA_DIR", raising=False)
-    monkeypatch.setenv("CQDATA_CONFIG_PATH", str(custom_yaml))
+def test_settings_dotenv_feeds_yaml_interpolation(tmp_path, monkeypatch):
+    """测试当前目录 .env 自动为 YAML 中的 ${VAR} 插值提供变量值"""
+    (tmp_path / ".env").write_text("TEST_DOTENV_DIR=/from/dotenv/offline\n", encoding="utf-8")
+    cfg = tmp_path / "offline.yaml"
+    cfg.write_text(
+        """
+offline:
+  storage:
+    dir: "${TEST_DOTENV_DIR}"
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("TEST_DOTENV_DIR", raising=False)
+    monkeypatch.setenv("CQDATA_OFFLINE_CONFIG", str(cfg))
 
     s = Settings()
-    assert s.data_dir == "/custom/path/from/yaml"
+    assert s.data_dir == "/from/dotenv/offline"
 
 
 def test_cqdata_configure_from_file_and_property_assignment(tmp_path):
-    """测试通过 cq.data.configure 显式配置文件加载与 cq.data.settings 直接属性修改"""
+    """测试通过 cq.data.configure 显式加载与 settings 属性透传"""
     config_file = tmp_path / "test_cfg.yaml"
     config_file.write_text("data_dir: '/path/from/yaml'\n", encoding="utf-8")
 
     cq.data.configure(config_file)
     assert cq.data.settings.data_dir == "/path/from/yaml"
 
-    # 直接修改属性
-    cq.data.settings.data_dir = "data"
-    assert cq.data.settings.data_dir == "data"
+    cq.data.settings.data_dir = "data/offline"
+    assert cq.data.settings.data_dir == "data/offline"
 
 
 def test_configure_non_existent_file_raises():
@@ -68,13 +96,100 @@ def test_configure_non_existent_file_raises():
         cq.data.configure("non_existent_path_12345.yaml")
 
 
-def test_settings_log_env_override_and_refresh(tmp_path, monkeypatch):
-    """测试通过环境变量 CQDATA_LOG_DIR 与 CQDATA_LOG_LEVEL 覆盖并在初始化时自动闭环刷新"""
-    test_log_dir = tmp_path / "custom_logs"
-    monkeypatch.setenv("CQDATA_LOG_DIR", str(test_log_dir))
-    monkeypatch.setenv("CQDATA_LOG_LEVEL", "DEBUG")
+def test_settings_plugins_dynamic_loading(tmp_path):
+    """测试 offline.plugins 按 .py 路径动态导入并注册自定义 Provider"""
+    plugin_file = tmp_path / "my_plugin_provider.py"
+    plugin_file.write_text(
+        """
+from cq.data.provider.base import BaseProvider
+from cq.data.provider.provider_manager import register_provider, register_table
+
+@register_provider("yaml_plugin_src", name="YAML Plugin")
+@register_table("custom.plugin.table", category="fields")
+class YamlPluginProvider(BaseProvider):
+    def fetch(self, table_id, symbol=None, start_ts=None, end_ts=None):
+        raise NotImplementedError
+    def get_all_symbols(self, table_id):
+        return []
+""",
+        encoding="utf-8",
+    )
+    cfg = tmp_path / "offline_plugin.yaml"
+    cfg.write_text(
+        f"""
+offline:
+  plugins:
+    - "{plugin_file.as_posix()}"
+""",
+        encoding="utf-8",
+    )
 
     s = Settings()
-    assert s.log_dir == str(test_log_dir)
-    assert s.log_level == "DEBUG"
+    s.load_from_file(cfg)
+    assert "yaml_plugin_src" in ProviderManager.get_all_sources()
+    assert ProviderManager.get_table_spec("custom.plugin.table.yaml_plugin_src") is not None
 
+
+def test_mounts_readonly_and_provider_null_sync_guard(tmp_path, monkeypatch):
+    """测试 mounts 只读挂载（跳过无 metadata.json 目录）与 provider=null 拒绝 sync 更新"""
+    primary_dir = tmp_path / "primary"
+    primary_dir.mkdir()
+    mount_dir = tmp_path / "mount_archive"
+    mount_dir.mkdir()
+
+    # 1. 在挂载目录写入一张带 metadata.json (provider=null) 的外部表
+    cq.data.write(
+        "external.alpha.factor",
+        pl.DataFrame({"symbol": ["sh.600000"], "timestamp": [1704096000000], "score": [0.95]}),
+        category="timeseries",
+        data_dir=mount_dir,
+    )
+    # 2. 在挂载目录放置一个没有 metadata.json 的杂项目录，应被静默跳过
+    unmanaged = mount_dir / "raw_unmanaged"
+    unmanaged.mkdir()
+    pl.DataFrame({"a": [1]}).write_parquet(unmanaged / "data.parquet")
+
+    monkeypatch.setattr(cq.data.settings, "data_dir", str(primary_dir))
+    monkeypatch.setattr(cq.data.settings, "mounts", [str(mount_dir)])
+
+    mr = MetadataReader()
+    assert mr.list_series_tables() == ["external.alpha.factor"]
+    assert "raw_unmanaged" not in mr.list_field_tables()
+
+    dr = DataReader()
+    df = dr.read_series("external.alpha.factor")
+    assert len(df) == 1
+    assert df["score"][0] == pytest.approx(0.95)
+
+    # 3. 验证 provider=null / 不存在 / 不匹配在 SyncManager 中均记录警告并安全跳过
+    sm = SyncManager(data_dir=str(mount_dir))
+    sm.sync("external.alpha.factor", formats=["parquet"])
+
+    # 4. 构造 provider 不存在与 provider 不匹配的表，均应警告跳过不崩溃
+    from cq.data.service.metadata_manager import MetadataManager
+
+    unknown_dir = tmp_path / "other" / "unknown.table.parquet"
+    unknown_dir.mkdir(parents=True)
+    pl.DataFrame({"symbol": ["sh.600000"], "timestamp": [1704096000000], "v": [1.0]}).write_parquet(
+        unknown_dir / "data.parquet"
+    )
+    MetadataManager.generate(unknown_dir, category="timeseries", provider="unknown_src_xyz")
+    SyncManager(data_dir=str(tmp_path / "other")).sync("unknown.table", formats=["parquet"])
+
+    mismatch_dir = tmp_path / "other" / "custom.mismatch.parquet"
+    mismatch_dir.mkdir(parents=True)
+    pl.DataFrame({"symbol": ["sh.600000"], "timestamp": [1704096000000], "v": [1.0]}).write_parquet(
+        mismatch_dir / "data.parquet"
+    )
+    MetadataManager.generate(mismatch_dir, category="timeseries", provider="baostock")
+    SyncManager(data_dir=str(tmp_path / "other")).sync("custom.mismatch", formats=["parquet"])
+
+    # 5. 验证主库与 mounts 存在同名表时优先采用主库数据
+    cq.data.write(
+        "external.alpha.factor",
+        pl.DataFrame({"symbol": ["sh.600000"], "timestamp": [1704096000000], "score": [0.12]}),
+        category="timeseries",
+        data_dir=primary_dir,
+    )
+    df_primary = DataReader().read_series("external.alpha.factor")
+    assert df_primary["score"][0] == pytest.approx(0.12)

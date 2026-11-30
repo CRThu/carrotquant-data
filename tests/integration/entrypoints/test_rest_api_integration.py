@@ -52,7 +52,7 @@ def test_rest_api_full_flow_with_physical_storage(temp_data_dir, monkeypatch):
             "statistics": {
                 "start_datetime": "2024-01-01T15:00:00.000+08:00",
                 "end_datetime": "2024-01-03T15:00:00.000+08:00",
-                "total_bars": 3
+                "total_rows": 3
             }
         }
     )

@@ -422,7 +422,7 @@ export interface FormatDetailInfo {
   updated_at: string | null;
   start_datetime: string | null;
   end_datetime: string | null;
-  total_bars: number;
+  total_rows: number;
   symbol_count: number;
 }
 
@@ -430,7 +430,7 @@ export interface FormatDetailInfo {
 export interface TableDetailedMeta {
   table_id: string;
   name: string;
-  category: 'timeseries' | 'event';
+  category: 'timeseries' | 'events' | 'fields';
   source: string;
   description: string;
   formats: {

@@ -236,7 +236,7 @@ def test_parquet_storage_metadata_stats(temp_data_dir):
     _stamp_metadata(storage, table_id, df)
     
     # 验证统计方法
-    total_bars = storage.get_total_bars(table_id)
+    total_bars = storage.get_total_rows(table_id)
     assert total_bars == 3, "总行数应该是 3"
     
     symbols = storage.get_all_symbols(table_id)

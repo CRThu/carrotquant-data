@@ -1,38 +1,40 @@
 # CarrotQuant.Data 全量数据表字典与 Schema 规范
 
-本文档为 `CarrotQuant.Data` (`cqdata`) 的全局数据字典与字段权威定义（Single Source of Truth, SSOT）。
+> **导航**：[Wiki 首页](README.md) | [CLI 与配置指南](cli_and_config_guide.md) | [Python SDK 指南](python_sdk_guide.md) | [REST API 接口指南](rest_api_guide.md) | [Living 实时行情与 WS 协议](living.md) | **数据字典与 Schema 规范** | [Web 终端指南](web_terminal_guide.md)
+
+本文档为 `CarrotQuant.Data` (`cqdata`) 的全局数据字典与字段权威定义。
 供 Python SDK (`cq.data.read`, `cq.data.ashare.*`, `cq.data.aetf.*`, `cq.data.aindex.*`)、RESTful API (`/api/v1/query`) 以及前端数据面板查阅字段定义、数据类型及各数据源（StockDB / TDX / Baostock / EastMoney）特化差异。
 
 ---
 
 ## 1. 全量 24 个内置数据表总览索引 (Master Index)
 
-| 数据表 ID (`table_id`) | 数据表名称 | 类别 (`category`) | 数据源 | 频率与复权 | 分片存储策略 |
+| 数据表 ID (`table_id`) | 数据表名称 | 类别 (`category`) | 数据源 | 频率与复权 | 物理分区策略 (Parquet / CSV) |
 | :--- | :--- | :---: | :---: | :---: | :--- |
-| `ashare.kline.1d.raw.baostock` | Baostock A股个股日线 (不复权) | `timeseries` | Baostock | 1d, raw | `[symbol, year]` 分片 |
-| `ashare.kline.1d.adj.baostock` | Baostock A股个股日线 (后复权) | `timeseries` | Baostock | 1d, adj | `[symbol, year]` 分片 |
-| `ashare.kline.5m.raw.baostock` | Baostock A股个股 5 分钟线 (不复权) | `timeseries` | Baostock | 5m, raw | `[symbol, year]` 分片 |
-| `ashare.kline.5m.adj.baostock` | Baostock A股个股 5 分钟线 (后复权) | `timeseries` | Baostock | 5m, adj | `[symbol, year]` 分片 |
-| `aindex.kline.1d.raw.baostock` | Baostock 大盘指数日线 (不复权) | `timeseries` | Baostock | 1d, raw | `[symbol, year]` 分片 |
-| `ashare.adj_factor.baostock` | Baostock A股后复权因子表 | `event` | Baostock | 事件驱动 | 按年 / 全量事件 |
-| `ashare.kline.1d.raw.tdx` | 通达信 A股个股日线 (不复权) | `timeseries` | TDX | 1d, raw | `[symbol, year]` 分片 |
-| `ashare.kline.5m.raw.tdx` | 通达信 A股个股 5 分钟线 (不复权) | `timeseries` | TDX | 5m, raw | `[symbol, year]` 分片 |
-| `ashare.kline.1m.raw.tdx` | 通达信 A股个股 1 分钟线 (不复权) | `timeseries` | TDX | 1m, raw | `[symbol, year]` 分片 |
-| `aindex.kline.1d.raw.tdx` | 通达信 大盘指数日线 (不复权) | `timeseries` | TDX | 1d, raw | `[symbol, year]` 分片 |
-| `aindex.kline.5m.raw.tdx` | 通达信 大盘指数 5 分钟线 (不复权) | `timeseries` | TDX | 5m, raw | `[symbol, year]` 分片 |
-| `aindex.kline.1m.raw.tdx` | 通达信 大盘指数 1 分钟线 (不复权) | `timeseries` | TDX | 1m, raw | `[symbol, year]` 分片 |
-| `ashare.concept.eastmoney` | 东方财富 概念板块与成分股映射 | `event` | EastMoney | 事件/快照 | 平铺 / 单表 |
-| `ashare.industry.eastmoney` | 东方财富 行业板块与成分股映射 | `event` | EastMoney | 事件/快照 | 平铺 / 单表 |
-| `ashare.dragon_tiger.eastmoney` | 东方财富 龙虎榜每日明细统计 | `event` | EastMoney | 按日事件 | `[year]` 分片 |
-| `ashare.inst_trade.eastmoney` | 东方财富 机构席位交易每日统计 | `event` | EastMoney | 按日事件 | `[year]` 分片 |
-| `ashare.kline.1d.raw.stockdb` | StockDB A股个股日线全截面多因子 | `timeseries` | StockDB | 1d, raw | `[symbol, year]` 分片 |
-| `ashare.kline.1m.raw.stockdb` | StockDB A股个股 1 分钟线 (不复权) | `timeseries` | StockDB | 1m, raw | `[symbol, year]` 分片 |
-| `ashare.adj_factor.stockdb` | StockDB A股个股除权除息复权因子 | `event` | StockDB | 事件驱动 | 平铺 / 全量事件 |
-| `ashare.concept.stockdb` | StockDB 同花顺概念板块成分股平铺表 | `event` | StockDB | 事件/快照 | 平铺 / 单表 |
-| `ashare.industry.stockdb` | StockDB 申万一/二/三级行业成分股平铺表 | `event` | StockDB | 事件/快照 | 平铺 / 单表 |
-| `aetf.kline.1d.raw.stockdb` | StockDB 场内 ETF/上市基金日线 | `timeseries` | StockDB | 1d, raw | `[symbol, year]` 分片 |
-| `aetf.kline.1m.raw.stockdb` | StockDB 场内 ETF/上市基金 1 分钟线 | `timeseries` | StockDB | 1m, raw | `[symbol, year]` 分片 |
-| `aetf.adj_factor.stockdb` | StockDB 场内 ETF 独立除权分红因子表 | `event` | StockDB | 事件驱动 | 平铺 / 全量事件 |
+| `ashare.kline.1d.raw.baostock` | Baostock A股个股日线 (不复权) | `timeseries` | Baostock | 1d, raw | `year=YYYY/data.parquet` / `year=YYYY/{symbol}.csv` |
+| `ashare.kline.1d.adj.baostock` | Baostock A股个股日线 (后复权) | `timeseries` | Baostock | 1d, adj | `year=YYYY/data.parquet` / `year=YYYY/{symbol}.csv` |
+| `ashare.kline.5m.raw.baostock` | Baostock A股个股 5 分钟线 (不复权) | `timeseries` | Baostock | 5m, raw | `year=YYYY/data.parquet` / `year=YYYY/{symbol}.csv` |
+| `ashare.kline.5m.adj.baostock` | Baostock A股个股 5 分钟线 (后复权) | `timeseries` | Baostock | 5m, adj | `year=YYYY/data.parquet` / `year=YYYY/{symbol}.csv` |
+| `aindex.kline.1d.raw.baostock` | Baostock 大盘指数日线 (不复权) | `timeseries` | Baostock | 1d, raw | `year=YYYY/data.parquet` / `year=YYYY/{symbol}.csv` |
+| `ashare.adj_factor.baostock` | Baostock A股后复权因子表 | `events` | Baostock | 事件驱动 | `year=YYYY/data.{parquet\|csv}` |
+| `ashare.kline.1d.raw.tdx` | 通达信 A股个股日线 (不复权) | `timeseries` | TDX | 1d, raw | `year=YYYY/data.parquet` / `year=YYYY/{symbol}.csv` |
+| `ashare.kline.5m.raw.tdx` | 通达信 A股个股 5 分钟线 (不复权) | `timeseries` | TDX | 5m, raw | `year=YYYY/data.parquet` / `year=YYYY/{symbol}.csv` |
+| `ashare.kline.1m.raw.tdx` | 通达信 A股个股 1 分钟线 (不复权) | `timeseries` | TDX | 1m, raw | `year=YYYY/month=MM/data.parquet` (1m 推荐月度) |
+| `aindex.kline.1d.raw.tdx` | 通达信 大盘指数日线 (不复权) | `timeseries` | TDX | 1d, raw | `year=YYYY/data.parquet` / `year=YYYY/{symbol}.csv` |
+| `aindex.kline.5m.raw.tdx` | 通达信 大盘指数 5 分钟线 (不复权) | `timeseries` | TDX | 5m, raw | `year=YYYY/data.parquet` / `year=YYYY/{symbol}.csv` |
+| `aindex.kline.1m.raw.tdx` | 通达信 大盘指数 1 分钟线 (不复权) | `timeseries` | TDX | 1m, raw | `year=YYYY/month=MM/data.parquet` (1m 推荐月度) |
+| `ashare.concept.eastmoney` | 东方财富 概念板块与成分股映射 | `fields` | EastMoney | 非时变截面 | `data.{parquet\|csv}` 平铺单表 |
+| `ashare.industry.eastmoney` | 东方财富 行业板块与成分股映射 | `fields` | EastMoney | 非时变截面 | `data.{parquet\|csv}` 平铺单表 |
+| `ashare.dragon_tiger.eastmoney` | 东方财富 龙虎榜每日明细统计 | `events` | EastMoney | 按日事件 | `year=YYYY/data.{parquet\|csv}` |
+| `ashare.inst_trade.eastmoney` | 东方财富 机构席位交易每日统计 | `events` | EastMoney | 按日事件 | `year=YYYY/data.{parquet\|csv}` |
+| `ashare.kline.1d.raw.stockdb` | StockDB A股个股日线全截面多因子 | `timeseries` | StockDB | 1d, raw | `year=YYYY/data.parquet` / `year=YYYY/{symbol}.csv` |
+| `ashare.kline.1m.raw.stockdb` | StockDB A股个股 1 分钟线 (不复权) | `timeseries` | StockDB | 1m, raw | `year=YYYY/month=MM/data.parquet` (1m 推荐月度) |
+| `ashare.adj_factor.stockdb` | StockDB A股个股除权除息复权因子 | `events` | StockDB | 事件驱动 | `year=YYYY/data.{parquet\|csv}` |
+| `ashare.concept.stockdb` | StockDB 同花顺概念板块成分股平铺表 | `fields` | StockDB | 非时变截面 | `data.{parquet\|csv}` 平铺单表 |
+| `ashare.industry.stockdb` | StockDB 申万一/二/三级行业成分股平铺表 | `fields` | StockDB | 非时变截面 | `data.{parquet\|csv}` 平铺单表 |
+| `aetf.kline.1d.raw.stockdb` | StockDB 场内 ETF/上市基金日线 | `timeseries` | StockDB | 1d, raw | `year=YYYY/data.parquet` / `year=YYYY/{symbol}.csv` |
+| `aetf.kline.1m.raw.stockdb` | StockDB 场内 ETF/上市基金 1 分钟线 | `timeseries` | StockDB | 1m, raw | `year=YYYY/month=MM/data.parquet` (1m 推荐月度) |
+| `aetf.adj_factor.stockdb` | StockDB 场内 ETF 独立除权分红因子表 | `events` | StockDB | 事件驱动 | `year=YYYY/data.{parquet\|csv}` |
 
 ---
 

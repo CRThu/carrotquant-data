@@ -52,15 +52,15 @@ def test_sync_multi_storage_consistency(temp_data_dir):
             csv_metadata = sync_mgr.metadata_mgr.load(table_id, "csv")
             parquet_metadata = sync_mgr.metadata_mgr.load(table_id, "parquet")
             
-            assert csv_metadata["statistics"]["total_bars"] == parquet_metadata["statistics"]["total_bars"]
+            assert csv_metadata["statistics"]["total_rows"] == parquet_metadata["statistics"]["total_rows"]
             assert csv_metadata["statistics"]["symbol_count"] == parquet_metadata["statistics"]["symbol_count"]
             
             # 验证两种格式的物理数据一致
             csv_storage = CSVStorage(str(temp_data_dir), format_suffix=True)
             parquet_storage = ParquetStorage(str(temp_data_dir), format_suffix=True)
             
-            csv_total = csv_storage.get_total_bars(table_id)
-            parquet_total = parquet_storage.get_total_bars(table_id)
+            csv_total = csv_storage.get_total_rows(table_id)
+            parquet_total = parquet_storage.get_total_rows(table_id)
             
             assert csv_total == parquet_total, f"CSV 总行数 {csv_total}，Parquet 总行数 {parquet_total}"
 
@@ -118,8 +118,8 @@ def test_sync_multi_storage_incremental(temp_data_dir):
             csv_storage = CSVStorage(str(temp_data_dir), format_suffix=True)
             parquet_storage = ParquetStorage(str(temp_data_dir), format_suffix=True)
             
-            csv_total = csv_storage.get_total_bars(table_id)
-            parquet_total = parquet_storage.get_total_bars(table_id)
+            csv_total = csv_storage.get_total_rows(table_id)
+            parquet_total = parquet_storage.get_total_rows(table_id)
             
             # 每个 symbol: 首次 fetch 返回 [start, end] 2 条，增量 fetch 同理 2 条，去重后 4 条
             assert csv_total == 4
@@ -341,7 +341,7 @@ def test_sync_multi_storage_concurrent_formats(temp_data_dir):
             parquet_metadata = sync_mgr.metadata_mgr.load(table_id, "parquet")
             
             # 验证总行数一致
-            assert csv_metadata["statistics"]["total_bars"] == parquet_metadata["statistics"]["total_bars"], \
+            assert csv_metadata["statistics"]["total_rows"] == parquet_metadata["statistics"]["total_rows"], \
                 "CSV 和 Parquet 的总行数应该一致"
             
             # 验证 symbol 数量一致

@@ -76,7 +76,7 @@ def test_parquet_monthly_storage_lifecycle(temp_data_dir):
     assert not feb_staging.exists()
 
     # 3. 验证物理巡检函数
-    total_bars = storage.get_total_bars(table_id)
+    total_bars = storage.get_total_rows(table_id)
     assert total_bars == 3
 
     symbols = storage.get_all_symbols(table_id)
@@ -105,7 +105,7 @@ def test_parquet_monthly_storage_lifecycle(temp_data_dir):
     jan_df = storage.read_series(table_id, symbol="sh.600000", year=2024, month=1)
     assert len(jan_df) == 1
     assert jan_df["close"][0] == 99.9
-    assert storage.get_total_bars(table_id) == 3
+    assert storage.get_total_rows(table_id) == 3
 
 
 def test_parquet_yearly_storage_backward_compatibility(temp_data_dir):
@@ -139,7 +139,7 @@ def test_parquet_yearly_storage_backward_compatibility(temp_data_dir):
     # 验证存为 year=2024/data.parquet (非 month)
     yearly_file = temp_data_dir / f"{table_id}.parquet" / "year=2024" / "data.parquet"
     assert yearly_file.exists()
-    assert storage.get_total_bars(table_id) == 1
+    assert storage.get_total_rows(table_id) == 1
     assert storage.get_unique_timestamps(table_id) == [1705282200000]
 
 
@@ -186,7 +186,7 @@ def test_parquet_daily_storage_and_data_reader(temp_data_dir):
     partial_df = reader.read_series(table_id)
     assert len(partial_df) == 2
     assert partial_df["symbol"].to_list() == ["sh.600000", "sz.000001"]
-    assert storage.get_total_bars(table_id) == 2
+    assert storage.get_total_rows(table_id) == 2
 
     # 再归档 27 日
     storage.finalize(table_id, mode="append")
@@ -194,7 +194,7 @@ def test_parquet_daily_storage_and_data_reader(temp_data_dir):
     assert not day27_staging.exists()
 
     # 验证 ParquetStorage 自身统计（无 metadata.json 下 read_series 应显式拒绝，写入 metadata.json 后正常读回）
-    assert storage.get_total_bars(table_id) == 3
+    assert storage.get_total_rows(table_id) == 3
     assert storage.get_all_symbols(table_id) == ["sh.600000", "sz.000001"]
     assert storage.get_global_time_range(table_id) == (ts_26, ts_27)
     assert storage.get_unique_timestamps(table_id) == [ts_26, ts_27]
@@ -252,7 +252,7 @@ def test_parquet_daily_timezone_boundary_and_dot_ancestor(temp_data_dir):
 
     expected_file = ancestor_root / f"{table_id}.parquet" / "year=2026" / "month=11" / "day=27" / "data.parquet"
     assert expected_file.is_file()
-    assert storage.get_total_bars(table_id) == 1
+    assert storage.get_total_rows(table_id) == 1
     assert storage.get_all_symbols(table_id) == ["sh.600000"]
 
 

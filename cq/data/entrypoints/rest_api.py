@@ -24,6 +24,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel
 from loguru import logger
 from cq.data.config import settings
+from cq.data.storage.metadata import load_metadata, resolve_table_root
 from cq.data.utils.logger_utils import log_broadcaster, setup_logger
 from cq.data import __version__
 from cq.data.entrypoints.python_api import (
@@ -246,7 +247,7 @@ def api_list_tables_detailed():
     按照权威优先级（Baostock -> 通达信 -> StockDB -> 东方财富 -> 外部自定义）进行清晰组织排序。
     """
     try:
-        meta_mgr = MetadataManager(settings.data_dir)
+        mount_dirs = [Path(m) for m in settings.mounts]
         disk_tables = {t["table_id"] for t in list_tables(format="auto")}
         result = []
 
@@ -274,7 +275,8 @@ def api_list_tables_detailed():
 
             formats_info = {}
             for fmt in ["parquet", "csv"]:
-                meta = meta_mgr.load(table_id, fmt)
+                root_dir = resolve_table_root(settings.data_dir, mount_dirs, table_id, fmt)
+                meta = load_metadata(root_dir, table_id, fmt)
                 if meta and "statistics" in meta:
                     stats = meta["statistics"]
                     formats_info[fmt] = {
@@ -282,7 +284,7 @@ def api_list_tables_detailed():
                         "updated_at": stats.get("updated_at"),
                         "start_datetime": stats.get("start_datetime"),
                         "end_datetime": stats.get("end_datetime"),
-                        "total_bars": stats.get("total_bars", 0),
+                        "total_rows": stats.get("total_rows", 0),
                         "symbol_count": stats.get("symbol_count", 0),
                     }
                 else:
@@ -291,7 +293,7 @@ def api_list_tables_detailed():
                         "updated_at": None,
                         "start_datetime": None,
                         "end_datetime": None,
-                        "total_bars": 0,
+                        "total_rows": 0,
                         "symbol_count": 0,
                     }
 

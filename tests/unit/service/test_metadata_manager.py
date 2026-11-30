@@ -70,7 +70,7 @@ class TestMetadataManagerSave:
             "table_id": "test.table",
             "category": "timeseries",
             "format": "csv",
-            "statistics": {"total_bars": 100, "symbol_count": 10}
+            "statistics": {"total_rows": 100, "symbol_count": 10}
         }
         mgr.save("test.table", "csv", data)
 
@@ -123,7 +123,7 @@ class TestMetadataManagerPath:
             "statistics": {
                 "start_timestamp": 1704067200000,
                 "end_timestamp": 1704153600000,
-                "total_bars": 2,
+                "total_rows": 2,
                 "symbol_count": 1,
                 "time_steps": 2
             }
@@ -139,7 +139,7 @@ class TestMetadataManagerPath:
             "table_id": "ashare.kline.1d.adj.baostock",
             "category": "timeseries",
             "format": "parquet",
-            "statistics": {"total_bars": 100}
+            "statistics": {"total_rows": 100}
         }
         mgr.save("ashare.kline.1d.adj.baostock", "parquet", data)
         loaded = mgr.load("ashare.kline.1d.adj.baostock", "parquet")

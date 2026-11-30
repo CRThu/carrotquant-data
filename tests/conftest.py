@@ -11,6 +11,37 @@ sys.path.append(str(PROJECT_ROOT))
 
 from cq.data.config.settings import settings
 
+# 测试隔离：清理本地 .env 注入的环境变量，避免开发者本地配置污染自动化测试
+_LOCAL_ENV_KEYS = (
+    "CQDATA_OFFLINE_CONFIG",
+    "CQDATA_LIVING_CONFIG",
+)
+for _k in _LOCAL_ENV_KEYS:
+    os.environ.pop(_k, None)
+settings.data_dir = "data/offline"
+settings.log_dir = "logs/offline"
+settings.log_level = "INFO"
+settings.mounts = []
+settings.plugins = []
+
+
+@pytest.fixture(autouse=True)
+def _isolate_local_dotenv(monkeypatch):
+    """确保单元测试不受仓库根目录 .env 文件影响，同时允许测试自身在 tmp_path 构造 .env。"""
+    for key in _LOCAL_ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    settings_mod = sys.modules["cq.data.config.settings"]
+    orig_load_dotenv = settings_mod.load_dotenv
+    repo_env = (PROJECT_ROOT / ".env").resolve()
+
+    def _safe_load_dotenv(*args, **kwargs):
+        dotenv_path = kwargs.get("dotenv_path") or (args[0] if args else Path(".env"))
+        if Path(dotenv_path).resolve() == repo_env:
+            return False
+        return orig_load_dotenv(*args, **kwargs)
+
+    monkeypatch.setattr(settings_mod, "load_dotenv", _safe_load_dotenv)
+
 @pytest.fixture(scope="session")
 def project_root() -> Path:
     """单一权威事实来源：工程根目录 Path"""

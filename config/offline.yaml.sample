@@ -1,0 +1,44 @@
+# ==============================================================================
+# CarrotQuant Offline 离线数据配置文件示例
+# 环境变量仅保留 CQDATA_OFFLINE_CONFIG 指定本文件路径；
+# YAML 内部支持 ${VAR} 与 ${VAR:-default} 环境变量插值。
+# 未显式配置的节点均使用内置默认值。
+# ==============================================================================
+offline:
+  # 相对路径解析基准根目录 (默认 "."；可通过 ${CQDATA_ROOT:-.} 注入)
+  root: "."
+
+  # 主数据存储根目录 (唯一可读写，sync / write 写入此目录)
+  storage:
+    dir: "data/offline"
+
+  # 日志配置
+  log:
+    dir: "logs/offline"
+    level: "INFO"
+
+  # 数据源驱动连接、限流与重试参数 (KV 字典，按需取消注释覆盖默认值)
+  # providers:
+  #   baostock:
+  #     max_retries: 3
+  #   eastmoney:
+  #     min_interval: 1.0
+  #     max_retries: 3
+  #     proxy: "${EM_PROXY:-}"
+  #   tdx:
+  #     mode: "online"
+  #     vipdoc_dir: "C:/new_tdx/vipdoc"
+  #     max_retries: 3
+  #   stockdb:
+  #     host: "127.0.0.1"
+  #     port: 7899
+  #     timeout: 60
+
+  # 外部自定义 Provider 插件 (Python 模块名或 .py 文件路径)
+  # plugins:
+  #   - "my_quant.wind_provider"
+  #   - "D:/Quant/plugins/custom_provider.py"
+
+  # 额外只读挂载的外部标准化数据根目录 (只认含 metadata.json 的目录)
+  # mounts:
+  #   - "E:/QuantArchive/offline"

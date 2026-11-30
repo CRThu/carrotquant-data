@@ -35,7 +35,7 @@ def test_list_boards_and_api_endpoint(tmp_path, monkeypatch):
         "partition": "none",
         "layout": "flat",
         "schema": {"board_code": "String", "board_name": "String", "symbol": "String", "stock_name": "String"},
-        "statistics": {"total_bars": 3}
+        "statistics": {"total_rows": 3}
     }
     meta_mgr.save(table_id, "parquet", dummy_meta)
     
@@ -95,7 +95,7 @@ def test_list_boards_industry(tmp_path, monkeypatch):
         "partition": "none",
         "layout": "flat",
         "schema": {"board_code": "String", "board_name": "String", "symbol": "String", "stock_name": "String"},
-        "statistics": {"total_bars": 2}
+        "statistics": {"total_rows": 2}
     }
     meta_mgr.save(table_id, "parquet", dummy_meta)
     

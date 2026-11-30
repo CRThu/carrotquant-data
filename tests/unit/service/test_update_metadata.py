@@ -135,7 +135,7 @@ class TestUpdateMetadataTS:
                 assert "end_timestamp" in stats
                 assert "start_datetime" in stats
                 assert "end_datetime" in stats
-                assert "total_bars" in stats
+                assert "total_rows" in stats
                 assert "symbol_count" in stats
                 assert "time_steps" in stats
 
@@ -160,7 +160,7 @@ class TestUpdateMetadataEV:
                 assert metadata["category"] == "event"
                 assert "symbol_count" not in stats, "EV 类型不应包含 symbol_count"
                 assert "time_steps" not in stats, "EV 类型不应包含 time_steps"
-                assert "total_bars" in stats
+                assert "total_rows" in stats
                 assert "start_timestamp" in stats
                 assert "end_timestamp" in stats
 
@@ -223,7 +223,7 @@ class TestUpdateMetadataSilent:
                 "format": "csv",
                 "category": "timeseries",
                 "schema": {k: str(v) for k, v in test_df.schema.items()},
-                "statistics": {"total_bars": 1, "symbol_count": 1}
+                "statistics": {"total_rows": 1, "symbol_count": 1}
             }
             sync_mgr.metadata_mgr.save(table_id, "csv", initial_metadata)
 
@@ -266,7 +266,7 @@ class TestUpdateMetadataSilent:
                 "format": "csv",
                 "category": "timeseries",
                 "schema": {k: str(v) for k, v in test_df.schema.items()},
-                "statistics": {"total_bars": 1, "symbol_count": 1, "version": "old"}
+                "statistics": {"total_rows": 1, "symbol_count": 1, "version": "old"}
             }
             sync_mgr.metadata_mgr.save(table_id, "csv", initial_metadata)
 
@@ -304,7 +304,7 @@ class TestUpdateMetadataForceRefresh:
 
                 # 元数据应存在且包含正确统计
                 assert second_metadata, "force_refresh 后元数据应存在"
-                assert second_metadata["statistics"]["total_bars"] > 0
+                assert second_metadata["statistics"]["total_rows"] > 0
 
 
 class TestUpdateMetadataSchema:

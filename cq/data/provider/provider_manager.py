@@ -1,5 +1,7 @@
+import inspect
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Type, Union
 
+from cq.data.config import settings
 from cq.data.provider.base import BaseProvider, SourceSpec, TableSpec, VALID_CATEGORIES
 
 
@@ -173,23 +175,50 @@ class ProviderManager:
 
         return _bind(provider)
 
-    def get_provider(self, table_id: str, **kwargs) -> BaseProvider:
+    def get_provider_by_source(self, source: str, **kwargs) -> BaseProvider:
         """
-        根据 table_id 获取对应的 Provider。
-        table_id 末段为 source 标识符 (如 ashare.kline.1d.adj.baostock -> baostock)。
+        根据 source 标识符直接获取对应的 Provider 实例，自动合入 offline.providers 配置。
         """
-        source = table_id.split(".")[-1]
         if source not in self._registry:
             raise ValueError(f"Unsupported data source: {source}")
 
         target = self._registry[source]
         if isinstance(target, type):
             if kwargs or source not in self._providers:
-                self._providers[source] = target(**kwargs)
+                merged_kwargs = dict(settings.get_provider_config(source))
+                merged_kwargs.update(kwargs)
+                sig = inspect.signature(target.__init__)
+                accepts_var_kw = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                )
+                init_kwargs = (
+                    merged_kwargs
+                    if accepts_var_kw
+                    else {k: v for k, v in merged_kwargs.items() if k in sig.parameters}
+                )
+                self._providers[source] = target(**init_kwargs)
             return self._providers[source]
 
         self._providers[source] = target
         return target
+
+    def get_provider(
+        self,
+        table_id: str,
+        *,
+        source: Optional[str] = None,
+        **kwargs,
+    ) -> BaseProvider:
+        """
+        根据 table_id 或显式 source 获取对应的 Provider。
+        优先使用显式 source；未指定时从注册表 _table_specs 解析，未注册时回退至末段标识符。
+        """
+        if source is not None:
+            resolved_source = source
+        else:
+            spec = self._table_specs.get(table_id)
+            resolved_source = spec.source if spec is not None else table_id.split(".")[-1]
+        return self.get_provider_by_source(resolved_source, **kwargs)
 
     @classmethod
     def get_all_sources(cls) -> List[str]:

@@ -109,7 +109,7 @@ def test_csv_storage_metadata_stats(temp_data_dir):
     storage.write_series(table_id, df_2025)
     
     # 验证统计方法
-    total_bars = storage.get_total_bars(table_id)
+    total_bars = storage.get_total_rows(table_id)
     assert total_bars == 4, "总行数应该是 4（2024年2条 + 2025年2条）"
     
     symbols = storage.get_all_symbols(table_id)

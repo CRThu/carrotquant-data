@@ -17,6 +17,7 @@ from cq.data.service.metadata_manager import MetadataManager
 from cq.data.storage.metadata import detect_parquet_layout, refresh_metadata_from_storage, resolve_table_dir
 from cq.data.storage.storage_factory import StorageFactory
 from cq.data.utils.time_utils import ts_to_iso, parse_date_to_ts
+from cq.data.provider.base import VALID_CATEGORIES
 from cq.data.provider.data_cleaner import DataCleaner
 
 
@@ -53,7 +54,7 @@ class DataWriter:
             raise TypeError(f"Expected polars.DataFrame, got {type(df).__name__}")
 
         resolved_category = category.lower() if isinstance(category, str) else "timeseries"
-        if resolved_category not in ("timeseries", "events", "fields"):
+        if resolved_category not in VALID_CATEGORIES:
             raise ValueError(f"Invalid category: '{category}'. Must be 'timeseries', 'events', or 'fields'.")
 
         if df.is_empty():
@@ -220,6 +221,7 @@ class DataWriter:
             category=category,
             df_hint=df,
             meta_mgr=self.meta_mgr,
+            provider=None,
         )
 
 

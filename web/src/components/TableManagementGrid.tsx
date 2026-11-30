@@ -374,7 +374,7 @@ export const TableManagementGrid: React.FC<TableManagementGridProps> = ({
                           {pqMeta.exists ? (
                             <div className="relative group inline-block">
                               <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md bg-cyan-950/70 border border-cyan-800/50 text-cyan-300 font-mono text-[10px] cursor-pointer hover:bg-cyan-900/60 transition-all shadow-sm">
-                                <span>{pqMeta.total_bars.toLocaleString()} 条</span>
+                                <span>{pqMeta.total_rows.toLocaleString()} 条</span>
                                 <span className="text-cyan-400/80 text-[9px] font-sans">ℹ️</span>
                               </span>
 
@@ -387,7 +387,7 @@ export const TableManagementGrid: React.FC<TableManagementGridProps> = ({
                                 <div className="space-y-1.5 font-mono text-[11px]">
                                   <div className="flex justify-between items-center text-slate-400">
                                     <span className="font-sans text-slate-400">数据总行数:</span>
-                                    <span className="text-cyan-300 font-bold">{pqMeta.total_bars.toLocaleString()} 条</span>
+                                    <span className="text-cyan-300 font-bold">{pqMeta.total_rows.toLocaleString()} 条</span>
                                   </div>
                                   <div className="flex justify-between items-center text-slate-400">
                                     <span className="font-sans text-slate-400">起止时间段:</span>
@@ -425,7 +425,7 @@ export const TableManagementGrid: React.FC<TableManagementGridProps> = ({
                           {csvMeta.exists ? (
                             <div className="relative group inline-block">
                               <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md bg-amber-950/70 border border-amber-800/50 text-amber-300 font-mono text-[10px] cursor-pointer hover:bg-amber-900/60 transition-all shadow-sm">
-                                <span>{csvMeta.total_bars.toLocaleString()} 条</span>
+                                <span>{csvMeta.total_rows.toLocaleString()} 条</span>
                                 <span className="text-amber-400/80 text-[9px] font-sans">ℹ️</span>
                               </span>
 
@@ -438,7 +438,7 @@ export const TableManagementGrid: React.FC<TableManagementGridProps> = ({
                                 <div className="space-y-1.5 font-mono text-[11px]">
                                   <div className="flex justify-between items-center text-slate-400">
                                     <span className="font-sans text-slate-400">数据总行数:</span>
-                                    <span className="text-amber-300 font-bold">{csvMeta.total_bars.toLocaleString()} 条</span>
+                                    <span className="text-amber-300 font-bold">{csvMeta.total_rows.toLocaleString()} 条</span>
                                   </div>
                                   <div className="flex justify-between items-center text-slate-400">
                                     <span className="font-sans text-slate-400">起止时间段:</span>

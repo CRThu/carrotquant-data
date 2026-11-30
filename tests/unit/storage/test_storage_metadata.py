@@ -105,7 +105,7 @@ def test_refresh_metadata_handles_monthly_schema_fallback(tmp_path: Path):
     loaded = sync_mgr.metadata_mgr.load(table_id, "parquet")
     assert loaded["partition"] == "month"
     assert loaded["schema"] == {"symbol": "String", "timestamp": "Int64", "datetime": "String", "close": "Float64"}
-    assert loaded["statistics"]["total_bars"] == 1
+    assert loaded["statistics"]["total_rows"] == 1
     assert loaded["statistics"]["time_steps"] == 1
 
     # 空目录调用不写盘
@@ -200,7 +200,7 @@ def test_resolve_data_files_and_custom_filenames(tmp_path: Path):
     assert set(df_read["symbol"].to_list()) == {"sh.600000", "sz.000001"}
 
     pq_storage = ParquetStorage(data_dir=str(tmp_path), category="fields", format_suffix=True)
-    assert pq_storage.get_total_bars("custom.flat.pq") == 2
+    assert pq_storage.get_total_rows("custom.flat.pq") == 2
 
     # 2. Flat CSV 自定义文件名 (custom_board.csv)
     csv_dir = tmp_path / "custom.flat.csv.csv"
@@ -222,5 +222,5 @@ def test_resolve_data_files_and_custom_filenames(tmp_path: Path):
         format_suffix=True,
     )
     csv_storage = CSVStorage(data_dir=str(tmp_path), category="fields", format_suffix=True)
-    assert csv_storage.get_total_bars("custom.flat.csv") == 1
+    assert csv_storage.get_total_rows("custom.flat.csv") == 1
     assert len(csv_storage.read_event("custom.flat.csv")) == 1

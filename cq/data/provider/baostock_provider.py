@@ -18,9 +18,8 @@ from cq.data.provider.provider_manager import register_provider, register_table
 from cq.data.provider.data_cleaner import DataCleaner
 from cq.data.utils.time_utils import ts_to_str
 
+from cq.data.config import settings
 from cq.data.utils.logger_utils import SuppressOutput
-
-_BS_MAX_RETRIES = int(os.environ.get("MAX_RETRIES", "3"))
 
 
 class BaostockCallError(RuntimeError):
@@ -130,8 +129,10 @@ class BaostockProvider(BaseProvider):
         """Baostock 调用封装：网络异常及 API 返回错误码时 re-login 重试 (tenacity 指数退避)。"""
         self._ensure_login()
 
+        max_retries = int(settings.get_provider_config("baostock").get("max_retries", 3))
+
         @retry(
-            stop=stop_after_attempt(_BS_MAX_RETRIES),
+            stop=stop_after_attempt(max_retries),
             wait=wait_exponential(multiplier=1, min=0.5, max=5),
             retry=retry_if_exception_type((socket.error, ConnectionError, OSError, BaostockCallError)),
             reraise=True,

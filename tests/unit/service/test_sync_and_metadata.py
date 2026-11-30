@@ -91,7 +91,7 @@ def test_metadata_and_sync_flow_csv(temp_data_dir):
             assert "statistics" in metadata, "元数据应包含 statistics 字段"
 
             stats = metadata["statistics"]
-            assert stats["total_bars"] > 0, "total_bars 应大于 0"
+            assert stats["total_rows"] > 0, "total_bars 应大于 0"
             assert stats["symbol_count"] == 2, "symbol_count 应为 2"
             assert stats["start_timestamp"] > 0, "start_timestamp 应大于 0"
             assert stats["end_timestamp"] > 0, "end_timestamp 应大于 0"
@@ -101,7 +101,7 @@ def test_metadata_and_sync_flow_csv(temp_data_dir):
 
             # 验证物理统计与元数据一致
             storage = CSVStorage(str(temp_data_dir), format_suffix=True)
-            assert storage.get_total_bars(table_id) == stats["total_bars"]
+            assert storage.get_total_rows(table_id) == stats["total_rows"]
             assert len(storage.get_all_symbols(table_id)) == stats["symbol_count"]
 
 
@@ -121,13 +121,13 @@ def test_metadata_and_sync_flow_parquet(temp_data_dir):
             metadata = sync_mgr.metadata_mgr.load(table_id, "parquet")
             assert metadata, "元数据应该已创建"
             stats = metadata["statistics"]
-            assert stats["total_bars"] == 6, f"3 symbols * 2 rows = 6, got {stats['total_bars']}"
+            assert stats["total_rows"] == 6, f"3 symbols * 2 rows = 6, got {stats['total_rows']}"
             assert stats["symbol_count"] == 3
             assert "time_steps" in stats
 
             # 验证物理统计与元数据一致
             storage = ParquetStorage(str(temp_data_dir), format_suffix=True)
-            assert storage.get_total_bars(table_id) == stats["total_bars"]
+            assert storage.get_total_rows(table_id) == stats["total_rows"]
             assert len(storage.get_all_symbols(table_id)) == stats["symbol_count"]
             time_range = storage.get_global_time_range(table_id)
             assert stats["start_timestamp"] == time_range[0]
@@ -152,11 +152,11 @@ def test_metadata_physical_stats_consistency(temp_data_dir):
 
             # 重新通过物理巡检获取统计
             storage = CSVStorage(str(temp_data_dir), format_suffix=True)
-            physical_total = storage.get_total_bars(table_id)
+            physical_total = storage.get_total_rows(table_id)
             physical_symbols = storage.get_all_symbols(table_id)
             physical_timestamps = storage.get_unique_timestamps(table_id)
 
-            assert stats["total_bars"] == physical_total, "元数据 total_bars 应与物理统计完全一致"
+            assert stats["total_rows"] == physical_total, "元数据 total_bars 应与物理统计完全一致"
             assert stats["symbol_count"] == len(physical_symbols), "元数据 symbol_count 应与物理统计完全一致"
             assert stats["time_steps"] == len(physical_timestamps), "元数据 time_steps 应与物理统计完全一致"
 
@@ -246,7 +246,7 @@ def test_metadata_multiple_formats_consistency(temp_data_dir):
             csv_stats = csv_metadata["statistics"]
             parquet_stats = parquet_metadata["statistics"]
 
-            assert csv_stats["total_bars"] == parquet_stats["total_bars"], \
+            assert csv_stats["total_rows"] == parquet_stats["total_rows"], \
                 "CSV 和 Parquet 的 total_bars 应该一致"
             assert csv_stats["symbol_count"] == parquet_stats["symbol_count"], \
                 "CSV 和 Parquet 的 symbol 列表应该一致"

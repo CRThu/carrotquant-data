@@ -87,11 +87,10 @@ class _EastMoneyBaseProvider(BaseAsyncHttpProvider[TFrame]):
         super().__init__(config=config, **kwargs)
         self.max_concurrency = 1
         limiter_key = (config.get("limiter") if config is not None else None) or self.source_name
-        env_interval = max(1.0, float(os.environ.get("EM_MIN_INTERVAL", str(EM_MIN_INTERVAL))))
         self._rate_limiter = rate_limiter or RateLimiterRegistry.get(
             limiter_key,
             default_concurrency=1,
-            default_min_interval=env_interval,
+            default_min_interval=max(1.0, float(EM_MIN_INTERVAL)),
             default_jitter_range=(0.1, 0.5),
             default_rpm=45,
         )

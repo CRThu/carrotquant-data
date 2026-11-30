@@ -120,7 +120,7 @@ def test_sync_manager_incremental_silent(temp_data_dir, mock_baostock):
     initial_metadata = {
         "table_id": table_id,
         "format": format,
-        "global_stats": {"total_bars": 1},
+        "global_stats": {"total_rows": 1},
         "schema": {"timestamp": "Int64", "symbol": "String", "datetime": "String", "open": "Float64"}
     }
     metadata_mgr.save(table_id, format, initial_metadata)

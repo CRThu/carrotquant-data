@@ -112,9 +112,42 @@ class SyncManager:
                     is_high_freq = any(f in table_id for f in (".1m.", ".5m.", ".tick."))
                     effective_partition = "month" if is_high_freq else "year"
 
-            # 2. 获取驱动与类别
-            provider = self.provider_mgr.get_provider(table_id, **(provider_kwargs or {}))
-            category = provider.get_table_category(table_id)
+            # 2. 获取驱动与类别（已有 metadata.json 直接采信其中的 provider 字段，不做旧格式回退）
+            existing_meta = None
+            for fmt in formats:
+                loaded = self.metadata_mgr.load(table_id, fmt)
+                if loaded:
+                    existing_meta = loaded
+                    break
+
+            try:
+                if existing_meta is not None:
+                    declared_provider = existing_meta.get("provider")
+                    if not declared_provider:
+                        logger.warning(f"[Sync] 表 '{table_id}' 的 provider 为 null，跳过同步更新。")
+                        sync_tracker.finish_task(table_id, success=True, message="provider=null，已跳过更新")
+                        return
+                    provider = self.provider_mgr.get_provider(
+                        table_id, source=str(declared_provider), **(provider_kwargs or {})
+                    )
+                else:
+                    provider = self.provider_mgr.get_provider(table_id, **(provider_kwargs or {}))
+                category = provider.get_table_category(table_id)
+            except ValueError as exc:
+                logger.warning(f"[Sync] 表 '{table_id}' 跳过同步更新（{exc}）")
+                sync_tracker.finish_task(table_id, success=True, message=f"已跳过更新: {exc}")
+                return
+
+            reg_src = getattr(provider, "_REGISTERED_SOURCE", None)
+            provider_source = (
+                reg_src
+                if isinstance(reg_src, str) and reg_src
+                else (
+                    str(existing_meta["provider"])
+                    if existing_meta and existing_meta.get("provider")
+                    else table_id.split(".")[-1]
+                )
+            )
             
             # 3. 获取所有目标存储引擎并重置未提交暂存
             storages = {
@@ -234,7 +267,15 @@ class SyncManager:
 
             # 统一更新元数据水位线，防止中途中断导致水位线虚高
             for fmt, storage in storages.items():
-                self._update_metadata(table_id, fmt, storage, last_success_df, data_written, force_refresh)
+                self._update_metadata(
+                    table_id,
+                    fmt,
+                    storage,
+                    last_success_df,
+                    data_written,
+                    force_refresh,
+                    provider_source=provider_source,
+                )
             
             if total_tasks == 0:
                 finish_msg = "本地数据已是最新 (无需补全)"
@@ -253,7 +294,16 @@ class SyncManager:
             sync_tracker.finish_task(table_id, success=False, message=f"同步中断: {err}", error_msg=str(err))
             raise err
 
-    def _update_metadata(self, table_id: str, format: str, storage: Any, last_success_df: pl.DataFrame, data_written: bool, force_refresh: bool):
+    def _update_metadata(
+        self,
+        table_id: str,
+        format: str,
+        storage: Any,
+        last_success_df: pl.DataFrame,
+        data_written: bool,
+        force_refresh: bool,
+        provider_source: Optional[str] = None,
+    ):
         """执行物理巡检并更新元数据"""
         logger.info(f"[*] Updating metadata for {table_id} ({format})...")
         old_metadata = self.metadata_mgr.load(table_id, format)
@@ -269,6 +319,7 @@ class SyncManager:
             category=storage.category,
             df_hint=last_success_df,
             meta_mgr=self.metadata_mgr,
+            provider=provider_source,
         )
         if updated is None:
             if not old_metadata:

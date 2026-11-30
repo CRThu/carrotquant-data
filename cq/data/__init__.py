@@ -17,6 +17,7 @@ CarrotQuant.Data (cqdata)
 - sync: 触发数据全自动同步
 """
 
+from cq.data.config import settings
 from cq.data.entrypoints import (
     read,
     write,

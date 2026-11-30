@@ -20,11 +20,13 @@ import time
 
 from curl_cffi.requests import Session
 from tenacity import (
-    retry,
+    Retrying,
     stop_after_attempt,
     wait_exponential,
     retry_if_exception_type,
 )
+
+from cq.data.config import settings
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -71,9 +73,8 @@ def from_em_market_code(market_id: object, code: str) -> str:
 # 东财防封：TLS 指纹 + 节流 + 自动重试
 # ---------------------------------------------------------------------------
 
-EM_MIN_INTERVAL = float(os.environ.get("EM_MIN_INTERVAL", "1.0"))
-_MIN_INTERVAL = EM_MIN_INTERVAL
-_MAX_RETRIES = int(os.environ.get("MAX_RETRIES", "3"))
+EM_MIN_INTERVAL = float(settings.get_provider_config("eastmoney").get("min_interval", 1.0))
+EM_PROXY = str(settings.get_provider_config("eastmoney").get("proxy", "") or "")
 _last_call = [0.0]
 _SESSION_LOCK = threading.Lock()
 
@@ -82,27 +83,26 @@ _SESSION = Session(impersonate="chrome")
 _SESSION.headers.update({
     "Accept-Language": "zh-CN,zh;q=0.9",
 })
-# 代理：优先读环境变量 EM_PROXY，否则走系统代理
-EM_PROXY = os.environ.get("EM_PROXY", "")
-_EM_PROXY = EM_PROXY
-if _EM_PROXY:
-    _SESSION.proxies = {"http": _EM_PROXY, "https": _EM_PROXY}
 
 
-def _throttle() -> None:
-    """全局节流：确保请求间隔不低于 EM_MIN_INTERVAL。"""
-    wait = _MIN_INTERVAL - (time.time() - _last_call[0])
+def _get_em_runtime_cfg() -> tuple[float, int, str]:
+    """动态读取当前 eastmoney 驱动配置，确保 configure() 切换后立即生效。"""
+    cfg = settings.get_provider_config("eastmoney")
+    return (
+        float(cfg.get("min_interval", EM_MIN_INTERVAL)),
+        int(cfg.get("max_retries", 3)),
+        str(cfg.get("proxy", EM_PROXY) or ""),
+    )
+
+
+def _throttle(min_interval: float) -> None:
+    """全局节流：确保请求间隔不低于 min_interval。"""
+    wait = min_interval - (time.time() - _last_call[0])
     if wait > 0:
         time.sleep(wait + random.uniform(0.1, 0.5))
     _last_call[0] = time.time()
 
 
-@retry(
-    stop=stop_after_attempt(_MAX_RETRIES),
-    wait=wait_exponential(multiplier=1, min=1, max=10),
-    retry=retry_if_exception_type((ConnectionError, TimeoutError)),
-    reraise=True,
-)
 def em_get(
     url: str,
     params: dict | None = None,
@@ -115,11 +115,20 @@ def em_get(
     风控规则: >5次/秒 或 并发≥10 或 1分钟≥200次 → 封 IP。
     重试: tenacity 指数退避，仅对连接/超时错误重试。
     """
-    with _SESSION_LOCK:
-        _throttle()
-        return _SESSION.get(
-            url, params=params, headers=headers, timeout=timeout, **kwargs
-        )
+    min_interval, max_retries, proxy = _get_em_runtime_cfg()
+    for attempt in Retrying(
+        stop=stop_after_attempt(max_retries),
+        wait=wait_exponential(multiplier=1, min=1, max=10),
+        retry=retry_if_exception_type((ConnectionError, TimeoutError)),
+        reraise=True,
+    ):
+        with attempt:
+            with _SESSION_LOCK:
+                _SESSION.proxies = {"http": proxy, "https": proxy} if proxy else {}
+                _throttle(min_interval)
+                return _SESSION.get(
+                    url, params=params, headers=headers, timeout=timeout, **kwargs
+                )
 
 
 def em_push2(

@@ -312,10 +312,15 @@ def test_living_root_resolution_and_precedence(config_dir, tmp_path, monkeypatch
     assert cfg_default.calendars["cn_stock"].file == "data/living/.cache/trade_calendar.json"
     assert cfg_default.symbols["cn_ashare"].file == "data/living/.cache/symbols_ashare.json"
 
-    # 2. 环境变量 CQDATA_LIVING_ROOT 重定向相对路径
+    # 2. YAML 中 ${CQDATA_LIVING_ROOT} 插值重定向相对路径
     env_root = tmp_path / "env_root"
     monkeypatch.setenv("CQDATA_LIVING_ROOT", str(env_root))
-    cfg_env = load_living_config(yaml_path)
+    interp_yaml = tmp_path / "interp_living.yaml"
+    interp_yaml.write_text(
+        yaml_path.read_text(encoding="utf-8").replace('root: "."', 'root: "${CQDATA_LIVING_ROOT:-.}"', 1),
+        encoding="utf-8",
+    )
+    cfg_env = load_living_config(interp_yaml)
     assert Path(cfg_env.storage.dir) == env_root / "data/living"
     assert Path(cfg_env.log.dir) == env_root / "logs/living"
     assert Path(cfg_env.calendars["cn_stock"].file) == env_root / "data/living/.cache/trade_calendar.json"
@@ -349,3 +354,13 @@ living:
     res_status = runner.invoke(app, ["living", "status", "--config", str(yaml_path), "--root", str(cli_root)])
     assert res_status.exit_code == 0
     assert "Living 服务配置地址" in res_status.output
+
+    # 5. CQDATA_LIVING_CONFIG 环境变量在未传 --config 时生效，且显式 --config 优先
+    monkeypatch.setenv("CQDATA_LIVING_CONFIG", str(yaml_path))
+    res_env = runner.invoke(app, ["living", "status", "--root", str(cli_root)])
+    assert res_env.exit_code == 0
+    assert "Living 服务配置地址" in res_env.output
+
+    from cq.data.living.cli import _resolve_living_config_path
+    assert _resolve_living_config_path(None) == str(yaml_path)
+    assert _resolve_living_config_path(str(custom_yaml)) == str(custom_yaml)

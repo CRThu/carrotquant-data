@@ -308,6 +308,11 @@ def test_list_sources():
         data = response.json()
         assert data["total"] == 4
         assert [item["source"] for item in data["sources"]] == ["baostock", "eastmoney", "tdx", "stockdb"]
+        by_src = {item["source"]: item for item in data["sources"]}
+        assert by_src["baostock"]["name"] == "Baostock"
+        assert by_src["baostock"]["description"]
+        assert by_src["baostock"]["table_count"] == len(by_src["baostock"]["supported_tables"])
+        assert "ashare.kline.1d.raw.baostock" in by_src["baostock"]["supported_tables"]
 
 
 def test_dynamic_market_data_built_in_kline_with_adj():

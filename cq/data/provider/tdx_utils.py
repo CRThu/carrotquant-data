@@ -12,13 +12,15 @@ from typing import Any, List, Optional, Tuple, Dict
 import polars as pl
 from loguru import logger
 from tenacity import (
-    retry,
+    Retrying,
     stop_after_attempt,
     wait_exponential,
     retry_if_exception_type,
 )
 from tdxpy.hq import TdxHq_API
 from tdxpy.reader import TdxDailyBarReader, TdxLCMinBarReader
+
+from cq.data.config import settings
 
 # tdxpy category 映射
 _CATEGORY_MAP = {
@@ -287,17 +289,21 @@ def read_tdx_file_from_local(
 # 在线获取 (tdxpy TCP)
 # -----------------------------------------------------------------------
 
-_MAX_NETWORK_RETRIES = int(os.environ.get("MAX_RETRIES", "3"))
-
-
-@retry(
-    stop=stop_after_attempt(_MAX_NETWORK_RETRIES),
-    wait=wait_exponential(multiplier=1, min=0.5, max=5),
-    retry=retry_if_exception_type((ConnectionError, OSError, TimeoutError, RuntimeError)),
-    reraise=True,
-)
 def _safe_tcp_call(callable_fn) -> list[dict] | None:
     """TCP 调用封装：连接/网络异常时自动重连换 IP 重试 (tenacity 指数退避)。"""
+    global _cached_api
+    max_retries = int(settings.get_provider_config("tdx").get("max_retries", 3))
+    for attempt in Retrying(
+        stop=stop_after_attempt(max_retries),
+        wait=wait_exponential(multiplier=1, min=0.5, max=5),
+        retry=retry_if_exception_type((ConnectionError, OSError, TimeoutError, RuntimeError)),
+        reraise=True,
+    ):
+        with attempt:
+            return _safe_tcp_call_once(callable_fn)
+
+
+def _safe_tcp_call_once(callable_fn) -> list[dict] | None:
     global _cached_api
     try:
         # 若 _cached_api 为 None 或 client 状态断开，先尝试重新建立 TCP 连接

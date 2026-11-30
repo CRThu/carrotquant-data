@@ -1,11 +1,82 @@
 from pathlib import Path
+from typing import Any, Dict, Optional, Union
 
 from cq.data.config.settings import settings
-from cq.data.storage.metadata import get_metadata_path, load_metadata, save_metadata
+from cq.data.provider.base import VALID_CATEGORIES
+from cq.data.storage.metadata import (
+    detect_table_layout,
+    get_metadata_path,
+    load_metadata,
+    refresh_metadata_from_storage,
+    resolve_data_files,
+    save_metadata,
+)
+from cq.data.storage.storage_factory import StorageFactory
+
+
+def generate_metadata(
+    table_dir: Union[str, Path],
+    *,
+    category: str,
+    table_id: Optional[str] = None,
+    provider: Optional[str] = None,
+) -> Dict[str, Any]:
+    """为外部或本地已落盘的数据表目录显式生成 metadata.json。"""
+    resolved_category = category.strip().lower()
+    if resolved_category not in VALID_CATEGORIES:
+        raise ValueError(f"无效的 category '{category}'，必须是 timeseries / events / fields。")
+
+    target_dir = Path(table_dir).resolve()
+    if not target_dir.is_dir():
+        raise FileNotFoundError(f"目录 '{table_dir}' 不存在。")
+
+    pq_files = resolve_data_files(target_dir, "parquet")
+    csv_files = resolve_data_files(target_dir, "csv")
+    if pq_files and csv_files:
+        raise ValueError("目录中同时存在 .parquet 和 .csv 文件，请保持单目录单一格式。")
+    if pq_files:
+        fmt = "parquet"
+    elif csv_files:
+        fmt = "csv"
+    else:
+        raise ValueError("目录中未找到任何 .parquet 或 .csv 数据文件。")
+
+    resolved_tid = table_id.strip() if table_id and table_id.strip() else target_dir.name
+    for ext in (".parquet", ".csv"):
+        if not (table_id and table_id.strip()) and resolved_tid.endswith(ext) and len(resolved_tid) > len(ext):
+            resolved_tid = resolved_tid[: -len(ext)]
+            break
+
+    resolved_provider = (
+        None
+        if (provider is None or str(provider).strip().lower() in ("", "null", "none"))
+        else str(provider).strip()
+    )
+    _, partition = detect_table_layout(target_dir, fmt)
+    has_suffix = target_dir.name == f"{resolved_tid}.{fmt}"
+    storage = StorageFactory.get_storage(
+        storage_format=fmt,
+        data_dir=str(target_dir.parent),
+        category=resolved_category,
+        partition=partition if fmt == "parquet" and partition in ("day", "month", "year") else "year",
+        format_suffix=has_suffix,
+    )
+    meta = refresh_metadata_from_storage(
+        target_dir.parent,
+        resolved_tid,
+        fmt,
+        storage,
+        category=resolved_category,
+        format_suffix=has_suffix,
+        provider=resolved_provider,
+    )
+    if meta is None:
+        raise ValueError("数据文件为空或无法生成 metadata.json。")
+    return meta
 
 
 class MetadataManager:
-    """元数据 IO 管理类，负责 metadata.json 的读取和原子化保存 (包含 version: 1 版本控制)"""
+    """元数据 IO 与生成管理类，负责 metadata.json 的读取、生成与原子化保存 (包含 version: 1 版本控制)"""
 
     def __init__(self, data_dir: str = None):
         target_dir = data_dir or settings.data_dir
@@ -22,3 +93,19 @@ class MetadataManager:
     def save(self, table_id: str, format: str, metadata: dict):
         """原子化保存：先写 .tmp，再 replace 到主路径 (自动注入 version: 1)"""
         save_metadata(self.data_dir, table_id, format, metadata)
+
+    @staticmethod
+    def generate(
+        table_dir: Union[str, Path],
+        *,
+        category: str,
+        table_id: Optional[str] = None,
+        provider: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """为指定表目录显式生成 metadata.json。"""
+        return generate_metadata(
+            table_dir,
+            category=category,
+            table_id=table_id,
+            provider=provider,
+        )

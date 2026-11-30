@@ -237,7 +237,7 @@ async def test_stream_storage_heal_pending_on_startup(tmp_path):
     meta = MetadataReader(data_dir=tmp_path).meta_mgr.load("aindex.snapshot", "parquet")
     assert meta["partition"] == "day"
     assert meta["schema"]["price"] == "Float64"
-    assert meta["statistics"]["total_bars"] == 1
+    assert meta["statistics"]["total_rows"] == 1
     assert meta["statistics"]["symbol_count"] == 1
     assert meta["statistics"]["time_steps"] == 1
 
@@ -288,7 +288,7 @@ async def test_stream_storage_empty_regression_multiday_and_rearchive(tmp_path):
     assert len(df) == 3
     assert df.filter(pl.col("symbol") == "sh.600000")["price"].to_list() == [10.0, 10.5]
     meta = MetadataReader(data_dir=tmp_path).meta_mgr.load("ashare.snapshot", "parquet")
-    assert meta["statistics"]["total_bars"] == 3
+    assert meta["statistics"]["total_rows"] == 3
     assert meta["statistics"]["time_steps"] == 3
 
 
@@ -361,7 +361,7 @@ async def test_scheduled_storage_fields_flat_and_events_monthly_parquet(tmp_path
     assert meta["category"] == "fields"
     assert meta["layout"] == "flat"
     assert meta["partition"] == "none"
-    assert meta["statistics"]["total_bars"] == 1
+    assert meta["statistics"]["total_rows"] == 1
     assert "symbol_count" not in meta["statistics"]
     assert meta_reader.get_time_range("ashare.concept") == ("", "")
     assert meta_reader.get_row_count("ashare.concept") == 1
@@ -532,7 +532,7 @@ async def test_scheduled_storage_t0_null_schema_cross_month_and_heal_pending(tmp
                 "timestamp": "Int64",
                 "datetime": "String",
             },
-            "statistics": {"total_bars": 1},
+            "statistics": {"total_rows": 1},
         },
         format_suffix=False,
     )

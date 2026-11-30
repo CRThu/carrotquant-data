@@ -93,8 +93,8 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({ onSyncSt
   };
 
   // 统计概览数据
-  const totalBarsParquet = tables.reduce((acc, t) => acc + (t.formats.parquet?.total_bars || 0), 0);
-  const totalBarsCsv = tables.reduce((acc, t) => acc + (t.formats.csv?.total_bars || 0), 0);
+  const totalBarsParquet = tables.reduce((acc, t) => acc + (t.formats.parquet?.total_rows || 0), 0);
+  const totalBarsCsv = tables.reduce((acc, t) => acc + (t.formats.csv?.total_rows || 0), 0);
   const activeTaskCount = activeTasks.length;
 
   return (

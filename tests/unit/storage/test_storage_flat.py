@@ -4,7 +4,7 @@
 1. 写入路径正确 (data.csv / data.parquet，无 year= 分区)
 2. 读取正常
 3. 增量合并 (全行去重)
-4. 统计接口 (get_total_bars, get_global_time_range, get_unique_timestamps)
+4. 统计接口 (get_total_rows, get_global_time_range, get_unique_timestamps)
 """
 
 import pytest
@@ -136,7 +136,7 @@ class TestCSVFlat:
         assert read_df["stock_name"].to_list() == ["股票A", "股票A", "股票B"]
 
     def test_flat_total_bars(self, temp_data_dir):
-        """get_total_bars 应返回正确的行数。"""
+        """get_total_rows 应返回正确的行数。"""
         storage = CSVStorage(str(temp_data_dir), format_suffix=True, category="event")
         table_id = "test.flat.bars"
         
@@ -148,7 +148,7 @@ class TestCSVFlat:
         })
         storage.write_event(table_id, df, mode="overwrite", sort_keys=["board_code", "board_name", "symbol"])
         
-        assert storage.get_total_bars(table_id) == 3
+        assert storage.get_total_rows(table_id) == 3
 
     def test_flat_global_time_range_returns_zero(self, temp_data_dir):
         """无 timestamp 的平铺数据 get_global_time_range 应返回 (0, 0)。"""
@@ -253,7 +253,7 @@ class TestParquetFlat:
         assert len(read_df) == 4, f"期望 4 行，实际 {len(read_df)}"
 
     def test_flat_total_bars(self, temp_data_dir):
-        """get_total_bars 应返回正确的行数。"""
+        """get_total_rows 应返回正确的行数。"""
         storage = ParquetStorage(str(temp_data_dir), format_suffix=True, category="event")
         table_id = "test.parquet.flat.bars"
         
@@ -266,7 +266,7 @@ class TestParquetFlat:
         storage.write_event(table_id, df, mode="overwrite", sort_keys=["board_code", "board_name", "symbol"])
         storage.finalize(table_id, mode="overwrite", sort_keys=["board_code", "board_name", "symbol"])
         
-        assert storage.get_total_bars(table_id) == 3
+        assert storage.get_total_rows(table_id) == 3
 
     def test_flat_global_time_range_returns_zero(self, temp_data_dir):
         """无 timestamp 的平铺数据 get_global_time_range 应返回 (0, 0)。"""

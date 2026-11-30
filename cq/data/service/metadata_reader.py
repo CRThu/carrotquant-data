@@ -11,7 +11,12 @@ from typing import List, Tuple, Dict, Optional, Union
 from cq.data.config import settings
 from cq.data.service.metadata_manager import MetadataManager
 from cq.data.provider.provider_manager import ProviderManager
-from cq.data.storage.metadata import detect_table_format, load_metadata, scan_table_dirs
+from cq.data.storage.metadata import (
+    detect_mounted_table_format,
+    load_metadata,
+    resolve_table_root,
+    scan_mounted_tables,
+)
 from cq.data.storage.storage_factory import StorageFactory
 from cq.data.utils.time_utils import ts_to_iso
 
@@ -40,18 +45,22 @@ class MetadataReader:
         初始化 MetadataReader
         
         Args:
-            data_dir: 数据存储根目录 (未指定时默认使用 settings.data_dir)
+            data_dir: 数据存储根目录 (未指定时默认使用 settings.data_dir 及 settings.mounts)
         """
         self.data_dir = Path(data_dir) if data_dir else Path(settings.data_dir)
+        self._mount_dirs = [Path(m) for m in settings.mounts] if data_dir is None else []
         self.meta_mgr = MetadataManager(str(self.data_dir))
+
+    def _resolve_root(self, table_id: str, fmt: str) -> Path:
+        return resolve_table_root(self.data_dir, self._mount_dirs, table_id, fmt)
 
     def _determine_format(self, table_id: str, requested_format: str = "auto") -> str:
         """根据本地磁盘文件存在情况智能判断实际存储格式"""
-        return detect_table_format(self.data_dir, table_id, requested_format)
+        return detect_mounted_table_format(self.data_dir, self._mount_dirs, table_id, requested_format)
 
     def _get_table_category(self, table_id: str, fmt: str) -> str:
         """获知表的数据分类 ('timeseries'、'events' 或 'fields')，优先读取本地元数据"""
-        return resolve_table_category(self.data_dir, table_id, fmt)
+        return resolve_table_category(self._resolve_root(table_id, fmt), table_id, fmt)
 
     def list_formats(self, table_id: str) -> List[str]:
         """
@@ -63,7 +72,7 @@ class MetadataReader:
         Returns:
             List[str]: 本地存在的格式列表，例如 ['parquet', 'csv']
         """
-        table_map = scan_table_dirs(self.data_dir)
+        table_map = scan_mounted_tables(self.data_dir, self._mount_dirs)
         return [fmt for fmt in ("parquet", "csv") if (table_id, fmt) in table_map]
 
     def list_series_tables(self, format: str = "auto") -> List[str]:
@@ -88,14 +97,14 @@ class MetadataReader:
 
     def _list_tables_by_category(self, category: str, requested_format: str = "auto") -> List[str]:
         """内部方法：按 category 扫描本地表 ID（优先采信 metadata.json 内部 table_id 与 format）"""
-        table_map = scan_table_dirs(self.data_dir)
+        table_map = scan_mounted_tables(self.data_dir, self._mount_dirs)
         target_formats = {"parquet", "csv"} if requested_format == "auto" else {requested_format.lower()}
         found_tables = set()
 
-        for (table_id, fmt) in table_map:
+        for (table_id, fmt), (root_dir, _) in table_map.items():
             if fmt not in target_formats:
                 continue
-            if self._get_table_category(table_id, fmt) == category:
+            if resolve_table_category(root_dir, table_id, fmt) == category:
                 found_tables.add(table_id)
 
         return sorted(list(found_tables))
@@ -112,10 +121,11 @@ class MetadataReader:
             List[str]: 唯一代码列表
         """
         fmt = self._determine_format(table_id, format)
-        category = self._get_table_category(table_id, fmt)
+        root_dir = self._resolve_root(table_id, fmt)
+        category = resolve_table_category(root_dir, table_id, fmt)
         storage = StorageFactory.get_storage(
             storage_format=fmt,
-            data_dir=str(self.data_dir),
+            data_dir=str(root_dir),
             category=category,
             format_suffix=None,
         )
@@ -135,7 +145,8 @@ class MetadataReader:
                              若无有效时间戳返回 ('', '')
         """
         fmt = self._determine_format(table_id, format)
-        meta = self.meta_mgr.load(table_id, fmt)
+        root_dir = self._resolve_root(table_id, fmt)
+        meta = load_metadata(root_dir, table_id, fmt)
         stats = meta.get("statistics", {})
 
         start_dt = stats.get("start_datetime")
@@ -145,10 +156,11 @@ class MetadataReader:
             return (start_dt, end_dt)
 
         # 降级：从 Storage 获取最小最大时间戳
-        category = self._get_table_category(table_id, fmt)
+        root_dir = self._resolve_root(table_id, fmt)
+        category = resolve_table_category(root_dir, table_id, fmt)
         storage = StorageFactory.get_storage(
             storage_format=fmt,
-            data_dir=str(self.data_dir),
+            data_dir=str(root_dir),
             category=category,
             format_suffix=None,
         )
@@ -170,7 +182,8 @@ class MetadataReader:
             Dict[str, str]: 例如 {"symbol": "String", "timestamp": "Int64", "close": "Float64"}
         """
         fmt = self._determine_format(table_id, format)
-        meta = self.meta_mgr.load(table_id, fmt)
+        root_dir = self._resolve_root(table_id, fmt)
+        meta = load_metadata(root_dir, table_id, fmt)
         return meta.get("schema", {})
 
     def get_row_count(self, table_id: str, format: str = "auto") -> int:
@@ -185,20 +198,22 @@ class MetadataReader:
             int: 物理记录总行数
         """
         fmt = self._determine_format(table_id, format)
-        meta = self.meta_mgr.load(table_id, fmt)
+        root_dir = self._resolve_root(table_id, fmt)
+        meta = load_metadata(root_dir, table_id, fmt)
         stats = meta.get("statistics", {})
 
-        if "total_bars" in stats:
-            return stats["total_bars"]
+        if "total_rows" in stats:
+            return stats["total_rows"]
 
         # 降级从 Storage 实时极速统计
-        category = self._get_table_category(table_id, fmt)
+        category = resolve_table_category(root_dir, table_id, fmt)
         storage = StorageFactory.get_storage(
             storage_format=fmt,
-            data_dir=str(self.data_dir),
-            category=category
+            data_dir=str(root_dir),
+            category=category,
+            format_suffix=None,
         )
-        return storage.get_total_bars(table_id)
+        return storage.get_total_rows(table_id)
 
 
 # 快捷导出的单例/包装函数

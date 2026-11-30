@@ -5,13 +5,12 @@ Living 模块强类型配置模型体系 (Pydantic v2)。
 严格遵循约定优于配置与单一事实来源 (SSOT) 原则，零冗余兼容垫片。
 """
 
-import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import urlsplit
-import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from cq.data.config.loader import load_yaml_with_env, rebase_path
 from cq.data.living.utils import parse_update_at
 
 
@@ -444,27 +443,18 @@ class LivingConfig(BaseModel):
         if cleaned == ".":
             return self
 
-        base = Path(cleaned).expanduser()
-
-        def _rebase(raw_path: Optional[str], default_rel: Optional[str] = None) -> Optional[str]:
-            target = raw_path if raw_path is not None else default_rel
-            if target is None:
-                return None
-            p = Path(target)
-            return str(p) if p.is_absolute() else str(base / p)
-
-        self.storage.dir = _rebase(self.storage.dir, "data/living")
-        self.log.dir = _rebase(self.log.dir, "logs/living")
+        self.storage.dir = rebase_path(self.storage.dir, cleaned, "data/living")
+        self.log.dir = rebase_path(self.log.dir, cleaned, "logs/living")
         for cal in self.calendars.values():
-            cal.file = _rebase(cal.file) or cal.file
+            cal.file = rebase_path(cal.file, cleaned) or cal.file
         for sym in self.symbols.values():
-            sym.file = _rebase(sym.file) or sym.file
+            sym.file = rebase_path(sym.file, cleaned) or sym.file
         for ev in self.events:
             if ev.file is not None:
-                ev.file = _rebase(ev.file)
+                ev.file = rebase_path(ev.file, cleaned)
         for fd in self.fields:
             if fd.file is not None:
-                fd.file = _rebase(fd.file)
+                fd.file = rebase_path(fd.file, cleaned)
         return self
 
     def get_calendar(self, name: str) -> Optional[CalendarConfig]:
@@ -507,26 +497,12 @@ def load_living_config(
     root: Optional[str] = None,
 ) -> LivingConfig:
     """
-    从 YAML 或 JSON 文件加载并校验 LivingConfig。
-    root 优先级：显式参数 root > 环境变量 CQDATA_LIVING_ROOT > YAML living.root > '.' (cwd)。
+    从 YAML 或 JSON 文件加载并校验 LivingConfig（支持 ${VAR:-default} 环境变量插值）。
+    root 优先级：显式参数 root > YAML living.root > '.' (cwd)。
     """
-    path = Path(config_path)
-    if not path.is_file():
-        raise FileNotFoundError(f"Living configuration file not found: {path}")
-
-    with open(path, "r", encoding="utf-8") as f:
-        raw_dict = yaml.safe_load(f)
-
-    if not isinstance(raw_dict, dict):
-        raise ValueError(f"Invalid configuration format in {path}, expected dictionary")
-
+    raw_dict = load_yaml_with_env(config_path, load_local_dotenv=True)
     root_data = dict(raw_dict.get("living", raw_dict))
-    env_root = os.getenv("CQDATA_LIVING_ROOT")
-    effective_root = (
-        root.strip() if root is not None and root.strip()
-        else (env_root.strip() if env_root and env_root.strip() else None)
-    )
-    if effective_root is not None:
-        root_data["root"] = effective_root
+    if root is not None and root.strip():
+        root_data["root"] = root.strip()
 
     return LivingConfig.model_validate(root_data)

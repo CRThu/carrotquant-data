@@ -158,7 +158,7 @@ LivingRuntime & StreamRunner (异步多流调度协调器)
 ## 4. 核心模块与类职责
 
 ### 4.1 接入层与配置 (Gateway & Config)
-- **`config/settings.py`**: 全局 `Settings` 配置管理，支持 `.env` 与 YAML 双向配置加载（环境变量 `CQDATA_DATA_DIR`、`CQDATA_CONFIG_PATH`、`CQDATA_LOG_DIR`、`CQDATA_LOG_LEVEL`），配置变更时自动调用 `_refresh_logger()` 闭环刷新落盘日志句柄。
+- **`config/settings.py` & `config/models.py` & `config/loader.py`**: 全局 `Settings` 与 `OfflineConfig` 配置管理，支持 `.env` 与 YAML `${VAR:-default}` 插值（定位环境变量 `CQDATA_OFFLINE_CONFIG`），支持 `providers` KV 参数、`plugins` 外部模块加载与 `mounts` 只读外部库挂载，配置变更时自动调用 `_refresh_logger()` 闭环刷新落盘日志句柄。
 - **`accessors/`**: 面向对象便捷访问层（`ashare.kline`, `aetf.kline`, `aindex.kline` 等）。权责到表原则，默认直读原始行情；显式 `adj="adj"` 时优先直读静态复权表，缺失时平滑降级为 `raw + adj_factor` 动态后复权折算。
 - **`python_api.py`**: 提供 SDK 高阶接口（`read`, `write`, `register_provider`, `list_sources`, `list_tables`, `sync`, `configure`, `get_schema`, `get_time_range` 等）。
 - **`cli.py`**: Typer CLI 控制台主入口，支持命令：
@@ -166,7 +166,7 @@ LivingRuntime & StreamRunner (异步多流调度协调器)
   - `cqdata server`: 启动 REST API 与 Web 终端（`--open` 自动唤醒系统浏览器）；
   - `cqdata wizard`: 终端交互式同步向导；
   - `cqdata tables` / `sources` / `info`: 本地表与数据源探查；
-  - `cqdata import`: 导入外部 CSV/Parquet 文件；
+  - `cqdata metadata generate`: 为外部或本地表目录显式生成 `metadata.json`；
   - `cqdata tdx`: 通达信专属命令（`cqdata tdx download` 下载离线日线包）；
   - `cqdata living`: 实时行情服务命令组（`run`, `probe`, `status`）。
 - **`rest_api.py`**: FastAPI REST 服务：
@@ -182,7 +182,8 @@ LivingRuntime & StreamRunner (异步多流调度协调器)
 - **`DataReader` / `MetadataReader`**: 切片读取与元数据探查。在 Parquet 模式下构建极简 Hive 模式，直接利用 Polars 全流式 `pl.scan_parquet` 计算图，依托底层 Rust 引擎自动执行谓词下推与列投影下推，实现超低内存大规模切片读取。
 - **`DataAdjuster`**: 动态后复权计算引擎，基于 Polars 向量化实现 `[symbol, date]` 跨频与跨年份 Asof Join，具备历史截断前向填充与次新股 1.0 保底防御。
 - **`TaskPlanner`**: 根据各格式水位线（保守交集）规划前向补全与后向拓展区间。
-- **`MetadataManager`**: 负责 `metadata.json` 原子化读写（`.tmp` -> `os.replace` -> `fsync`）。
+- **`MetadataManager`**: 负责 `metadata.json` 原子化读写（`.tmp` -> `os.replace` -> `fsync`）与显式生成（`MetadataManager.generate`）；`metadata.json` 包含 `"provider"` 字段（`null` 表示静态/外部表，不参与 `sync` 更新；未注册或不匹配的 `provider` 在 `sync` 时记录警告并跳过）。
+- **表目录扫描与挂载 (`storage/resolver.py`)**: 优先采信 `metadata.json` 中的 `table_id`、`format` 与 `provider`；`mounts` 只读挂载目录严格要求存在 `metadata.json`；同目录或跨 `mounts` 发现重复表时记录警告并优先使用首个/主库目录。
 
 ### 4.3 实时数据服务模块 (Living Daemon)
 - **版本归属**：`cq.data.living` 强绑定宿主包版本，单点权威引用 `from cq.data import __version__`，严禁独立维护版本号。
@@ -328,7 +329,7 @@ type_map = {
 ### 8.2 物理落盘与鲁棒性
 1. **原子落盘**：所有持久化操作均采用 `.tmp` 写入 -> `os.replace` -> `fsync` 刷盘，杜绝写入中断文件损坏。
 2. **读取显式 Cast**：读取数据强制按 schema 显式转换，严禁依赖 Polars 自动类型猜测。
-3. **空数据防御机制**：驱动层返回完整空表；存储层拦截空表不创建脏目录；元数据层 `total_bars=0` 且无元数据时不创建文件。
+3. **空数据防御机制**：驱动层返回完整空表；存储层拦截空表不创建脏目录；元数据层 `total_rows=0` 且无元数据时不创建文件。
 4. **Fail-Fast 异常与延迟盖章**：网络异常立即抛错阻断流水线；元数据盖章统一延迟在批次完全收敛落盘后执行，保障增量断点续接可靠。
 5. **增量水位线保守交集**：多格式同步时水位线取保守交集 (`start` 取 max, `end` 取 min)。
 6. **四阶段流式收敛保障**：分片暂存落盘 ➔ 全量流式收敛 (`finalize()`) ➔ 原子发布元数据 ➔ 外部查询可见。若异常中断，强制在终止区触发 `cleanup()` 回滚清理脏分片。

@@ -16,6 +16,7 @@ from typing import Any, Dict, Optional, Sequence
 import polars as pl
 
 from cq.data.storage.resolver import (
+    detect_mounted_table_format,
     detect_parquet_layout,
     detect_table_format,
     detect_table_layout,
@@ -24,9 +25,13 @@ from cq.data.storage.resolver import (
     resolve_parquet_scan_source,
     resolve_scan_source,
     resolve_table_dir,
+    resolve_table_root,
+    scan_mounted_tables,
     scan_table_dirs,
 )
 from cq.data.utils.time_utils import ts_to_iso
+
+_UNSET = object()
 
 POLARS_TYPE_MAP: Dict[str, pl.DataType] = {
     "Int64": pl.Int64,
@@ -174,15 +179,16 @@ def refresh_metadata_from_storage(
     tz_name: Optional[str] = None,
     meta_mgr: Any = None,
     format_suffix: bool = True,
+    provider: Any = _UNSET,
 ) -> Optional[Dict[str, Any]]:
     """巡检 Storage 实际落盘状态并原子化刷新 metadata.json；无数据时跳过写盘并返回 None。"""
     base = Path(base_dir)
-    total_bars = storage.get_total_bars(table_id)
+    total_rows = storage.get_total_rows(table_id)
     if meta_mgr is not None:
         old_meta = meta_mgr.load(table_id, fmt)
     else:
         old_meta = load_metadata(base, table_id, fmt, format_suffix=format_suffix)
-    if total_bars == 0 and not old_meta:
+    if total_rows == 0 and not old_meta:
         return None
 
     table_path = resolve_table_dir(base, table_id, fmt, format_suffix=format_suffix)
@@ -205,14 +211,14 @@ def refresh_metadata_from_storage(
             "end_timestamp": end_ts,
             "start_datetime": ts_to_iso(start_ts, **iso_kwargs) if start_ts else "",
             "end_datetime": ts_to_iso(end_ts, **iso_kwargs) if end_ts else "",
-            "total_bars": total_bars,
+            "total_rows": total_rows,
             "symbol_count": len(all_symbols),
             "time_steps": len(unique_tss),
         }
     elif category == "fields" or (start_ts == 0 and end_ts == 0):
         stats = {
             "updated_at": updated_at_str,
-            "total_bars": total_bars,
+            "total_rows": total_rows,
         }
     else:
         stats = {
@@ -221,11 +227,17 @@ def refresh_metadata_from_storage(
             "end_timestamp": end_ts,
             "start_datetime": ts_to_iso(start_ts, **iso_kwargs) if start_ts else "",
             "end_datetime": ts_to_iso(end_ts, **iso_kwargs) if end_ts else "",
-            "total_bars": total_bars,
+            "total_rows": total_rows,
         }
+
+    if provider is _UNSET:
+        resolved_provider = old_meta.get("provider") if old_meta and "provider" in old_meta else None
+    else:
+        resolved_provider = provider
 
     metadata = {
         "table_id": table_id,
+        "provider": resolved_provider,
         "category": category,
         "format": fmt,
         "partition": effective_partition,
@@ -246,8 +258,11 @@ __all__ = [
     "is_hidden_or_temp",
     "resolve_data_files",
     "scan_table_dirs",
+    "scan_mounted_tables",
     "resolve_table_dir",
+    "resolve_table_root",
     "detect_table_format",
+    "detect_mounted_table_format",
     "detect_table_layout",
     "detect_parquet_layout",
     "resolve_scan_source",

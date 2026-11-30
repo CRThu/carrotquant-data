@@ -26,6 +26,8 @@ from cq.data.storage.metadata import parse_polars_schema, refresh_metadata_from_
 from cq.data.storage.parquet_storage import ParquetStorage
 from cq.data.utils.time_utils import ts_to_iso
 
+SCHEDULED_CATEGORIES = frozenset({"events", "fields"})
+
 
 def _trade_date_to_ts(trade_date: str, tz_name: str) -> int:
     """将 YYYY-MM-DD 交易日对齐至市场收盘时间 (15:00:00) 的 UTC 毫秒时间戳。"""
@@ -362,7 +364,7 @@ class ScheduledStorage:
         tz_name: Optional[str] = None,
     ) -> int:
         """将定时表最新拉取结果归档至 Parquet，返回写入行数。"""
-        if kind not in ("events", "fields"):
+        if kind not in SCHEDULED_CATEGORIES:
             raise ValueError(f"kind 必须是 'events' 或 'fields'，收到: {kind!r}")
         if not result.rows:
             return 0
@@ -385,7 +387,7 @@ class ScheduledStorage:
         tz_name: Optional[str] = None,
     ) -> bool:
         """启动自愈：若指定定时表存在未清理的 .staging 分片，自动收敛落盘。"""
-        if kind not in ("events", "fields"):
+        if kind not in SCHEDULED_CATEGORIES:
             raise ValueError(f"kind 必须是 'events' 或 'fields'，收到: {kind!r}")
         table_dir = self.data_dir / table
         if not table_dir.exists():

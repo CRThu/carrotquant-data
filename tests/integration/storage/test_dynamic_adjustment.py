@@ -60,7 +60,7 @@ def populated_kline_and_factor_storage(temp_data_dir):
         "category": "event",
         "format": "parquet",
         "schema": {"symbol": "String", "datetime": "String", "timestamp": "Int64", "back_adj_factor": "Float64"},
-        "statistics": {"start_datetime": "2023-05-10T15:00:00.000+08:00", "end_datetime": "2024-06-04T15:00:00.000+08:00", "total_bars": 3}
+        "statistics": {"start_datetime": "2023-05-10T15:00:00.000+08:00", "end_datetime": "2024-06-04T15:00:00.000+08:00", "total_rows": 3}
     })
 
     # 2. 准备 Baostock 原始日线 K 线数据 (ashare.kline.1d.raw.baostock)
@@ -110,7 +110,7 @@ def populated_kline_and_factor_storage(temp_data_dir):
         "statistics": {
             "start_datetime": "2024-06-01T15:00:00.000+08:00",
             "end_datetime": "2024-06-05T15:00:00.000+08:00",
-            "total_bars": 4,
+            "total_rows": 4,
             "symbol_count": 3
         }
     })
@@ -157,7 +157,7 @@ def populated_kline_and_factor_storage(temp_data_dir):
         "statistics": {
             "start_datetime": "2024-06-05T09:30:00.000+08:00",
             "end_datetime": "2024-06-05T09:31:00.000+08:00",
-            "total_bars": 2,
+            "total_rows": 2,
             "symbol_count": 1
         }
     })
@@ -268,7 +268,7 @@ def test_end_to_end_static_adj_precedence(populated_kline_and_factor_storage, te
             "open": "Float64", "high": "Float64", "low": "Float64", "close": "Float64",
             "volume": "Float64", "amount": "Float64", "trade_status": "String"
         },
-        "statistics": {"start_datetime": "2024-06-05T15:00:00.000+08:00", "end_datetime": "2024-06-05T15:00:00.000+08:00", "total_bars": 1}
+        "statistics": {"start_datetime": "2024-06-05T15:00:00.000+08:00", "end_datetime": "2024-06-05T15:00:00.000+08:00", "total_rows": 1}
     })
 
     # 调用 get(adj="adj") -> 优先直读静态 adj 表

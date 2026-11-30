@@ -9,12 +9,12 @@ living:
     ws: "ws://127.0.0.1:8765/ws"
     # token: null                   # 可选鉴权令牌 (Header Authorization: Bearer <token> 或 ?token=<token>)
 
-  # 日志落盘配置 (默认落盘至 logs/living；设为 null 则沿用 settings.log_dir / CQDATA_LOG_DIR；CLI --log-dir 优先)
+  # 日志落盘配置 (默认落盘至 logs/living；设为 null 则沿用 settings.log_dir；CLI --log-dir 优先)
   log:
     dir: "logs/living"
     level: "INFO"
 
-  # 数据持久化落盘配置 (默认落盘至 data/living；设为 null 则沿用全局 settings.data_dir / CQDATA_DATA_DIR)
+  # 数据持久化落盘配置 (默认落盘至 data/living；设为 null 则沿用全局 settings.data_dir)
   storage:
     enabled: true
     dir: "data/living"

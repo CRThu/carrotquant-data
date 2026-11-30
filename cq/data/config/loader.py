@@ -1,0 +1,84 @@
+"""
+cq/data/config/loader.py
+
+离线与实时模块共用的底层配置加载基础设施：
+- YAML 加载与 ${VAR} / ${VAR:-default} 环境变量插值展开；
+- 统一 root 相对路径归一化工具。
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+from typing import Any, Dict, Optional, Union
+
+import yaml
+from dotenv import load_dotenv
+
+_ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-(.*?))?\}")
+
+
+def expand_env_vars(value: Any) -> Any:
+    """递归展开配置中的 ${VAR} 与 ${VAR:-default} 环境变量占位符。"""
+    if isinstance(value, str):
+        def _replace(match: re.Match[str]) -> str:
+            var_name = match.group(1)
+            default_val = match.group(2)
+            env_val = os.getenv(var_name)
+            if env_val is not None and env_val != "":
+                return env_val
+            if default_val is not None:
+                return default_val
+            raise ValueError(f"环境变量 '{var_name}' 未设置且未提供默认值")
+
+        return _ENV_PATTERN.sub(_replace, value)
+    if isinstance(value, list):
+        return [expand_env_vars(item) for item in value]
+    if isinstance(value, dict):
+        return {k: expand_env_vars(v) for k, v in value.items()}
+    return value
+
+
+def load_yaml_with_env(
+    config_path: Union[str, Path],
+    *,
+    load_local_dotenv: bool = False,
+) -> Dict[str, Any]:
+    """加载 YAML 配置文件并递归展开其中的 ${VAR:-default} 环境变量插值。"""
+    if load_local_dotenv:
+        env_file = Path(".env")
+        if env_file.is_file():
+            load_dotenv(dotenv_path=env_file, override=True)
+
+    path = Path(config_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Config file not found: {config_path}")
+
+    with open(path, "r", encoding="utf-8") as f:
+        raw = yaml.safe_load(f)
+
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"Invalid configuration format in {path}, expected dictionary")
+
+    return expand_env_vars(raw)
+
+
+def rebase_path(
+    raw_path: Optional[str],
+    root_dir: Union[str, Path],
+    default_rel: Optional[str] = None,
+) -> Optional[str]:
+    """将相对路径基于 root_dir 归一化；绝对路径保持不变。"""
+    target = raw_path if raw_path is not None else default_rel
+    if target is None:
+        return None
+    cleaned_root = str(root_dir).strip() or "."
+    if cleaned_root == ".":
+        return target
+    p = Path(target)
+    if p.is_absolute():
+        return str(p)
+    return str(Path(cleaned_root).expanduser() / p)

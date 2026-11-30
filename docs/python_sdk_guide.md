@@ -1,5 +1,7 @@
 # CarrotQuant.Data (cq.data) Python SDK 全量指南
 
+> **导航**：[Wiki 首页](README.md) | [CLI 与配置指南](cli_and_config_guide.md) | **Python SDK 指南** | [REST API 接口指南](rest_api_guide.md) | [Living 实时行情与 WS 协议](living.md) | [数据字典与 Schema 规范](schema_reference.md) | [Web 终端指南](web_terminal_guide.md)
+
 本文档提供 `cq.data` Python SDK 的全量 API 清单、方法签名、详细参数说明、返回值规范与常用代码示例。
 
 ---
@@ -41,10 +43,12 @@ import cq.data
 | **数据切片与探查** | `cq.data.read()` | 统一切片读取金融数据（自动按 `table_id` 智能路由，支持自定义表） |
 | | `cq.data.write()` | 统一写入/导入数据至本地（支持时序/事件表，自动生成/更新元数据） |
 | | `cq.data.register_provider()` | 注册自定义数据源 Provider 驱动扩展 |
+| | `cq.data.register_table()` | 声明自定义 Provider 支持的数据表元信息（装饰器） |
 | | `cq.data.list_sources()` | 列出系统当前已注册/支持的所有数据源驱动名称清单 |
 | | `cq.data.list_tables()` | 列出本地所有已存在的数据表及其 `category` 分类 |
 | | `cq.data.list_formats()` | 查询某数据表在本地已有的存储格式 (`parquet`, `csv`) |
 | | `cq.data.list_symbols()` | 查询某数据表在本地已存储的代码列表 |
+| | `cq.data.list_boards()` | 聚合查询板块概念/行业表的板块列表及成分股数量 |
 | | `cq.data.get_time_range()` | 获取某数据表的全局时间跨度 `(start_dt, end_dt)` |
 | | `cq.data.get_schema()` | 获取某数据表的 Schema 列名与类型字典 |
 | | `cq.data.get_row_count()` | 获取某数据表在物理存储中的记录总行数 |
@@ -287,7 +291,9 @@ result = cq.data.write(
     category="timeseries",
     formats=["parquet", "csv"],
     mode="append",
-    sort_keys=None
+    sort_keys=None,
+    partition=None,
+    data_dir=None
 )
 ```
 
@@ -298,6 +304,8 @@ result = cq.data.write(
   - `formats` (`str` 或 `List[str]`, 可选): 存储格式，默认 `"parquet"` (可选 `"parquet"`, `"csv"`, 或 `["parquet", "csv"]`)。
   - `mode` (`str`, 可选): 写入模式，默认 `"append"` (增量合并去重)。支持 `"append"` 与 `"overwrite"` (覆盖)。
   - `sort_keys` (`List[str]`, 可选): 事件表平铺模式下的自定义排序列。
+  - `partition` (`str`, 可选): Parquet 分区策略 (`"year"`, `"month"`, `"auto"`)。
+  - `data_dir` (`str` 或 `Path`, 可选): 自定义存储根目录（默认使用 `settings.data_dir`）。
 
 - **返回值 (Returns)**:
   - `Dict[str, Any]`: 包含 `table_id`, `category`, `formats`, `rows_written`, `status` 等信息的执行结果字典。
@@ -376,7 +384,7 @@ tables = cq.data.list_tables(format="auto")
 
 ---
 
-#### 3.2.3 `cq.data.list_formats()`
+#### 3.2.6 `cq.data.list_formats()`
 
 查询某表在本地已有的物理存储格式列表。
 
@@ -391,7 +399,7 @@ formats = cq.data.list_formats(table_id="ashare.kline.1d.raw.baostock")
 
 ---
 
-#### 3.2.4 `cq.data.list_symbols()`
+#### 3.2.7 `cq.data.list_symbols()`
 
 查询某表在本地已存储的证券代码列表。
 
@@ -407,7 +415,23 @@ symbols = cq.data.list_symbols(table_id="ashare.kline.1d.raw.baostock", format="
 
 ---
 
-#### 3.2.5 `cq.data.get_time_range()`
+#### 3.2.8 `cq.data.list_boards()`
+
+聚合查询概念/行业板块表的板块列表及各板块成分股数量。
+
+```python
+boards = cq.data.list_boards(table_id="ashare.concept.eastmoney", format="auto")
+```
+
+- **参数说明 (Args)**:
+  - `table_id` (`str`, 必填): 板块数据表 ID。
+  - `format` (`str`, 可选): 格式。
+- **返回值 (Returns)**:
+  - `List[Dict[str, Any]]`: 例如 `[{"board_code": "BK0612", "board_name": "低空经济", "stock_count": 65}, ...]`
+
+---
+
+#### 3.2.9 `cq.data.get_time_range()`
 
 获取某表的全局起止 ISO 时间跨度元组。
 
@@ -423,7 +447,7 @@ start_dt, end_dt = cq.data.get_time_range("ashare.kline.1d.raw.baostock")
 
 ---
 
-#### 3.2.6 `cq.data.get_schema()`
+#### 3.2.10 `cq.data.get_schema()`
 
 获取某表在元数据中记载的列名与数据类型映射字典。
 
@@ -439,7 +463,7 @@ schema = cq.data.get_schema("ashare.kline.1d.raw.baostock")
 
 ---
 
-#### 3.2.7 `cq.data.get_row_count()`
+#### 3.2.11 `cq.data.get_row_count()`
 
 获取某表在物理存储中的记录总行数。
 
@@ -468,8 +492,9 @@ cq.data.sync(
     start_date="2024-01-01",
     end_date="2024-06-30",
     force_refresh=False,
-    batch_size=100,
+    batch_size=None,
     symbol_limit=None,
+    partition=None,
     provider_kwargs=None
 )
 ```
@@ -480,8 +505,9 @@ cq.data.sync(
   - `start_date` (`str`, 可选): 起始日期 `"YYYY-MM-DD"`。
   - `end_date` (`str`, 可选): 结束日期 `"YYYY-MM-DD"`。
   - `force_refresh` (`bool`, 可选): 是否强制全量覆盖刷新水位线，默认 `False`。
-  - `batch_size` (`int`, 可选): 批处理聚合长度，默认 `100`。
-  - `symbol_limit` (`int`, 可选): 限制抓取证券数量 (常用于测试测试)。
+  - `batch_size` (`int`, 可选): 批处理聚合长度，默认 `None`（由引擎默认设为 `100`）。
+  - `symbol_limit` (`int`, 可选): 限制抓取证券数量 (常用于冒烟测试)。
+  - `partition` (`str`, 可选): Parquet 分区策略 (`"year"`, `"month"`, `"auto"`)；增量同步默认继承既有分区。
   - `provider_kwargs` (`dict`, 可选): 传递给底层 Provider 的专属选项。
 - **返回值 (Returns)**:
   - 同步结果说明对象/状态。
@@ -493,14 +519,18 @@ cq.data.sync(
 显式从指定 YAML 配置文件装载全局 Settings 参数。
 
 ```python
-cq.data.configure("./config.yaml")
+cq.data.configure("./config/offline.yaml")
 ```
 
-- **配置文件格式参考 ([config.yaml.sample](file:///d:/Quant/CarrotQuant.Data/config/config.yaml.sample))**:
+- **配置文件格式参考 ([offline.yaml.sample](file:///d:/Quant/carrotquant-data/config/offline.yaml.sample))**:
   ```yaml
-  data_dir: "data/offline"  # 数据存储根路径
-  log_dir: "logs/offline"   # 日志输出目录
-  log_level: "INFO"      # 日志输出级别
+  offline:
+    root: "."
+    storage:
+      dir: "data/offline"
+    log:
+      dir: "logs/offline"
+      level: "INFO"
   ```
 
 - **参数说明 (Args)**:
@@ -528,14 +558,15 @@ cq.data.settings.log_level = "DEBUG"
   - `data_dir` (`str`): 本地持久化数据存储根目录 (默认 `"data/offline"`)。
   - `log_dir` (`str`): 日志存放目录 (默认 `"logs/offline"`)。
   - `log_level` (`str`): 控制台与文件日志输出级别 (默认 `"INFO"`)。
-  - `defaults` (`dict`): 加载的 YAML 默认配置字典。
+  - `mounts` (`list[str]`): 只读挂载的外部标准化数据根目录列表。
+  - `plugins` (`list[str]`): 动态加载的外部 Provider 插件模块/文件路径列表。
+  - `providers` (`dict[str, dict]`): 各数据源驱动连接、限流与重试参数配置字典。
 
-- **本地 `.env` 自动加载支持**:
-  系统在初始化时会自动加载当前目录下的 `.env` 文件（模板见 [`.env.sample`](file:///d:/Quant/carrotquant-data/.env.sample)）：
+- **本地 `.env` 与环境变量支持**:
+  系统初始化时仅读取 `CQDATA_OFFLINE_CONFIG` 定位配置文件，并在当前目录存在 `.env` 时加载环境变量供 YAML `${VAR:-default}` 插值使用：
   ```bash
   # .env
-  CQDATA_DATA_DIR=D:/Quant/my_data
-  CQDATA_LOG_LEVEL=DEBUG
+  CQDATA_OFFLINE_CONFIG=D:/Quant/config/offline.yaml
   ```
 
 ---

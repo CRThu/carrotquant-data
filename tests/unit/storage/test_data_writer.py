@@ -39,13 +39,13 @@ def test_writer_timeseries_parquet_and_csv(tmp_path):
     meta_mgr = MetadataManager(str(tmp_path))
     meta_pq = meta_mgr.load("custom.kline.test", "parquet")
     assert meta_pq["category"] == "timeseries"
-    assert meta_pq["statistics"]["total_bars"] == 3
+    assert meta_pq["statistics"]["total_rows"] == 3
     assert meta_pq["statistics"]["symbol_count"] == 2
     assert "datetime" in meta_pq["schema"]
     
     meta_csv = meta_mgr.load("custom.kline.test", "csv")
     assert meta_csv["category"] == "timeseries"
-    assert meta_csv["statistics"]["total_bars"] == 3
+    assert meta_csv["statistics"]["total_rows"] == 3
 
 
 def test_writer_date_column_auto_standardization(tmp_path):
@@ -102,7 +102,7 @@ def test_writer_flat_event_table(tmp_path):
     meta_mgr = MetadataManager(str(tmp_path))
     meta = meta_mgr.load("custom.board.static", "parquet")
     assert meta["layout"] == "flat"
-    assert meta["statistics"]["total_bars"] == 3
+    assert meta["statistics"]["total_rows"] == 3
 
 
 def test_writer_append_and_overwrite(tmp_path):

@@ -43,7 +43,7 @@ def mock_cli_storage(temp_data_dir):
             "end_timestamp": 1700000000000,
             "start_datetime": "2023-11-14T15:00:00.000+08:00",
             "end_datetime": "2023-11-14T15:00:00.000+08:00",
-            "total_bars": 1
+            "total_rows": 1
         }
     })
     return table_id
@@ -177,21 +177,23 @@ def test_cli_wizard_command():
         assert mock_wizard.called
 
 
-def test_cli_import_command(temp_data_dir):
-    """测试 cqdata import 导入外部数据文件命令"""
-    sample_csv = temp_data_dir / "sample_external.csv"
-    sample_csv.write_text("symbol,date,close\nsh.600000,2024-01-02,10.5\n", encoding="utf-8")
+def test_cli_metadata_generate_command(temp_data_dir):
+    """测试 cqdata metadata generate 显式生成 metadata.json"""
+    table_dir = temp_data_dir / "external.events.parquet"
+    table_dir.mkdir(parents=True)
+    pl.DataFrame({"timestamp": [1704096000000], "datetime": ["2024-01-01T15:00:00.000+08:00"], "val": [1.0]}).write_parquet(
+        table_dir / "data.parquet"
+    )
 
     result = runner.invoke(app, [
-        "import",
-        str(sample_csv),
-        "-t", "test.external.import",
-        "-c", "events",
-        "-f", "parquet",
-        "--data-dir", str(temp_data_dir)
+        "metadata",
+        "generate",
+        str(table_dir),
+        "--category", "events",
     ])
     assert result.exit_code == 0
-    assert "导入成功" in result.stdout
+    assert "已生成 metadata.json" in result.stdout
+    assert (table_dir / "metadata.json").is_file()
 
 
 def test_cli_sync_tdx_local_and_output(temp_data_dir):
@@ -236,45 +238,22 @@ def test_cli_tables_empty(temp_data_dir):
         assert "暂无事件表" in result.stdout
 
 
-def test_cli_import_parquet_and_unsupported(temp_data_dir):
-    """测试 cqdata import 导入 parquet 格式及未知格式拦截"""
-    df = pl.DataFrame({"symbol": ["sh.600000"], "timestamp": [1700000000000], "close": [10.0]})
-    parquet_path = temp_data_dir / "sample.parquet"
-    df.write_parquet(parquet_path)
+def test_cli_metadata_generate_validation(temp_data_dir):
+    """测试 cqdata metadata generate 校验无效类别、空目录与不存在目录"""
+    empty_dir = temp_data_dir / "empty_dir"
+    empty_dir.mkdir()
 
-    # 导入 parquet
-    result = runner.invoke(app, [
-        "import",
-        str(parquet_path),
-        "-t", "test.import.parquet",
-        "-c", "timeseries",
-        "-f", "parquet",
-        "--data-dir", str(temp_data_dir)
-    ])
-    assert result.exit_code == 0
-    assert "导入成功" in result.stdout
+    res_bad_cat = runner.invoke(app, ["metadata", "generate", str(empty_dir), "--category", "invalid"])
+    assert res_bad_cat.exit_code != 0
 
-    # 未知扩展名拦截
-    txt_path = temp_data_dir / "sample.txt"
-    txt_path.write_text("dummy", encoding="utf-8")
-    result_bad = runner.invoke(app, [
-        "import",
-        str(txt_path),
-        "-t", "test.bad"
-    ])
-    assert result_bad.exit_code != 0
+    res_empty = runner.invoke(app, ["metadata", "generate", str(empty_dir), "--category", "fields"])
+    assert res_empty.exit_code != 0
 
 
-def test_cli_import_nonexistent_file():
-    """测试 cqdata import 不存在文件时的防御退出"""
-    result = runner.invoke(app, [
-        "import",
-        "nonexistent_file.csv",
-        "-t", "test.table"
-    ])
+def test_cli_metadata_generate_nonexistent_dir():
+    """测试 cqdata metadata generate 传入不存在目录时的防御退出"""
+    result = runner.invoke(app, ["metadata", "generate", "nonexistent_dir_xyz", "--category", "fields"])
     assert result.exit_code != 0
-    output_text = result.stdout + (result.stderr if hasattr(result, "stderr") and result.stderr else "")
-    assert "不存在" in output_text or result.exit_code == 1
 
 
 def test_cli_sync_log_options(temp_data_dir):

@@ -73,7 +73,7 @@ def test_rest_api_custom_table_write_and_query(temp_data_dir):
     assert "custom.factors.alpha_mom" in detailed_tables
     meta = detailed_tables["custom.factors.alpha_mom"]
     assert meta["formats"]["parquet"]["exists"] is True
-    assert meta["formats"]["parquet"]["total_bars"] == 3
+    assert meta["formats"]["parquet"]["total_rows"] == 3
     
     # 4. 验证 /api/v1/query 切片查询该自定义表 (带 symbols 过滤)
     resp_query = client.get("/api/v1/query", params={
@@ -88,29 +88,28 @@ def test_rest_api_custom_table_write_and_query(temp_data_dir):
     assert len(q_data["data"]) == 2
 
 
-def test_cli_import_csv_and_parquet(temp_data_dir, tmp_path):
-    """测试 CLI cqdata import 命令导入外部 CSV 与 Parquet 文件"""
-    # 创建一个外部待导入的 CSV 文件
-    csv_file = tmp_path / "external_data.csv"
+def test_cli_metadata_generate_and_query(temp_data_dir):
+    """测试 CLI cqdata metadata generate 生成外部表元数据并通过 API 查询"""
+    table_dir = temp_data_dir / "custom.sentiment.news.parquet"
+    table_dir.mkdir(parents=True)
     df_sample = pl.DataFrame({
         "symbol": ["sz.000002", "sz.000002"],
         "timestamp": [1704067200000, 1704153600000],
         "sentiment": [0.88, 0.92]
     })
-    df_sample.write_csv(csv_file)
-    
-    # 执行 CLI 导入
+    df_sample.write_parquet(table_dir / "data.parquet")
+
     result = runner.invoke(cli_app, [
-        "import",
-        str(csv_file),
-        "--table", "custom.sentiment.news",
-        "--formats", "parquet,csv",
-        "--data-dir", str(temp_data_dir)
+        "metadata",
+        "generate",
+        str(table_dir),
+        "--category", "timeseries",
+        "--table-id", "custom.sentiment.news",
     ])
     assert result.exit_code == 0
-    assert "导入成功" in result.output
-    
-    # 通过 API 查询验证导入的数据
+    assert "已生成 metadata.json" in result.output
+
+    # 通过 API 查询验证生成元数据后的数据可读
     resp_query = client.get("/api/v1/query", params={"table_id": "custom.sentiment.news"})
     assert resp_query.status_code == 200
     assert resp_query.json()["count"] == 2

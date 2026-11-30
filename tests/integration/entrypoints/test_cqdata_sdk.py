@@ -49,7 +49,7 @@ def mock_sdk_env(temp_data_dir):
             "end_timestamp": ts2,
             "start_datetime": ts_to_iso(ts1),
             "end_datetime": ts_to_iso(ts2),
-            "total_bars": 2
+            "total_rows": 2
         }
     })
 

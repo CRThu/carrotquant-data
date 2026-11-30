@@ -1,5 +1,7 @@
 # CarrotQuant Living 实时数据守护模块开发与使用指南 (living.md)
 
+> **导航**：[Wiki 首页](README.md) | [CLI 与配置指南](cli_and_config_guide.md) | [Python SDK 指南](python_sdk_guide.md) | [REST API 接口指南](rest_api_guide.md) | **Living 实时行情与 WS 协议** | [数据字典与 Schema 规范](schema_reference.md) | [Web 终端指南](web_terminal_guide.md)
+
 `living` 是 `carrotquant-data` 子系统下**面向实盘交易与日内高频行情的通用多模态数据采集、广播与分级落盘守护进程 (Daemon)**。
 
 本文档详细说明 `living` 模块的系统架构、配置规范、数据帧物理对齐、存储生命周期以及 CLI 控制台操作。
@@ -47,7 +49,7 @@
 
 ```yaml
 living:
-  # 运行时基准根目录 (默认 "." 即当前工作目录；可通过 --root 或 CQDATA_LIVING_ROOT 重定向所有相对路径)
+  # 运行时基准根目录 (默认 "." 即当前工作目录；可通过 --root 或 YAML ${VAR:-default} 插值重定向所有相对路径)
   root: "."
 
   # WebSocket 实时服务配置 (CarrotQuant Realtime Protocol v1 - Pure WS)
@@ -55,12 +57,12 @@ living:
     ws: "ws://127.0.0.1:8765/ws"
     # token: null                   # 可选鉴权令牌 (Header Authorization: Bearer <token> 或 ?token=<token>)
 
-  # 日志落盘配置 (默认落盘至 logs/living；设为 null 则沿用 settings.log_dir / CQDATA_LOG_DIR；CLI --log-dir 优先)
+  # 日志落盘配置 (默认落盘至 logs/living；设为 null 则沿用 settings.log_dir；CLI --log-dir 优先)
   log:
     dir: "logs/living"
     level: "INFO"
 
-  # 数据持久化落盘配置 (默认落盘至 data/living；设为 null 则沿用全局 settings.data_dir / CQDATA_DATA_DIR)
+  # 数据持久化落盘配置 (默认落盘至 data/living；设为 null 则沿用全局 settings.data_dir)
   storage:
     enabled: true
     dir: "data/living"
@@ -187,13 +189,13 @@ living:
 
 | 字段路径 | 类型 | 缺省默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `living.root` | `string` | `"."` | 运行时基准根目录（默认当前工作目录 `cwd`，支持 CLI `--root` / 环境变量 `CQDATA_LIVING_ROOT` 覆盖，所有相对路径均基于此目录解析）。 |
+| `living.root` | `string` | `"."` | 运行时基准根目录（默认当前工作目录 `cwd`，支持 CLI `--root` 或 YAML `${VAR:-default}` 插值覆盖，所有相对路径均基于此目录解析）。 |
 | `living.server.ws` | `string` | `"ws://127.0.0.1:8765/ws"` | WebSocket 服务完整地址（自动解析 `host`、`port`、`ws_path`）。 |
 | `living.server.token` | `string \| null` | `null` | 可选握手鉴权令牌（支持 `Authorization: Bearer <token>` 或 `?token=<token>`）。 |
-| `living.log.dir` | `string \| null` | `null` | 日志落盘目录（`null` 时沿用 `settings.log_dir` / `CQDATA_LOG_DIR`；`config/living.yaml` 默认显式设为 `"logs/living"`；CLI `--log-dir` 优先）。 |
+| `living.log.dir` | `string \| null` | `null` | 日志落盘目录（`null` 时沿用 `settings.log_dir`；`config/living.yaml` 默认显式设为 `"logs/living"`；CLI `--log-dir` 优先）。 |
 | `living.log.level` | `string \| null` | `null` | 日志输出级别（`INFO`/`DEBUG`/`WARNING`/`ERROR`，`null` 时沿用 `settings.log_level`；CLI `--log-level` 优先；`config/living.yaml` 默认设为 `"INFO"`）。 |
 | `living.storage.enabled` | `bool` | `true` | 是否启用实时流与定时表的 Parquet 持久化落盘（CLI `--no-storage` 可覆盖禁用）。 |
-| `living.storage.dir` | `string \| null` | `null` | 数据持久化根目录（`null` 时沿用 `settings.data_dir` / `CQDATA_DATA_DIR`；`config/living.yaml` 默认显式设为 `"data/living"`；CLI `--data-dir` 优先）。 |
+| `living.storage.dir` | `string \| null` | `null` | 数据持久化根目录（`null` 时沿用 `settings.data_dir`；`config/living.yaml` 默认显式设为 `"data/living"`；CLI `--data-dir` 优先）。 |
 | `living.calendars` | `dict` | `{"cn_stock": ...}` | 市场交易日历定义库（统筹交易日历与交易时段）。 |
 | `calendars.<key>.file` | `string` | `"data/living/.cache/trade_calendar.json"` | 本地日历缓存文件路径。 |
 | `calendars.<key>.update_at` | `string \| null` | `"08:30"` | 每日定时刷新时间（`HH:MM`）；设为 `null` 关闭自动更新。 |
@@ -494,6 +496,24 @@ data/living/
 ## 七、CLI 命令行控制台使用手册
 
 `living` 命令挂载于 `cqdata` 根命令下：
+
+### 1. 子命令与参数说明
+
+| 子命令 | 参数 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `cqdata living run` | `-c, --config` | `None` | 配置文件路径（未指定时读 `CQDATA_LIVING_CONFIG` 或 `config/living.yaml`） |
+| | `-r, --root` | `None` | 运行时基准根目录（重定向所有相对路径） |
+| | `-s, --stream` | `None` | 指定运行的数据流表名或别名（默认启动所有流） |
+| | `--ws` | `None` | 覆盖 WebSocket 监听地址（如 `ws://0.0.0.0:8765/ws`） |
+| | `--token` | `None` | 覆盖 WebSocket 握手鉴权令牌 |
+| | `--log-dir` | `None` | 覆盖日志持久化目录 |
+| | `--log-level` | `None` | 覆盖日志输出级别（`INFO`/`DEBUG`/`WARNING`/`ERROR`） |
+| | `--data-dir` | `None` | 覆盖数据持久化根目录（`living.storage.dir`） |
+| | `--no-storage` | `False` | 禁用实时行情与定时表 Parquet 持久化落盘 |
+| `cqdata living probe` | `-c, --config` / `-r, --root` / `-s, --stream` | `None` | 执行各数据源的网络连通性、单包响应延迟与数据格式健康检查 |
+| `cqdata living status` | `-c, --config` / `-r, --root` | `None` | 查看当前配置中 WS 服务地址及流/事件/维度表数量摘要 |
+
+### 2. 常用命令示例
 
 ```bash
 # 查看命令帮助

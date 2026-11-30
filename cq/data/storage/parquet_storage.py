@@ -348,7 +348,7 @@ class ParquetStorage(StorageManager):
                 pass
         return sorted(symbols)
 
-    def get_total_bars(self, table_id: str) -> int:
+    def get_total_rows(self, table_id: str) -> int:
         """极速统计总行数 (基于 Parquet Metadata)"""
         parquet_files = [str(p) for p in self._get_active_parquet_files(table_id)]
         if not parquet_files:

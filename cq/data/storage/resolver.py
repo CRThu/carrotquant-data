@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Iterable, Optional, Tuple
+
+from loguru import logger
 
 _VALID_HIVE_PARTITIONS = frozenset({"day", "month", "year"})
 
@@ -86,10 +88,15 @@ def _infer_dir_identity(table_dir: Path) -> Optional[Tuple[str, str]]:
     return None
 
 
-def scan_table_dirs(base_dir: Path | str) -> Dict[Tuple[str, str], Path]:
+def scan_table_dirs(
+    base_dir: Path | str,
+    *,
+    require_metadata: bool = False,
+) -> Dict[Tuple[str, str], Path]:
     """
     扫描 base_dir 下所有非隐藏表目录，返回 {(table_id, format): table_dir}。
-    若同一 (table_id, format) 存在多个物理目录，立即抛出 ValueError 提醒。
+    若同一 (table_id, format) 存在多个物理目录，记录警告并优先选用首个目录。
+    当 require_metadata=True (用于只读挂载目录) 时，缺失 metadata.json 的目录将记录警告并跳过。
     """
     base = Path(base_dir)
     if not base.is_dir():
@@ -97,6 +104,11 @@ def scan_table_dirs(base_dir: Path | str) -> Dict[Tuple[str, str], Path]:
 
     grouped: Dict[Tuple[str, str], list[Path]] = {}
     for entry in sorted(base.iterdir(), key=lambda p: p.name):
+        if is_hidden_or_temp(entry, base) or not entry.is_dir():
+            continue
+        if require_metadata and not (entry / "metadata.json").is_file():
+            logger.warning(f"[Mounts] 跳过未包含 metadata.json 的外部目录: {entry}")
+            continue
         ident = _infer_dir_identity(entry)
         if ident is None:
             continue
@@ -104,13 +116,75 @@ def scan_table_dirs(base_dir: Path | str) -> Dict[Tuple[str, str], Path]:
 
     duplicates = {k: v for k, v in grouped.items() if len(v) > 1}
     if duplicates:
-        details = "; ".join(
-            f"{tid} ({fmt}): {[str(p) for p in paths]}"
-            for (tid, fmt), paths in sorted(duplicates.items())
-        )
-        raise ValueError(f"发现重复的表目录，请保留唯一目录或将备份目录以 '.' 开头隐藏: {details}")
+        for (tid, fmt), paths in sorted(duplicates.items()):
+            logger.warning(
+                f"[Storage] 发现重复的表目录 {tid} ({fmt})，将优先使用首个目录 {paths[0]}，忽略: {[str(p) for p in paths[1:]]}"
+            )
 
     return {k: v[0] for k, v in grouped.items()}
+
+
+def scan_mounted_tables(
+    primary_dir: Path | str,
+    mount_dirs: Iterable[Path | str] = (),
+) -> Dict[Tuple[str, str], Tuple[Path, Path]]:
+    """
+    合并扫描主库目录与只读挂载目录，返回 {(table_id, format): (root_base_dir, table_dir)}。
+    主库目录优先级高于挂载目录，重复表记录警告并保留首个；挂载目录严格要求存在 metadata.json。
+    """
+    primary = Path(primary_dir)
+    result: Dict[Tuple[str, str], Tuple[Path, Path]] = {
+        k: (primary, v) for k, v in scan_table_dirs(primary).items()
+    }
+    for mdir in mount_dirs:
+        mpath = Path(mdir)
+        for k, tdir in scan_table_dirs(mpath, require_metadata=True).items():
+            if k in result:
+                logger.warning(
+                    f"[Mounts] 表 {k[0]} ({k[1]}) 在 {tdir} 与已有目录 {result[k][1]} 重复，将优先使用已有目录 {result[k][1]}"
+                )
+                continue
+            result[k] = (mpath, tdir)
+    return result
+
+
+def resolve_table_root(
+    primary_dir: Path | str,
+    mount_dirs: Iterable[Path | str],
+    table_id: str,
+    fmt: str,
+) -> Path:
+    """解析 (table_id, fmt) 所属的数据根目录（主库优先，其次挂载目录，未找到回退主库）。"""
+    fmt_lower = fmt.lower()
+    primary = Path(primary_dir)
+    if (table_id, fmt_lower) in scan_table_dirs(primary):
+        return primary
+    for mdir in mount_dirs:
+        mpath = Path(mdir)
+        if (table_id, fmt_lower) in scan_table_dirs(mpath, require_metadata=True):
+            return mpath
+    return primary
+
+
+def detect_mounted_table_format(
+    primary_dir: Path | str,
+    mount_dirs: Iterable[Path | str],
+    table_id: str,
+    requested_format: str = "auto",
+) -> str:
+    """在主库与只读挂载目录中确定指定表的实际存储格式。"""
+    table_map = scan_mounted_tables(primary_dir, mount_dirs)
+    req = requested_format.lower()
+    if req != "auto":
+        if (table_id, req) in table_map:
+            return req
+        return req
+
+    if (table_id, "parquet") in table_map:
+        return "parquet"
+    if (table_id, "csv") in table_map:
+        return "csv"
+    return "parquet"
 
 
 def resolve_table_dir(

@@ -1,5 +1,7 @@
 # CarrotQuant.Data Web 极速金融终端使用指南
 
+> **导航**：[Wiki 首页](README.md) | [CLI 与配置指南](cli_and_config_guide.md) | [Python SDK 指南](python_sdk_guide.md) | [REST API 接口指南](rest_api_guide.md) | [Living 实时行情与 WS 协议](living.md) | [数据字典与 Schema 规范](schema_reference.md) | **Web 终端指南**
+
 本文档为开发人员与量化研究员提供 `CarrotQuant.Data` 极速 React Web 终端 (`web/`) 的安装、配置、功能模块与集成指南。
 
 ---
@@ -9,7 +11,7 @@
 - **定位**：现代暗黑极速本地金融 Web 终端，基于 REST API HTTP 端点提供全市场股票 K 线图形化分析与概念成分股穿透。
 - **技术栈**：
   - **包管理器**：Bun (强制遵循包管理器规约)
-  - **构建框架**：Vite 6 + React 19 + TypeScript 7
+  - **构建框架**：Vite 8 + React 19 + TypeScript 7
   - **样式系统**：Tailwind CSS v4 + Dark Glassmorphism 极客终端设计
   - **图表引擎**：TradingView Lightweight Charts v4 (3-Pane 时间轴强同步)
 
@@ -36,7 +38,7 @@ cqdata server --port 8888 --open
   ```cmd
   .\dev.bat
   ```
-  该脚本会自动在两个独立的窗口中同时拉起 Python 后端热重载服务 (`uv run cqdata server -p 8888 -r`) 与 React 前端热重载服务 (`cd web && bun dev`)。
+  该脚本会自动在两个独立的窗口中同时拉起 Python 后端热重载服务 (`uv run cqdata server -p 8888 --reload`) 与 React 前端热重载服务 (`cd web && bun dev`)。
 
 - **手动分窗口启动**：
   1. **窗口 1 (Python 后端热重载)**：`uv run cqdata server --port 8888 --reload`

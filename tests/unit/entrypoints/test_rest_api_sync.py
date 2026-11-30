@@ -62,7 +62,7 @@ def test_api_tables_detailed_with_metadata(client, tmp_path, monkeypatch):
             "end_timestamp": 1704153600000,
             "start_datetime": "2024-01-01T00:00:00.000+08:00",
             "end_datetime": "2024-01-02T00:00:00.000+08:00",
-            "total_bars": 100,
+            "total_rows": 100,
             "symbol_count": 5,
             "time_steps": 2
         }
@@ -77,7 +77,7 @@ def test_api_tables_detailed_with_metadata(client, tmp_path, monkeypatch):
     assert target_table is not None
     assert target_table["formats"]["parquet"]["exists"] is True
     assert target_table["formats"]["parquet"]["updated_at"] == "2026-08-10T16:25:00.000+08:00"
-    assert target_table["formats"]["parquet"]["total_bars"] == 100
+    assert target_table["formats"]["parquet"]["total_rows"] == 100
     assert target_table["formats"]["parquet"]["symbol_count"] == 5
     assert target_table["formats"]["parquet"]["start_datetime"] == "2024-01-01T00:00:00.000+08:00"
     assert target_table["formats"]["csv"]["exists"] is False

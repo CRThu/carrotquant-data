@@ -225,7 +225,7 @@ class CSVStorage(StorageManager):
 
         return sorted(list(symbols))
 
-    def get_total_bars(self, table_id: str) -> int:
+    def get_total_rows(self, table_id: str) -> int:
         """利用 scan_csv 按扩展名扫描汇总总行数。"""
         files = [str(p) for p in resolve_data_files(self._get_table_dir(table_id), "csv")]
         if not files:

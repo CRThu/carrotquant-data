@@ -32,7 +32,7 @@ CarrotQuant.Data/
 │       ├── service/      # 核心业务逻辑 (DataReader, MetadataReader, SyncManager, Wizard 等)
 │       ├── storage/      # 本地持久化存储 (CSVStorage, ParquetStorage)
 │       └── utils/        # 通用工具箱
-├── web/              # React Web 金融终端 (Bun + Vite 6 + React 19 + TradingView 3-Pane)
+├── web/              # React Web 金融终端 (Bun + Vite 8 + React 19 + TradingView 3-Pane)
 │   ├── src/          # 视图 View、组件 Component、Hooks 与转换服务
 │   └── package.json
 ├── tests/            # 单元测试与集成测试
@@ -156,18 +156,21 @@ uv pip install -e .
 
 CarrotQuant.Data 秉承 **“显式胜于隐式 (Explicit is better than implicit)”** 的配置契约，支持以下显式加载与覆盖方式（优先级从高到低）：
 
-1. **代码程序化修改**：直接设置单例属性 `cq.data.settings.data_dir = "/path/to/data"` 或调用 `cq.data.configure("/path/to/config.yaml")`（最高优先级）。
-2. **环境变量 `CQDATA_DATA_DIR`**：如 `export CQDATA_DATA_DIR="/my/data/path"`（适合 Docker / CLI / 自动化部署）。
-3. **环境变量 `CQDATA_CONFIG_PATH`**：指定自定义 YAML 配置文件路径，如 `export CQDATA_CONFIG_PATH="/path/to/config.yaml"`。
-4. **内置默认配置**：默认存储路径 `data_dir = "data"`，默认日志 `log_dir = "logs"`, `log_level = "INFO"`。
+1. **代码程序化修改**：直接设置单例属性 `cq.data.settings.data_dir = "/path/to/data"` 或调用 `cq.data.configure("/path/to/offline.yaml")`（最高优先级）。
+2. **环境变量 `CQDATA_OFFLINE_CONFIG`**：指定离线 YAML 配置文件路径，如 `export CQDATA_OFFLINE_CONFIG="/path/to/offline.yaml"`；YAML 内支持 `${VAR}` 与 `${VAR:-default}` 插值（`.env` 自动为其提供环境变量池）。
+3. **内置默认配置**：默认存储路径 `data_dir = "data/offline"`，默认日志 `log_dir = "logs/offline"`, `log_level = "INFO"`。
 
-完整配置文件结构参考 [config.yaml.sample](file:///d:/Quant/CarrotQuant.Data/config/config.yaml.sample)：
+完整配置文件结构参考 [offline.yaml.sample](file:///d:/Quant/carrotquant-data/config/offline.yaml.sample)：
 
 ```yaml
-# config.yaml
-data_dir: "data"       # 数据存储根目录
-log_dir: "logs"        # 日志输出目录
-log_level: "INFO"      # 日志级别 (DEBUG/INFO/WARNING/ERROR)
+# offline.yaml
+offline:
+  root: "."
+  storage:
+    dir: "data/offline"
+  log:
+    dir: "logs/offline"
+    level: "INFO"
 ```
 
 ---
@@ -182,7 +185,7 @@ log_level: "INFO"      # 日志级别 (DEBUG/INFO/WARNING/ERROR)
 import cq.data
 
 # 0. (可选) 从 YAML 配置文件加载全局配置
-cq.data.configure("./config.yaml")
+cq.data.configure("./config/offline.yaml")
 
 # 或者直接修改属性
 cq.data.settings.data_dir = "./custom_data"
@@ -255,8 +258,8 @@ cqdata sync --tables "ashare.kline.1d.raw.baostock,ashare.adj_factor.baostock"
 # 指定日期区间与保存格式进行全量强制更新
 cqdata sync -t ashare.kline.1d.raw.baostock -f parquet -s 2023-01-01 -e 2023-12-31 --force
 
-# 导入外部 CSV 或 Parquet 文件到自定义数据表
-cqdata import my_factors.csv --table custom.factors.momentum --formats parquet,csv
+# 为外部已落盘的数据表目录显式生成 metadata.json
+cqdata metadata generate D:/Quant/external/my_factors.parquet --category timeseries
 ```
 
 
@@ -321,7 +324,7 @@ cqdata wizard
 # 启动后端 API 服务并自动调起系统浏览器打开 Web 终端
 cqdata server --port 8888 --open
 
-# (也可使用 -c 指定配置文件: cqdata server -p 8888 -c ./config.yaml -o)
+# (也可使用 -c 指定配置文件: cqdata server -p 8888 -c ./config/offline.yaml -o)
 # (支持 --log-dir 与 --log-level 指定日志落盘路径与日志级别)
 ```
 
@@ -413,6 +416,8 @@ asyncio.run(main())
 
 ## 📚 相关文档 (Documentation)
 
+- [CarrotQuant.Data 文档中心 (Wiki 首页)](docs/README.md)
+- [CLI 命令与 YAML 配置指南](docs/cli_and_config_guide.md)
 - [Living 实时行情服务与 WebSocket 协议指南](docs/living.md)
 - [Python SDK 使用指南](docs/python_sdk_guide.md)
 - [REST API 接口文档](docs/rest_api_guide.md)

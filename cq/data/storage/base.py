@@ -114,7 +114,7 @@ class StorageManager(abc.ABC):
         pass
 
     @abc.abstractmethod
-    def get_total_bars(self, table_id: str) -> int:
+    def get_total_rows(self, table_id: str) -> int:
         """
         返回该数据集的物理总行数。
         """
