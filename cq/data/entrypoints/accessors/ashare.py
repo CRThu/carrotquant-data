@@ -4,10 +4,12 @@ cqdata/entrypoints/accessors/ashare.py
 A 股个股数据 OOP 访问类与命名空间实现。
 """
 
-from typing import List, Optional, Union
+from typing import Any, List, Literal, Optional, Sequence, Union
+import numpy as np
 import polars as pl
 
 from cq.data.entrypoints.accessors.base import _BaseTable
+from cq.data.service.models import MatrixData
 from cq.data.service.data_adjuster import DataAdjuster
 
 
@@ -118,6 +120,46 @@ class AShareKline(_BaseTable):
 
         # 过滤用户指定的返回字段
         return self._apply_columns(df_adjusted, columns)
+
+    def get_matrix(
+        self,
+        fields: Union[str, List[str], Sequence[str]] = ("open", "high", "low", "close", "volume"),
+        freq: str = "1d",
+        adj: str = "raw",
+        symbols: Optional[Union[str, List[str]]] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        dtype: Any = np.float64,
+        fill_value: float = float("nan"),
+        order: Literal["C", "F"] = "C",
+        source: Optional[str] = None,
+        format: Optional[str] = None,
+    ) -> MatrixData:
+        """
+        读取 A 股个股 K 线对齐矩阵 (MatrixData)，支持 raw 与动态后复权折算 (adj)。
+        """
+        resolved_kline_source, resolved_kline_format = self._resolve_source_format(source, format)
+        factor_source = self._resolve_factor_source(
+            kline_source=resolved_kline_source,
+            factor_prefix=self._FACTOR_PREFIX,
+            fallback_factor_source=self._FACTOR_SOURCE,
+        )
+        return DataAdjuster.resolve_matrix(
+            kline_prefix=self._PREFIX,
+            freq=freq,
+            kline_source=resolved_kline_source,
+            factor_table_id=f"{self._FACTOR_PREFIX}.{factor_source}",
+            fields=fields,
+            adj=adj,
+            symbols=symbols,
+            start_date=start_date,
+            end_date=end_date,
+            dtype=dtype,
+            fill_value=fill_value,
+            order=order,
+            format=resolved_kline_format,
+            validate_table_id=self._validate_table_id,
+        )
 
 
 class AShareAdjFactor(_BaseTable):

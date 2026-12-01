@@ -19,7 +19,13 @@ CarrotQuant.Data (cqdata)
 
 from cq.data.config import settings
 from cq.data.entrypoints import (
+    AdjustmentFactors,
+    DataAdjuster,
+    MatrixData,
     read,
+    read_events_as_matrix,
+    read_matrix,
+    scan,
     write,
     register_provider,
     list_tables,
@@ -41,7 +47,13 @@ from cq.data.config import settings
 __version__ = "1.8.0"
 
 __all__ = [
+    "AdjustmentFactors",
+    "DataAdjuster",
+    "MatrixData",
     "read",
+    "read_events_as_matrix",
+    "read_matrix",
+    "scan",
     "write",
     "register_provider",
     "list_sources",

@@ -5,11 +5,14 @@ Python SDK API 接入面模块。
 为 Python 量化脚本与交互环境提供干净、专一、直观的高阶函数调用。
 """
 
-from typing import List, Tuple, Dict, Union, Optional, Any, Callable
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
 from pathlib import Path
+import numpy as np
 import polars as pl
 
 from cq.data.service import data_reader as dr
+from cq.data.service.models import MatrixData
+from cq.data.service.data_adjuster import AdjustmentFactors, DataAdjuster
 from cq.data.service import metadata_reader as mr
 from cq.data.service import sync_manager as sm
 from cq.data.config import settings
@@ -44,7 +47,7 @@ def read(
     if not table_id or not isinstance(table_id, str):
         raise ValueError("table_id must be a non-empty string.")
 
-    reader = dr.DataReader()
+    reader = dr.get_data_reader()
     actual_fmt = reader._determine_format(table_id, format)
     category = reader._get_table_category(table_id, actual_fmt)
 
@@ -66,6 +69,113 @@ def read(
             columns=columns,
             format=format
         )
+
+
+def scan(
+    table_id: str,
+    symbols: Optional[Union[str, List[str]]] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    columns: Optional[Union[str, List[str]]] = None,
+    format: str = "auto",
+) -> pl.LazyFrame:
+    """
+    统一惰性扫描入口 (自动按 table_id 智能路由，返回未物化的 pl.LazyFrame)。
+    """
+    if not table_id or not isinstance(table_id, str):
+        raise ValueError("table_id must be a non-empty string.")
+
+    reader = dr.get_data_reader()
+    actual_fmt = reader._determine_format(table_id, format)
+    category = reader._get_table_category(table_id, actual_fmt)
+
+    if category == "fields":
+        return dr.scan_fields(
+            table_id=table_id,
+            symbols=symbols,
+            columns=columns,
+            format=format,
+        )
+    if category == "events":
+        return dr.scan_events(
+            table_id=table_id,
+            symbols=symbols,
+            start_date=start_date,
+            end_date=end_date,
+            columns=columns,
+            format=format,
+        )
+    return dr.scan_series(
+        table_id=table_id,
+        symbols=symbols,
+        start_date=start_date,
+        end_date=end_date,
+        columns=columns,
+        format=format,
+    )
+
+
+def read_matrix(
+    table_id: str,
+    fields: Union[str, List[str]],
+    symbols: Optional[Union[str, List[str]]] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    dtype: Any = np.float64,
+    fill_value: float = float("nan"),
+    order: Literal["C", "F"] = "C",
+    format: str = "auto",
+) -> MatrixData:
+    """
+    统一矩阵提取入口，返回时间×标的对齐的 MatrixData 容器（每字段独立 2D ndarray）。
+    """
+    if not table_id or not isinstance(table_id, str):
+        raise ValueError("table_id must be a non-empty string.")
+
+    return dr.read_matrix(
+        table_id=table_id,
+        fields=fields,
+        symbols=symbols,
+        start_date=start_date,
+        end_date=end_date,
+        dtype=dtype,
+        fill_value=fill_value,
+        order=order,
+        format=format,
+    )
+
+
+def read_events_as_matrix(
+    table_id: str,
+    fields: Union[str, List[str]],
+    dates: np.ndarray,
+    symbols: List[str],
+    *,
+    align_by: Literal["exact", "day"] = "day",
+    ffill: bool = True,
+    fill_value: float = float("nan"),
+    dtype: Any = np.float64,
+    order: Literal["C", "F"] = "C",
+    format: str = "auto",
+) -> MatrixData:
+    """
+    统一稀疏事件矩阵对齐入口，将事件表对齐到目标 (dates, symbols) 网格。
+    """
+    if not table_id or not isinstance(table_id, str):
+        raise ValueError("table_id must be a non-empty string.")
+
+    return dr.read_events_as_matrix(
+        table_id=table_id,
+        fields=fields,
+        dates=dates,
+        symbols=symbols,
+        align_by=align_by,
+        ffill=ffill,
+        fill_value=fill_value,
+        dtype=dtype,
+        order=order,
+        format=format,
+    )
 
 
 def write(

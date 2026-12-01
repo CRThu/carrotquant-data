@@ -126,3 +126,55 @@ def test_configure():
     with patch("cq.data.config.settings.Settings.configure") as mock_conf:
         python_api.configure("/tmp/test_config.yaml")
         assert mock_conf.called
+
+
+def test_top_level_scan_and_read_matrix_exports():
+    """测试 cq.data 顶层导出的 scan、read_matrix 与 MatrixData"""
+    import numpy as np
+
+    assert hasattr(cq.data, "scan")
+    assert hasattr(cq.data, "read_matrix")
+    assert hasattr(cq.data, "read_events_as_matrix")
+    assert hasattr(cq.data, "MatrixData")
+    assert hasattr(cq.data, "AdjustmentFactors")
+    assert hasattr(cq.data, "DataAdjuster")
+
+    mock_lf = pl.DataFrame({"timestamp": [1704067200000], "symbol": ["sh.600000"], "close": [10.5]}).lazy()
+    with patch("cq.data.service.data_reader.scan_series", return_value=mock_lf):
+        res_lf = cq.data.scan("ashare.kline.1d.raw.baostock", symbols="sh.600000")
+        assert isinstance(res_lf, pl.LazyFrame)
+        assert res_lf.collect().height == 1
+
+    mock_matrix = cq.data.MatrixData(
+        dates=np.array([1704067200000], dtype=np.int64),
+        symbols=["sh.600000"],
+        arrays={"close": np.array([[10.5]])},
+    )
+    with patch("cq.data.service.data_reader.read_matrix", return_value=mock_matrix):
+        res_mat = cq.data.read_matrix("ashare.kline.1d.raw.baostock", fields="close")
+        assert isinstance(res_mat, cq.data.MatrixData)
+        assert res_mat.shape == (1, 1)
+
+    with patch("cq.data.service.data_reader.read_events_as_matrix", return_value=mock_matrix):
+        res_ev = cq.data.read_events_as_matrix(
+            "ashare.adj_factor.baostock",
+            fields="back_adj_factor",
+            dates=np.array([1704067200000], dtype=np.int64),
+            symbols=["sh.600000"],
+        )
+        assert isinstance(res_ev, cq.data.MatrixData)
+        assert res_ev.shape == (1, 1)
+
+    with pytest.raises(ValueError, match="non-empty string"):
+        cq.data.scan("")
+
+    with pytest.raises(ValueError, match="non-empty string"):
+        cq.data.read_matrix("", fields="close")
+
+    with pytest.raises(ValueError, match="non-empty string"):
+        cq.data.read_events_as_matrix(
+            "",
+            fields="back_adj_factor",
+            dates=np.array([1704067200000], dtype=np.int64),
+            symbols=["sh.600000"],
+        )

@@ -4,10 +4,19 @@ tests/unit/test_data_adjuster.py
 单元测试：DataAdjuster 动态后复权引擎与七大核心边界防御测试。
 """
 
+import shutil
+import tempfile
+from pathlib import Path
+
+import numpy as np
 import polars as pl
 import pytest
 
-from cq.data.service.data_adjuster import DataAdjuster
+from cq.data.service.models import MatrixData
+from cq.data.service.data_adjuster import AdjustmentFactors, DataAdjuster
+from cq.data.service.data_reader import DataReader
+from cq.data.service.data_writer import DataWriter
+from cq.data.utils.time_utils import parse_date_to_ts, ts_to_iso
 
 
 class TestDataAdjusterEdgeCases:
@@ -294,4 +303,170 @@ class TestDataAdjusterEdgeCases:
         # 缺少时间字段直接返回
         df_no_time = pl.DataFrame({"symbol": ["sh.600000"], "close": [10.0]})
         assert DataAdjuster.adjust(df_no_time, df_factor_date)["close"].to_list() == [10.0]
+
+
+class TestAdjustmentFactorsAndMatrixAdjuster:
+    """测试 AdjustmentFactors 日频因子载体与 DataAdjuster 矩阵复权引擎。"""
+
+    @pytest.fixture
+    def temp_dir(self):
+        d = tempfile.mkdtemp(prefix="cq_test_adj_matrix_")
+        yield Path(d)
+        shutil.rmtree(d, ignore_errors=True)
+
+    def test_adjustment_factors_apply_inplace_and_copy(self):
+        """验证 inplace=False 保留原矩阵且非价格列零拷贝共享；inplace=True 原地修改。"""
+        d1 = parse_date_to_ts("2024-06-03")
+        d2 = parse_date_to_ts("2024-06-04")
+        # 构造含 1m 日内多 Bar 的时间轴
+        dates_1m = np.array(
+            [
+                d1 - 5 * 3600_000,
+                d1 - 4 * 3600_000,
+                d2 - 5 * 3600_000,
+            ],
+            dtype=np.int64,
+        )
+        daily_days = np.unique((dates_1m + 8 * 3600_000) // (86400 * 1000))
+        factors = AdjustmentFactors(
+            daily_days=daily_days,
+            symbols=["sh.600000", "sz.000001"],
+            daily_factors=np.array([[1.5, 1.0], [2.0, 1.2]], dtype=np.float64),
+        )
+        assert factors.shape == (2, 2)
+
+        raw_close = np.array([[10.0, 20.0], [10.2, 20.5], [11.0, 21.0]], dtype=np.float64)
+        raw_vol = np.array([[100.0, 200.0], [150.0, 250.0], [300.0, 400.0]], dtype=np.float64)
+        m_raw = MatrixData(
+            dates=dates_1m,
+            symbols=["sh.600000", "sz.000001"],
+            arrays={"close": raw_close, "volume": raw_vol},
+        )
+
+        # 1. inplace=False: 不污染原矩阵，volume 零拷贝共享
+        m_adj = factors.apply(m_raw, inplace=False)
+        assert m_adj is not m_raw
+        assert m_adj["volume"] is m_raw["volume"]
+        assert m_adj["close"] is not m_raw["close"]
+        assert m_raw["close"][:, 0].tolist() == [10.0, 10.2, 11.0]
+        assert m_adj["close"][:, 0].tolist() == pytest.approx([15.0, 15.3, 22.0])
+        assert m_adj["close"][:, 1].tolist() == pytest.approx([20.0, 20.5, 25.2])
+
+        # 2. apply_array 带自定义 out 缓冲区
+        out_buf = np.empty_like(raw_close)
+        res_arr = factors.apply_array(raw_close, dates_1m, out=out_buf)
+        assert res_arr is out_buf
+        assert out_buf[:, 0].tolist() == pytest.approx([15.0, 15.3, 22.0])
+
+        # 3. inplace=True: 原地乘回
+        m_in = factors.apply(m_raw, inplace=True)
+        assert m_in is m_raw
+        assert m_raw["close"][:, 0].tolist() == pytest.approx([15.0, 15.3, 22.0])
+
+    def test_adjustment_factors_validation_errors(self):
+        """验证日期未覆盖、标的不匹配与数组形状不匹配的显式报错。"""
+        d1 = parse_date_to_ts("2024-06-03")
+        d_uncovered = parse_date_to_ts("2024-06-10")
+        daily_days = np.unique((np.array([d1], dtype=np.int64) + 8 * 3600_000) // (86400 * 1000))
+        factors = AdjustmentFactors(
+            daily_days=daily_days,
+            symbols=["sh.600000"],
+            daily_factors=np.array([[1.5]], dtype=np.float64),
+        )
+
+        with pytest.raises(ValueError, match="not covered"):
+            factors.step_indices(np.array([d_uncovered], dtype=np.int64))
+
+        with pytest.raises(ValueError, match="symbols"):
+            factors.apply(
+                MatrixData(
+                    dates=np.array([d1], dtype=np.int64),
+                    symbols=["sz.000001"],
+                    arrays={"close": np.array([[10.0]])},
+                )
+            )
+
+        with pytest.raises(ValueError, match="does not match expected"):
+            factors.apply_array(np.array([[10.0, 20.0]]), np.array([d1], dtype=np.int64))
+
+    def test_load_factors_compresses_to_daily_and_sanitizes_invalid(self, temp_dir):
+        """验证 load_factors 对 1m 时间轴仅产出日频 (D, N) 矩阵，并清洗 <=0 非法因子为 1.0。"""
+        t1 = parse_date_to_ts("2024-06-03")
+        t2 = parse_date_to_ts("2024-06-04")
+        factor_table = "ashare.adj_factor.mock"
+
+        df_factor = pl.DataFrame(
+            {
+                "symbol": ["sh.600000", "sh.600000", "sz.000001"],
+                "timestamp": [t1, t2, t1],
+                "datetime": [ts_to_iso(t1), ts_to_iso(t2), ts_to_iso(t1)],
+                "back_adj_factor": [1.5, -2.0, 0.0],
+            }
+        )
+        DataWriter(data_dir=temp_dir).write(
+            table_id=factor_table,
+            df=df_factor,
+            category="events",
+            formats=["parquet"],
+            mode="overwrite",
+        )
+
+        dates_1m = np.array(
+            [
+                t1 + 10 * 3600_000,
+                t1 + 14 * 3600_000,
+                t2 + 10 * 3600_000,
+                t2 + 14 * 3600_000,
+            ],
+            dtype=np.int64,
+        )
+        reader = DataReader(data_dir=temp_dir)
+        factors = DataAdjuster.load_factors(
+            dates=dates_1m,
+            symbols=["sh.600000", "sz.000001"],
+            factor_table_id=factor_table,
+            reader=reader,
+        )
+        # 4 根 1m Bar 压缩为 2 个交易日
+        assert factors.shape == (2, 2)
+        assert factors.daily_factors[:, 0].tolist() == [1.5, 1.0]
+        assert factors.daily_factors[:, 1].tolist() == [1.0, 1.0]
+
+    def test_resolve_matrix_invalid_mode_and_missing_factor_id(self, temp_dir):
+        """验证 resolve_matrix 对非法 adj 模式与缺失 factor_table_id 显式报错。"""
+        reader = DataReader(data_dir=temp_dir)
+        with pytest.raises(ValueError, match="Unsupported adjustment mode"):
+            DataAdjuster.resolve_matrix(
+                kline_prefix="ashare.kline",
+                freq="1d",
+                kline_source="mock",
+                adj="pre",
+                reader=reader,
+            )
+
+        t1 = parse_date_to_ts("2024-06-03")
+        DataWriter(data_dir=temp_dir).write(
+            table_id="ashare.kline.1d.raw.mock",
+            df=pl.DataFrame(
+                {
+                    "symbol": ["sh.600000"],
+                    "timestamp": [t1],
+                    "datetime": [ts_to_iso(t1)],
+                    "close": [10.0],
+                }
+            ),
+            category="timeseries",
+            formats=["parquet"],
+            mode="overwrite",
+        )
+        with pytest.raises(ValueError, match="factor_table_id is required"):
+            DataAdjuster.resolve_matrix(
+                kline_prefix="ashare.kline",
+                freq="1d",
+                kline_source="mock",
+                factor_table_id=None,
+                fields="close",
+                adj="adj",
+                reader=reader,
+            )
 

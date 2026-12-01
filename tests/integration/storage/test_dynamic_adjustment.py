@@ -281,3 +281,121 @@ def test_end_to_end_static_adj_precedence(populated_kline_and_factor_storage, te
     assert not df_res.is_empty()
     assert df_res["close"].to_list() == [99.0]
 
+
+def test_end_to_end_matrix_adjustment_1d_1m_and_aetf(populated_kline_and_factor_storage, temp_data_dir):
+    """端到端验证：ashare/aetf get_matrix(adj='adj') 在 1d、1m 跨源以及 factor 复用上的全链路"""
+    import numpy as np
+
+    data_dir = str(temp_data_dir)
+    meta_mgr = MetadataManager(data_dir)
+    storage_pq_ts = StorageFactory.get_storage("parquet", data_dir=data_dir, category="timeseries")
+    storage_pq_ev = StorageFactory.get_storage("parquet", data_dir=data_dir, category="event")
+
+    # 1. A 股 1d 动态后复权矩阵（跨年历史 1.2 -> 1.5，次新股 sh.688001 保底 1.0）
+    m_1d = cq.data.ashare.kline.get_matrix(
+        fields=["open", "close", "volume"],
+        freq="1d",
+        adj="adj",
+        symbols=["sh.600000", "sz.000001", "sh.688001"],
+        source="baostock",
+        start_date="2024-06-01",
+        end_date="2024-06-05",
+    )
+    assert m_1d.shape == (2, 3)
+    assert m_1d.symbols == ["sh.600000", "sh.688001", "sz.000001"]
+    # sh.600000: 2024-06-01 close=10.0*1.2=12.0; 2024-06-05 close=10.4*1.5=15.6
+    assert m_1d["close"][0, 0] == pytest.approx(12.0)
+    assert m_1d["close"][1, 0] == pytest.approx(15.6)
+    # sh.688001 (idx=1): 2024-06-05 close=50.0*1.0=50.0
+    assert m_1d["close"][1, 1] == pytest.approx(50.0)
+    # sz.000001 (idx=2): 2024-06-05 close=20.0*2.0=40.0
+    assert m_1d["close"][1, 2] == pytest.approx(40.0)
+    # volume 保持物理原样
+    assert m_1d["volume"][1, 0] == pytest.approx(1200.0)
+
+    # 2. A 股 1m (TDX) 自动回退到 Baostock 日频因子复用
+    m_1m_raw = cq.data.ashare.kline.get_matrix(
+        fields=["close", "volume"],
+        freq="1m",
+        adj="raw",
+        symbols="sh.600000",
+        source="tdx",
+        start_date="2024-06-01",
+        end_date="2024-06-05",
+    )
+    m_1m_adj = cq.data.ashare.kline.get_matrix(
+        fields=["close", "volume"],
+        freq="1m",
+        adj="adj",
+        symbols="sh.600000",
+        source="tdx",
+        start_date="2024-06-01",
+        end_date="2024-06-05",
+    )
+    factors = cq.data.DataAdjuster.load_factors(
+        dates=m_1m_raw.dates,
+        symbols=m_1m_raw.symbols,
+        factor_table_id="ashare.adj_factor.baostock",
+    )
+    m_reused = factors.apply(m_1m_raw, inplace=False)
+    assert np.allclose(m_1m_adj["close"], m_reused["close"])
+    assert m_1m_adj["volume"][:, 0].tolist() == m_1m_raw["volume"][:, 0].tolist()
+
+    # 3. 写入 ETF 1d 行情与因子，验证 aetf.kline.get_matrix(adj='adj') 对称行为
+    etf_kline = pl.DataFrame({
+        "symbol": ["sh.510300", "sh.510300"],
+        "datetime": ["2024-06-03T15:00:00.000+08:00", "2024-06-04T15:00:00.000+08:00"],
+        "timestamp": [1717398000000, 1717484400000],
+        "open": [3.5, 3.6],
+        "close": [3.55, 3.65],
+        "volume": [10000.0, 12000.0],
+    })
+    storage_pq_ts.write_series("aetf.kline.1d.raw.stockdb", etf_kline)
+    storage_pq_ts.finalize("aetf.kline.1d.raw.stockdb")
+    meta_mgr.save("aetf.kline.1d.raw.stockdb", "parquet", {
+        "version": 1,
+        "table_id": "aetf.kline.1d.raw.stockdb",
+        "category": "timeseries",
+        "format": "parquet",
+        "schema": {
+            "symbol": "String", "datetime": "String", "timestamp": "Int64",
+            "open": "Float64", "close": "Float64", "volume": "Float64",
+        },
+        "statistics": {
+            "start_datetime": "2024-06-03T15:00:00.000+08:00",
+            "end_datetime": "2024-06-04T15:00:00.000+08:00",
+            "total_rows": 2,
+        },
+    })
+
+    etf_factor = pl.DataFrame({
+        "symbol": ["sh.510300"],
+        "datetime": ["2024-06-04T15:00:00.000+08:00"],
+        "timestamp": [1717484400000],
+        "back_adj_factor": [1.1],
+    })
+    storage_pq_ev.write_event("aetf.adj_factor.stockdb", etf_factor)
+    storage_pq_ev.finalize("aetf.adj_factor.stockdb")
+    meta_mgr.save("aetf.adj_factor.stockdb", "parquet", {
+        "version": 1,
+        "table_id": "aetf.adj_factor.stockdb",
+        "category": "event",
+        "format": "parquet",
+        "schema": {"symbol": "String", "datetime": "String", "timestamp": "Int64", "back_adj_factor": "Float64"},
+        "statistics": {
+            "start_datetime": "2024-06-04T15:00:00.000+08:00",
+            "end_datetime": "2024-06-04T15:00:00.000+08:00",
+            "total_rows": 1,
+        },
+    })
+
+    m_etf = cq.data.aetf.kline.get_matrix(
+        fields=["open", "close", "volume"],
+        freq="1d",
+        adj="adj",
+        symbols="sh.510300",
+        source="stockdb",
+    )
+    assert m_etf["close"][:, 0].tolist() == pytest.approx([3.55, 3.65 * 1.1])
+    assert m_etf["volume"][:, 0].tolist() == [10000.0, 12000.0]
+

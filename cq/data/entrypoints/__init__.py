@@ -5,7 +5,13 @@ cqdata/entrypoints/__init__.py
 """
 
 from cq.data.entrypoints.python_api import (
+    AdjustmentFactors,
+    DataAdjuster,
+    MatrixData,
     read,
+    read_events_as_matrix,
+    read_matrix,
+    scan,
     write,
     register_provider,
     register_table,
@@ -27,7 +33,13 @@ from cq.data.entrypoints.accessors import (
 )
 
 __all__ = [
+    "AdjustmentFactors",
+    "DataAdjuster",
+    "MatrixData",
     "read",
+    "read_events_as_matrix",
+    "read_matrix",
+    "scan",
     "write",
     "register_provider",
     "register_table",
