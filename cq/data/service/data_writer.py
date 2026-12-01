@@ -19,6 +19,8 @@ from cq.data.storage.storage_factory import StorageFactory
 from cq.data.utils.time_utils import ts_to_iso, parse_date_to_ts
 from cq.data.provider.base import VALID_CATEGORIES
 from cq.data.provider.data_cleaner import DataCleaner
+from cq.data.provider.provider_manager import ProviderManager
+from cq.data.storage.metadata import _UNSET
 
 
 class DataWriter:
@@ -123,6 +125,7 @@ class DataWriter:
         mode: str = "append",
         sort_keys: Optional[List[str]] = None,
         partition: Optional[str] = None,
+        attrs: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         写入数据至指定的本地数据表
@@ -193,7 +196,7 @@ class DataWriter:
             storage.finalize(table_id, mode=mode, sort_keys=sort_keys if resolved_category in ("events", "fields") else None)
 
             # 更新 metadata.json
-            self._update_metadata(table_id, fmt, storage, normalized_df, resolved_category)
+            self._update_metadata(table_id, fmt, storage, normalized_df, resolved_category, attrs=attrs)
 
         logger.info(f"[+] Successfully written {len(normalized_df)} rows to table '{table_id}' ({target_formats}).")
         return {
@@ -210,9 +213,18 @@ class DataWriter:
         format: str,
         storage: Any,
         df: pl.DataFrame,
-        category: str
+        category: str,
+        attrs: Optional[Dict[str, Any]] = None,
     ):
         """物理巡检并原子化保存 metadata.json"""
+        resolved_attrs: Any = _UNSET
+        if attrs is not None:
+            resolved_attrs = attrs
+        else:
+            spec = ProviderManager.get_table_spec(table_id)
+            if spec is not None and spec.attrs:
+                resolved_attrs = dict(spec.attrs)
+
         refresh_metadata_from_storage(
             self.data_dir,
             table_id,
@@ -222,6 +234,7 @@ class DataWriter:
             df_hint=df,
             meta_mgr=self.meta_mgr,
             provider=None,
+            attrs=resolved_attrs,
         )
 
 
@@ -233,7 +246,8 @@ def write(
     mode: str = "append",
     sort_keys: Optional[List[str]] = None,
     partition: Optional[str] = None,
-    data_dir: Optional[Union[str, Path]] = None
+    data_dir: Optional[Union[str, Path]] = None,
+    attrs: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     写入数据至指定数据表的快捷函数
@@ -247,6 +261,7 @@ def write(
         sort_keys: 事件表排序字段
         partition: 分区策略 ('year', 'month', 'auto')
         data_dir: 自定义数据存储根目录
+        attrs: 可选数据集结构化属性字典
     """
 
     writer = DataWriter(data_dir=data_dir)
@@ -257,5 +272,6 @@ def write(
         formats=formats,
         mode=mode,
         sort_keys=sort_keys,
-        partition=partition
+        partition=partition,
+        attrs=attrs,
     )

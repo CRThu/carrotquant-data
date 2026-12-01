@@ -41,9 +41,14 @@ import cq.data
 | | `cq.data.ashare.kline.supported_sources` | 自省探查具体表支持的数据源列表 (如 `['baostock', 'stockdb', 'tdx']`) |
 | | `cq.data.ashare.kline.supported_formats` | 自省探查支持的物理存储格式列表 (`['parquet', 'csv']`) |
 | **数据切片与探查** | `cq.data.read()` | 统一切片读取金融数据（自动按 `table_id` 智能路由，支持自定义表） |
-| | `cq.data.write()` | 统一写入/导入数据至本地（支持时序/事件表，自动生成/更新元数据） |
+| | `cq.data.scan()` | 统一惰性扫描入口（返回未物化的 `pl.LazyFrame`，支持流式计算图拼接） |
+| | `cq.data.read_matrix()` | 提取时间×标的对齐的 `MatrixData` 矩阵容器（支持 `float32`/`float64`、`C`/`F` 连续） |
+| | `cq.data.read_events_as_matrix()` | 将稀疏事件表对齐投影到目标 `(dates, symbols)` 网格，支持按日与 `ffill` |
+| | `cq.data.AdjustmentFactors` | 日频后复权因子载体（跨 1d/5m/1m 通用映射与 `inplace` 控制） |
+| | `cq.data.DataAdjuster` | 动态后复权计算引擎（支持 DataFrame、日频因子加载与 `resolve_matrix`） |
+| | `cq.data.write()` | 统一写入/导入数据至本地（支持时序/事件表，自动生成/更新元数据，支持 `attrs`） |
 | | `cq.data.register_provider()` | 注册自定义数据源 Provider 驱动扩展 |
-| | `cq.data.register_table()` | 声明自定义 Provider 支持的数据表元信息（装饰器） |
+| | `cq.data.register_table()` | 声明自定义 Provider 支持的数据表元信息与维度属性（`market`/`domain`/`freq`/`adj`） |
 | | `cq.data.list_sources()` | 列出系统当前已注册/支持的所有数据源驱动名称清单 |
 | | `cq.data.list_tables()` | 列出本地所有已存在的数据表及其 `category` 分类 |
 | | `cq.data.list_formats()` | 查询某数据表在本地已有的存储格式 (`parquet`, `csv`) |
@@ -280,6 +285,58 @@ df = cq.data.read(
 
 ---
 
+#### 3.2.1b `cq.data.scan()`、`cq.data.read_matrix()` 与 `cq.data.read_events_as_matrix()`
+
+面向向量化计算、因子研究与回测引擎的高性能惰性扫描与对齐矩阵接口（底层契约定义见 `cq.data.service.protocols` 与 `cq.data.service.models`）：
+
+```python
+import numpy as np
+import cq.data
+
+# 1. 惰性扫描：返回未物化的 pl.LazyFrame，可拼接表达式后流式收集
+lf = cq.data.scan(
+    "ashare.kline.1d.raw.baostock",
+    symbols=["sh.600000"],
+    columns=["symbol", "timestamp", "close"],
+)
+
+# 2. 提取时间×标的对齐的 2D 数值矩阵 (MatrixData)
+m_raw = cq.data.read_matrix(
+    "ashare.kline.1d.raw.baostock",
+    fields=["open", "high", "low", "close", "volume"],
+    symbols=["sh.600000", "sz.000001"],
+    start_date="2024-01-01",
+    end_date="2024-06-30",
+    dtype=np.float64,
+    order="C",
+)
+close_2d = m_raw["close"]          # shape: (T, N)
+tensor_3d = m_raw.to_numpy()       # shape: (T, N, F)
+
+# 3. 将稀疏事件表投影对齐到目标 (dates, symbols) 网格
+m_ev = cq.data.read_events_as_matrix(
+    "ashare.adj_factor.baostock",
+    fields="back_adj_factor",
+    dates=m_raw.dates,
+    symbols=m_raw.symbols,
+    align_by="day",
+    ffill=True,
+    fill_value=1.0,
+)
+
+# 4. OOP 矩阵快捷读取与日频复权因子复用 (1d/5m/1m 通用)
+m_adj = cq.data.ashare.kline.get_matrix(freq="1m", adj="adj", symbols="sh.600000", source="tdx")
+
+factors = cq.data.DataAdjuster.load_factors(
+    dates=m_raw.dates,
+    symbols=m_raw.symbols,
+    factor_table_id="ashare.adj_factor.baostock",
+)
+m_post = factors.apply(m_raw, inplace=False)  # 不破坏 m_raw，非价格列零拷贝共享
+```
+
+---
+
 #### 3.2.2 `cq.data.write()`
 
 统一数据写入与外部数据导入接口。将外部 Polars DataFrame 规范化写入本地物理存储（Parquet / CSV）并自动生成/原子化更新 `metadata.json`。
@@ -323,8 +380,8 @@ import cq.data
 from cq.data.provider.base import BaseProvider
 
 @cq.data.register_provider("my_source", name="我的数据源", description="自定义行情与板块数据源")
-@cq.data.register_table("custom.kline.1d", category="timeseries", name="自定义日线")
-@cq.data.register_table("custom.board", category="fields", sort_keys=["board_code", "symbol"], name="自定义板块")
+@cq.data.register_table("custom.kline.1d", category="timeseries", market="custom", domain="kline", freq="1d", adj="raw", name="自定义日线")
+@cq.data.register_table("custom.board", category="fields", sort_keys=["board_code", "symbol"], market="custom", domain="board", name="自定义板块")
 class MyCustomProvider(BaseProvider):
     # 实现 fetch 与 get_all_symbols（表元信息由注册器自动托管）
     ...

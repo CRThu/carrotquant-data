@@ -12,8 +12,9 @@ from cq.data.entrypoints.accessors.base import _BaseTable
 
 class AIndexKline(_BaseTable):
     """A 股指数 K 线快捷访问类 (指数固定 raw 无复权)"""
-    _PREFIX = "aindex.kline"
-    _FALLBACK_SOURCE = "baostock"
+
+    _MARKET = "aindex"
+    _DOMAIN = "kline"
 
     def get(
         self,
@@ -23,7 +24,7 @@ class AIndexKline(_BaseTable):
         end_date: Optional[str] = None,
         columns: Optional[Union[str, List[str]]] = None,
         source: Optional[str] = None,
-        format: Optional[str] = None
+        format: Optional[str] = None,
     ) -> pl.DataFrame:
         """
         读取 A 股指数 K 线数据 (指数无复权，固定 raw)。
@@ -41,14 +42,20 @@ class AIndexKline(_BaseTable):
             pl.DataFrame
         """
         resolved_source, resolved_format = self._resolve_source_format(source, format)
-        table_id = f"{self._PREFIX}.{freq}.raw.{resolved_source}"
+        table_id = self._resolve_table_by_attrs(
+            source=resolved_source,
+            market=self._MARKET,
+            domain=self._DOMAIN,
+            freq=freq,
+            adj="raw",
+        )
         return self._read_table(
             table_id=table_id,
             symbols=symbols,
             start_date=start_date,
             end_date=end_date,
             columns=columns,
-            format=resolved_format
+            format=resolved_format,
         )
 
 

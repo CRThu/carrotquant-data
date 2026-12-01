@@ -1,5 +1,5 @@
 import abc
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Tuple
 
 import polars as pl
@@ -26,6 +26,7 @@ class TableSpec:
     sort_keys: Tuple[str, ...] = ("timestamp", "symbol")
     name: str = ""
     description: str = ""
+    attrs: Dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.category not in VALID_CATEGORIES:

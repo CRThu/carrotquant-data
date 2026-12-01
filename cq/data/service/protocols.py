@@ -44,6 +44,14 @@ class MetadataReaderProtocol(Protocol):
         """获取指定表的物理记录总行数。"""
         ...
 
+    def get_attrs(self, table_id: str, format: str = "auto") -> Dict[str, Any]:
+        """获取指定表的结构化数据集属性字典 (attrs)。"""
+        ...
+
+    def find_tables(self, format: str = "auto", **attrs: Any) -> List[str]:
+        """按结构化 attrs 子集检索本地已存储的数据表 ID 列表。"""
+        ...
+
 
 @runtime_checkable
 class DataReaderProtocol(Protocol):

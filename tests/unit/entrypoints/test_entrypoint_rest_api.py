@@ -334,7 +334,7 @@ def test_dynamic_market_data_built_in_kline_with_adj():
         data = response.json()
         assert data["market"] == "ashare"
         assert data["category"] == "kline"
-        assert data["resolved_table_id"] == "ashare.kline.1d.adj.tdx"
+        assert data["resolved_table_id"] == "ashare.kline.1d.raw.tdx"
         assert data["total"] == 2
         assert data["count"] == 2
         assert data["columns"] == ["timestamp", "symbol", "open", "close", "volume"]

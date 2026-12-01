@@ -179,8 +179,8 @@ LivingRuntime & StreamRunner (异步多流调度协调器)
 - **`SyncManager`**: 离线同步总调度器。**增量更新零篡改原则**：增量同步严格继承既有分区结构（优先继承 `metadata.json`，次之探测物理布局 `year=*` 或 `year=*/month=*`），严禁强制篡改；仅在**全新表初次全量同步**且未显式指定时，按频度推导分区（1m 推荐月度分区，1d 推荐年度分区）。
 - **`SyncProgressTracker` / `SyncBroadcaster`**: 任务状态机与异步广播单例，跨线程向 Web 客户端分发 `snapshot` 快照与 `progress` 增量推流，前端零 `setInterval` 轮询。
 - **`DataWriter`**: 统一外部数据写入服务，负责外部 DataFrame 标准化、补齐 `timestamp` 与 ISO `datetime`、多格式持久化与原子化元数据生成。
-- **`DataReader` / `MetadataReader`**: 切片读取与元数据探查。在 Parquet 模式下构建极简 Hive 模式，直接利用 Polars 全流式 `pl.scan_parquet` 计算图，依托底层 Rust 引擎自动执行谓词下推与列投影下推，实现超低内存大规模切片读取。
-- **`DataAdjuster`**: 动态后复权计算引擎，基于 Polars 向量化实现 `[symbol, date]` 跨频与跨年份 Asof Join，具备历史截断前向填充与次新股 1.0 保底防御。
+- **`DataReader` / `MetadataReader`**: 切片读取与元数据探查（抽象契约定义于 `service/protocols.py`、`service/models.py`）。支持 `scan_*` 惰性扫描、`read_matrix`（`searchsorted` 预分配直填 `MatrixData`）与 `read_events_as_matrix` 事件对齐；`MetadataReader` 支持基于 `metadata.json["attrs"]` 的 `get_attrs` 与 `find_tables` 数据集识别。
+- **`DataAdjuster` / `AdjustmentFactors`**: 统一后复权计算引擎，支持 Polars `DataFrame`（`adjust`）与日频因子载体 `AdjustmentFactors`（`load_factors` / `resolve_matrix`，跨 1d/5m/1m 复用、非法 `<=0` 清洗与 `1.0` 保底）。
 - **`TaskPlanner`**: 根据各格式水位线（保守交集）规划前向补全与后向拓展区间。
 - **`MetadataManager`**: 负责 `metadata.json` 原子化读写（`.tmp` -> `os.replace` -> `fsync`）与显式生成（`MetadataManager.generate`）；`metadata.json` 包含 `"provider"` 字段（`null` 表示静态/外部表，不参与 `sync` 更新；未注册或不匹配的 `provider` 在 `sync` 时记录警告并跳过）。
 - **表目录扫描与挂载 (`storage/resolver.py`)**: 优先采信 `metadata.json` 中的 `table_id`、`format` 与 `provider`；`mounts` 只读挂载目录严格要求存在 `metadata.json`；同目录或跨 `mounts` 发现重复表时记录警告并优先使用首个/主库目录。
@@ -282,7 +282,7 @@ data/
 
 ### 6.3 元数据规范 (metadata.json)
 
-每个表及格式维护独立的 `metadata.json`，包含顶层显式版本号 `"version": 1`、`table_id`、`category`（`"timeseries"` / `"events"` / `"fields"`）、`format`、`schema` 与 `statistics`：
+每个表及格式维护独立的 `metadata.json`，包含顶层显式版本号 `"version": 1`、`table_id`、`category`（`"timeseries"` / `"events"` / `"fields"`）、`format`、`schema`、`statistics` 与可选的结构化数据集属性 `"attrs"`（`market`, `domain`, `freq`, `adj` 等）：
 - **外层目录解耦与重复表校验**：读取与表发现优先以 `metadata.json` 中的 `table_id` 与 `format` 为准（外层目录名可带 `.{format}` 后缀、无后缀或使用自定义别名）；同一数据目录下若出现多个非隐藏（非 `.` 开头）子目录声明相同 `(table_id, format)`，系统立即抛出 `ValueError` 提示冲突；
 - `statistics.updated_at` 为数据成功刷盘时的系统 ISO8601 时间戳（如 `"2026-11-24T16:25:00.000+08:00"`）；
 - `events` 与 `fields` 表不包含 `symbol_count` 和 `time_steps` 字段，巡检时跳过大文件扫描；

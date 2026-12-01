@@ -44,12 +44,12 @@ from cq.data.utils.time_utils import ts_to_str
     name="通达信",
     description="通达信本地 vipdoc 与在线 TCP 多周期行情数据源",
 )
-@register_table("ashare.kline.1d.raw", category="timeseries", name="A股日线 (不复权)", description="本地 vipdoc 或在线日线数据")
-@register_table("ashare.kline.5m.raw", category="timeseries", name="A股5分钟 (不复权)", description="本地 vipdoc 或在线 5 分钟线数据")
-@register_table("ashare.kline.1m.raw", category="timeseries", name="A股1分钟 (不复权)", description="本地 vipdoc 或在线 1 分钟超高频数据")
-@register_table("aindex.kline.1d.raw", category="timeseries", name="指数日线 (不复权)", description="大盘与主要指数日线数据")
-@register_table("aindex.kline.5m.raw", category="timeseries", name="指数5分钟 (不复权)", description="大盘与主要指数 5 分钟线数据")
-@register_table("aindex.kline.1m.raw", category="timeseries", name="指数1分钟 (不复权)", description="大盘与主要指数 1 分钟线数据")
+@register_table("ashare.kline.1d.raw", category="timeseries", market="ashare", domain="kline", freq="1d", adj="raw", name="A股日线 (不复权)", description="本地 vipdoc 或在线日线数据")
+@register_table("ashare.kline.5m.raw", category="timeseries", market="ashare", domain="kline", freq="5m", adj="raw", name="A股5分钟 (不复权)", description="本地 vipdoc 或在线 5 分钟线数据")
+@register_table("ashare.kline.1m.raw", category="timeseries", market="ashare", domain="kline", freq="1m", adj="raw", name="A股1分钟 (不复权)", description="本地 vipdoc 或在线 1 分钟超高频数据")
+@register_table("aindex.kline.1d.raw", category="timeseries", market="aindex", domain="kline", freq="1d", adj="raw", name="指数日线 (不复权)", description="大盘与主要指数日线数据")
+@register_table("aindex.kline.5m.raw", category="timeseries", market="aindex", domain="kline", freq="5m", adj="raw", name="指数5分钟 (不复权)", description="大盘与主要指数 5 分钟线数据")
+@register_table("aindex.kline.1m.raw", category="timeseries", market="aindex", domain="kline", freq="1m", adj="raw", name="指数1分钟 (不复权)", description="大盘与主要指数 1 分钟线数据")
 class TDXProvider(BaseProvider):
     """通达信数据源驱动，支持 local (vipdoc) 和 online (tdxpy TCP) 两种模式。"""
 

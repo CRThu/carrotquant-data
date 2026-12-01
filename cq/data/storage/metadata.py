@@ -180,6 +180,7 @@ def refresh_metadata_from_storage(
     meta_mgr: Any = None,
     format_suffix: bool = True,
     provider: Any = _UNSET,
+    attrs: Any = _UNSET,
 ) -> Optional[Dict[str, Any]]:
     """巡检 Storage 实际落盘状态并原子化刷新 metadata.json；无数据时跳过写盘并返回 None。"""
     base = Path(base_dir)
@@ -235,7 +236,12 @@ def refresh_metadata_from_storage(
     else:
         resolved_provider = provider
 
-    metadata = {
+    if attrs is _UNSET:
+        resolved_attrs = old_meta.get("attrs") if old_meta and isinstance(old_meta.get("attrs"), dict) else None
+    else:
+        resolved_attrs = dict(attrs) if attrs else None
+
+    metadata: Dict[str, Any] = {
         "table_id": table_id,
         "provider": resolved_provider,
         "category": category,
@@ -245,6 +251,8 @@ def refresh_metadata_from_storage(
         "schema": schema_dict,
         "statistics": stats,
     }
+    if resolved_attrs:
+        metadata["attrs"] = resolved_attrs
     if meta_mgr is not None:
         meta_mgr.save(table_id, fmt, metadata)
     else:

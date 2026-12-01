@@ -5,6 +5,31 @@ from cq.data.config import settings
 from cq.data.provider.base import BaseProvider, SourceSpec, TableSpec, VALID_CATEGORIES
 
 
+def _build_table_attrs(
+    *,
+    attrs: Optional[Dict[str, Any]] = None,
+    market: Optional[str] = None,
+    domain: Optional[str] = None,
+    freq: Optional[str] = None,
+    adj: Optional[str] = None,
+    extra_attrs: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """合并并清洗数据表结构化属性字典（剔除 None 值）。"""
+    merged: Dict[str, Any] = {}
+    if attrs:
+        for k, v in attrs.items():
+            if v is not None:
+                merged[k] = v
+    for k, v in (("market", market), ("domain", domain), ("freq", freq), ("adj", adj)):
+        if v is not None:
+            merged[k] = v
+    if extra_attrs:
+        for k, v in extra_attrs.items():
+            if v is not None:
+                merged[k] = v
+    return merged
+
+
 def _normalize_table_spec(source: str, entry: Union[TableSpec, Dict[str, Any], str]) -> TableSpec:
     """将装饰器传入的多种表定义格式统一归一化为 TableSpec。"""
     if isinstance(entry, TableSpec):
@@ -17,6 +42,7 @@ def _normalize_table_spec(source: str, entry: Union[TableSpec, Dict[str, Any], s
             sort_keys=entry.sort_keys,
             name=entry.name,
             description=entry.description,
+            attrs=dict(entry.attrs),
         )
 
     if isinstance(entry, str):
@@ -43,6 +69,14 @@ def _normalize_table_spec(source: str, entry: Union[TableSpec, Dict[str, Any], s
         raw_sort = entry.get("sort_keys")
         sort_keys: Tuple[str, ...] = tuple(raw_sort) if raw_sort is not None else default_sort
         description = str(entry.get("description") or entry.get("desc") or "")
+        spec_attrs = _build_table_attrs(
+            attrs=entry.get("attrs"),
+            market=entry.get("market"),
+            domain=entry.get("domain"),
+            freq=entry.get("freq"),
+            adj=entry.get("adj"),
+            extra_attrs=entry.get("extra_attrs"),
+        )
         return TableSpec(
             table_id=table_id,
             category=category,
@@ -50,6 +84,7 @@ def _normalize_table_spec(source: str, entry: Union[TableSpec, Dict[str, Any], s
             sort_keys=sort_keys,
             name=str(entry.get("name", "")),
             description=description,
+            attrs=spec_attrs,
         )
 
     raise TypeError(f"Unsupported table spec entry type: {type(entry).__name__}")
@@ -63,12 +98,26 @@ def register_table(
     name: str = "",
     description: str = "",
     desc: str = "",
+    market: Optional[str] = None,
+    domain: Optional[str] = None,
+    freq: Optional[str] = None,
+    adj: Optional[str] = None,
+    attrs: Optional[Dict[str, Any]] = None,
+    **extra_attrs: Any,
 ) -> Callable[[Type[BaseProvider]], Type[BaseProvider]]:
     """
-    类装饰器：为离线 Provider 声明单张支持的数据表。
+    类装饰器：为离线 Provider 声明单张支持的数据表及结构化识别属性。
     需配合顶层 @register_provider(...) 使用；支持在同一个类上叠加多行 @register_table(...)。
     """
     resolved_desc = description or desc
+    resolved_attrs = _build_table_attrs(
+        attrs=attrs,
+        market=market,
+        domain=domain,
+        freq=freq,
+        adj=adj,
+        extra_attrs=extra_attrs or None,
+    )
 
     def decorator(provider_cls: Type[BaseProvider]) -> Type[BaseProvider]:
         pending = provider_cls.__dict__.get("_PENDING_TABLES")
@@ -84,6 +133,7 @@ def register_table(
                 "sort_keys": list(sort_keys) if sort_keys is not None else None,
                 "name": name,
                 "description": resolved_desc,
+                "attrs": resolved_attrs,
             },
         )
         return provider_cls
@@ -256,6 +306,48 @@ class ProviderManager:
             if spec.table_id.startswith(prefix + ".") or spec.table_id == prefix
         }
         return sorted(matching_sources)
+
+    @classmethod
+    def find_tables(
+        cls,
+        *,
+        source: Optional[str] = None,
+        category: Optional[str] = None,
+        **attrs: Any,
+    ) -> List[TableSpec]:
+        """按 source、category 及结构化 attrs 子集检索匹配的已注册 TableSpec 列表。"""
+        results: List[TableSpec] = []
+        for spec in cls._table_specs.values():
+            if source is not None and spec.source != source:
+                continue
+            if category is not None and spec.category != category:
+                continue
+            if any(spec.attrs.get(k) != v for k, v in attrs.items() if v is not None):
+                continue
+            results.append(spec)
+        return results
+
+    @classmethod
+    def resolve_table_id(
+        cls,
+        *,
+        source: Optional[str] = None,
+        category: Optional[str] = None,
+        **attrs: Any,
+    ) -> str:
+        """按结构化维度精确解析唯一 table_id；无匹配或存在多个候选时显式抛出 ValueError。"""
+        matches = cls.find_tables(source=source, category=category, **attrs)
+        if not matches:
+            raise ValueError(
+                f"No registered table matches source={source!r}, category={category!r}, attrs={attrs!r}."
+            )
+        if len(matches) > 1:
+            candidates = [m.table_id for m in matches]
+            raise ValueError(
+                f"Ambiguous table query (source={source!r}, category={category!r}, attrs={attrs!r}); "
+                f"candidates: {candidates}."
+            )
+        return matches[0].table_id
 
 
 register_provider = ProviderManager.register_provider

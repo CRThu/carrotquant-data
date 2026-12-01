@@ -537,13 +537,24 @@ def api_dynamic_market_data(
                     call_args = {k: v for k, v in candidate_args.items() if k in sig.parameters}
                 df = tbl_accessor.get(**call_args)
 
-                prefix = getattr(tbl_accessor, "_PREFIX", f"{mkt_name}.{cat_name}")
-                eff_source = source or getattr(tbl_accessor, "source", "unknown")
+                eff_source = source or tbl_accessor.source
                 if cat_name == "kline":
                     eff_adj = adj if ("adj" in sig.parameters) else "raw"
-                    resolved_table_id = f"{prefix}.{freq}.{eff_adj}.{eff_source}"
+                    try:
+                        resolved_table_id = tbl_accessor._resolve_table_by_attrs(
+                            source=eff_source,
+                            freq=freq,
+                            adj=eff_adj,
+                        )
+                    except ValueError:
+                        # 动态复权场景下若无静态 adj 表，记录实际读取的 raw 表 ID
+                        resolved_table_id = tbl_accessor._resolve_table_by_attrs(
+                            source=eff_source,
+                            freq=freq,
+                            adj="raw",
+                        )
                 else:
-                    resolved_table_id = f"{prefix}.{eff_source}"
+                    resolved_table_id = tbl_accessor._resolve_table_by_attrs(source=eff_source)
 
         # 2. 若未命中访问器，在本地物理存储的 list_tables() 中进行检索与动态路由 (支持外部导入表)
         if df is None:

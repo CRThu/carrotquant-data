@@ -66,10 +66,10 @@ from cq.data.utils.time_utils import ts_to_str
     name="东方财富",
     description="东方财富概念/行业板块成分股、龙虎榜与机构交易数据源",
 )
-@register_table("ashare.concept", category="fields", sort_keys=["board_code", "board_name", "symbol"], name="概念板块成分", description="概念板块代码与成分股映射")
-@register_table("ashare.industry", category="fields", sort_keys=["board_code", "board_name", "symbol"], name="行业板块成分", description="行业板块成分股映射")
-@register_table("ashare.dragon_tiger", category="events", name="龙虎榜每日明细", description="机构与营业部每日上榜明细")
-@register_table("ashare.inst_trade", category="events", name="机构交易明细", description="机构席位买卖交易明细")
+@register_table("ashare.concept", category="fields", sort_keys=["board_code", "board_name", "symbol"], market="ashare", domain="concept", name="概念板块成分", description="概念板块代码与成分股映射")
+@register_table("ashare.industry", category="fields", sort_keys=["board_code", "board_name", "symbol"], market="ashare", domain="industry", name="行业板块成分", description="行业板块成分股映射")
+@register_table("ashare.dragon_tiger", category="events", market="ashare", domain="dragon_tiger", name="龙虎榜每日明细", description="机构与营业部每日上榜明细")
+@register_table("ashare.inst_trade", category="events", market="ashare", domain="inst_trade", name="机构交易明细", description="机构席位买卖交易明细")
 class EastMoneyProvider(BaseProvider):
     """东财数据源驱动，对接 push2 / datacenter-web 接口。"""
 

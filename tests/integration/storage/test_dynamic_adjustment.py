@@ -4,6 +4,7 @@ tests/integration/test_dynamic_adjustment.py
 集成测试：动态后复权全链路端到端验证 (跨年份存储、历史截断继承、高频分钟线与跨源组装)。
 """
 
+import numpy as np
 import polars as pl
 import pytest
 from pathlib import Path
@@ -284,8 +285,6 @@ def test_end_to_end_static_adj_precedence(populated_kline_and_factor_storage, te
 
 def test_end_to_end_matrix_adjustment_1d_1m_and_aetf(populated_kline_and_factor_storage, temp_data_dir):
     """端到端验证：ashare/aetf get_matrix(adj='adj') 在 1d、1m 跨源以及 factor 复用上的全链路"""
-    import numpy as np
-
     data_dir = str(temp_data_dir)
     meta_mgr = MetadataManager(data_dir)
     storage_pq_ts = StorageFactory.get_storage("parquet", data_dir=data_dir, category="timeseries")
@@ -398,4 +397,15 @@ def test_end_to_end_matrix_adjustment_1d_1m_and_aetf(populated_kline_and_factor_
     )
     assert m_etf["close"][:, 0].tolist() == pytest.approx([3.55, 3.65 * 1.1])
     assert m_etf["volume"][:, 0].tolist() == [10000.0, 12000.0]
+
+    # 4. 不传 kline_prefix，纯按结构化维度 (market/freq/kline_source) 解析并动态复权
+    m_by_dims = cq.data.DataAdjuster.resolve_matrix(
+        market="aetf",
+        freq="1d",
+        kline_source="stockdb",
+        fields=["close"],
+        adj="adj",
+        symbols="sh.510300",
+    )
+    assert m_by_dims["close"][:, 0].tolist() == pytest.approx([3.55, 3.65 * 1.1])
 

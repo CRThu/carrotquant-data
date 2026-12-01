@@ -32,12 +32,12 @@ class BaostockCallError(RuntimeError):
     name="Baostock",
     description="开源 A 股历史日线、5 分钟线与后复权因子数据源",
 )
-@register_table("ashare.kline.1d.adj", category="timeseries", name="A股日线 (后复权)", description="个股后复权 K 线数据")
-@register_table("ashare.kline.1d.raw", category="timeseries", name="A股日线 (不复权)", description="个股日线 OHLCV 数据")
-@register_table("ashare.kline.5m.adj", category="timeseries", name="A股5分钟 (后复权)", description="个股高频 5 分钟后复权 K 线数据")
-@register_table("ashare.kline.5m.raw", category="timeseries", name="A股5分钟 (不复权)", description="个股高频 5 分钟 K 线数据")
-@register_table("aindex.kline.1d.raw", category="timeseries", name="指数日线 (不复权)", description="大盘与主要指数日线 OHLCV 数据")
-@register_table("ashare.adj_factor", category="events", name="A股后复权因子", description="个股历史除权除息与后复权因子")
+@register_table("ashare.kline.1d.adj", category="timeseries", market="ashare", domain="kline", freq="1d", adj="adj", name="A股日线 (后复权)", description="个股后复权 K 线数据")
+@register_table("ashare.kline.1d.raw", category="timeseries", market="ashare", domain="kline", freq="1d", adj="raw", name="A股日线 (不复权)", description="个股日线 OHLCV 数据")
+@register_table("ashare.kline.5m.adj", category="timeseries", market="ashare", domain="kline", freq="5m", adj="adj", name="A股5分钟 (后复权)", description="个股高频 5 分钟后复权 K 线数据")
+@register_table("ashare.kline.5m.raw", category="timeseries", market="ashare", domain="kline", freq="5m", adj="raw", name="A股5分钟 (不复权)", description="个股高频 5 分钟 K 线数据")
+@register_table("aindex.kline.1d.raw", category="timeseries", market="aindex", domain="kline", freq="1d", adj="raw", name="指数日线 (不复权)", description="大盘与主要指数日线 OHLCV 数据")
+@register_table("ashare.adj_factor", category="events", market="ashare", domain="adj_factor", name="A股后复权因子", description="个股历史除权除息与后复权因子")
 class BaostockProvider(BaseProvider):
     """
     Baostock 数据源驱动实现

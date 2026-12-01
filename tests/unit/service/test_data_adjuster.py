@@ -16,6 +16,8 @@ from cq.data.service.models import MatrixData
 from cq.data.service.data_adjuster import AdjustmentFactors, DataAdjuster
 from cq.data.service.data_reader import DataReader
 from cq.data.service.data_writer import DataWriter
+from cq.data.service.metadata_manager import MetadataManager
+from cq.data.storage.storage_factory import StorageFactory
 from cq.data.utils.time_utils import parse_date_to_ts, ts_to_iso
 
 
@@ -431,6 +433,57 @@ class TestAdjustmentFactorsAndMatrixAdjuster:
         assert factors.shape == (2, 2)
         assert factors.daily_factors[:, 0].tolist() == [1.5, 1.0]
         assert factors.daily_factors[:, 1].tolist() == [1.0, 1.0]
+
+    def test_load_factors_missing_or_empty_table_raises(self, temp_dir):
+        """验证复权因子表本地未同步或 0 行空表时立即抛错，严禁静默全 1.0 假复权。"""
+        t1 = parse_date_to_ts("2024-06-03")
+        reader = DataReader(data_dir=temp_dir)
+        with pytest.raises(FileNotFoundError):
+            DataAdjuster.load_factors(
+                dates=np.array([t1], dtype=np.int64),
+                symbols=["sh.600000"],
+                factor_table_id="ashare.adj_factor.missing",
+                reader=reader,
+            )
+
+        # 构造存在 metadata.json 但 0 行的空因子表
+        empty_table = "ashare.adj_factor.empty"
+        storage = StorageFactory.get_storage("parquet", data_dir=str(temp_dir), category="events")
+        storage.write_event(
+            empty_table,
+            pl.DataFrame(
+                schema={
+                    "symbol": pl.String,
+                    "timestamp": pl.Int64,
+                    "datetime": pl.String,
+                    "back_adj_factor": pl.Float64,
+                }
+            ),
+        )
+        MetadataManager(str(temp_dir)).save(
+            empty_table,
+            "parquet",
+            {
+                "version": 1,
+                "table_id": empty_table,
+                "category": "events",
+                "format": "parquet",
+                "schema": {
+                    "symbol": "String",
+                    "timestamp": "Int64",
+                    "datetime": "String",
+                    "back_adj_factor": "Float64",
+                },
+                "statistics": {"total_rows": 0},
+            },
+        )
+        with pytest.raises(ValueError, match="contains 0 rows"):
+            DataAdjuster.load_factors(
+                dates=np.array([t1], dtype=np.int64),
+                symbols=["sh.600000"],
+                factor_table_id=empty_table,
+                reader=reader,
+            )
 
     def test_resolve_matrix_invalid_mode_and_missing_factor_id(self, temp_dir):
         """验证 resolve_matrix 对非法 adj 模式与缺失 factor_table_id 显式报错。"""

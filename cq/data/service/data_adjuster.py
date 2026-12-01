@@ -13,8 +13,10 @@ import numpy as np
 import polars as pl
 
 from cq.data.service.models import MatrixData
-from cq.data.service.protocols import DataReaderProtocol
-from cq.data.service.data_reader import get_data_reader
+from cq.data.service.protocols import DataReaderProtocol, MetadataReaderProtocol
+from cq.data.provider.provider_manager import ProviderManager
+from cq.data.service.data_reader import DataReader, get_data_reader
+from cq.data.service.metadata_reader import MetadataReader
 
 _TZ_OFFSET_MS = 8 * 3600 * 1000
 _DAY_MS = 86400 * 1000
@@ -258,6 +260,7 @@ class DataAdjuster:
         order: Literal["C", "F"] = "C",
         format: str = "auto",
         reader: Optional[DataReaderProtocol] = None,
+        metadata_reader: Optional[MetadataReaderProtocol] = None,
     ) -> AdjustmentFactors:
         """
         加载并构建日频后复权因子载体 (AdjustmentFactors)。
@@ -277,6 +280,26 @@ class DataAdjuster:
         daily_ts = daily_days * _DAY_MS - _TZ_OFFSET_MS + _CLOSE_OFFSET_MS
 
         active_reader = reader if reader is not None else get_data_reader()
+        active_meta = metadata_reader
+        if active_meta is None and isinstance(active_reader, DataReader):
+            active_meta = (
+                MetadataReader()
+                if reader is None
+                else MetadataReader(data_dir=active_reader.data_dir)
+            )
+
+        # 严格防御：因子表本身在本地不存在或记录为 0 行时显式抛错，严禁静默全 1.0 假复权
+        if active_meta is not None:
+            formats = active_meta.list_formats(factor_table_id)
+            if not formats or (format != "auto" and format.lower() not in formats):
+                raise FileNotFoundError(
+                    f"Adjustment factor table '{factor_table_id}' (format={format!r}) not found on disk."
+                )
+            if active_meta.get_row_count(factor_table_id, format=format) == 0:
+                raise ValueError(
+                    f"Adjustment factor table '{factor_table_id}' (format={format!r}) contains 0 rows."
+                )
+
         factor_mat = active_reader.read_events_as_matrix(
             table_id=factor_table_id,
             fields=field,
@@ -304,12 +327,45 @@ class DataAdjuster:
         )
 
     @classmethod
+    def _resolve_kline_table_id(
+        cls,
+        *,
+        kline_source: str,
+        freq: str,
+        adj_mode: str,
+        market: Optional[str] = None,
+        domain: str = "kline",
+        kline_prefix: Optional[str] = None,
+    ) -> Optional[str]:
+        """优先从 ProviderManager 按结构化维度解析 table_id，未注册时回退前缀拼装。"""
+        if market:
+            matches = ProviderManager.find_tables(
+                source=kline_source,
+                market=market,
+                domain=domain,
+                freq=freq,
+                adj=adj_mode,
+            )
+            if len(matches) == 1:
+                return matches[0].table_id
+            if len(matches) > 1:
+                raise ValueError(
+                    f"Ambiguous kline tables for market={market!r}, freq={freq!r}, "
+                    f"adj={adj_mode!r}, source={kline_source!r}: {[m.table_id for m in matches]}"
+                )
+        if kline_prefix:
+            return f"{kline_prefix}.{freq}.{adj_mode}.{kline_source}"
+        return None
+
+    @classmethod
     def resolve_matrix(
         cls,
         *,
-        kline_prefix: str,
-        freq: str,
         kline_source: str,
+        freq: str = "1d",
+        market: Optional[str] = None,
+        domain: str = "kline",
+        kline_prefix: Optional[str] = None,
         factor_table_id: Optional[str] = None,
         fields: Union[str, List[str], Sequence[str]] = ("open", "high", "low", "close", "volume"),
         adj: str = "raw",
@@ -325,6 +381,7 @@ class DataAdjuster:
     ) -> MatrixData:
         """
         统一矩阵读取与后复权解析入口：
+        - 优先基于 ProviderManager 结构化维度 (market/domain/freq/adj/source) 定位表
         - adj='raw': 直接读取原始行情矩阵
         - adj='adj': 优先直读静态 adj 表，缺失时读取 raw 矩阵并应用日频后复权因子原地折算
         """
@@ -337,7 +394,18 @@ class DataAdjuster:
         active_reader = reader if reader is not None else get_data_reader()
 
         if adj == "raw":
-            raw_table_id = f"{kline_prefix}.{freq}.raw.{kline_source}"
+            raw_table_id = cls._resolve_kline_table_id(
+                kline_source=kline_source,
+                freq=freq,
+                adj_mode="raw",
+                market=market,
+                domain=domain,
+                kline_prefix=kline_prefix,
+            )
+            if not raw_table_id:
+                raise ValueError(
+                    f"No raw kline table found for market={market!r}, freq={freq!r}, source={kline_source!r}."
+                )
             if validate_table_id is not None:
                 validate_table_id(raw_table_id)
             return active_reader.read_matrix(
@@ -353,28 +421,47 @@ class DataAdjuster:
             )
 
         # 1. 第一优先级：尝试直读已存在的静态 adj 表
-        adj_table_id = f"{kline_prefix}.{freq}.adj.{kline_source}"
-        try:
-            if validate_table_id is not None:
-                validate_table_id(adj_table_id)
-            m_static = active_reader.read_matrix(
-                table_id=adj_table_id,
-                fields=field_list,
-                symbols=symbols,
-                start_date=start_date,
-                end_date=end_date,
-                dtype=dtype,
-                fill_value=fill_value,
-                order=order,
-                format=format,
-            )
-            if m_static.shape[0] > 0:
-                return m_static
-        except (ValueError, FileNotFoundError):
-            pass
+        adj_table_id = cls._resolve_kline_table_id(
+            kline_source=kline_source,
+            freq=freq,
+            adj_mode="adj",
+            market=market,
+            domain=domain,
+            kline_prefix=kline_prefix,
+        )
+        if adj_table_id:
+            try:
+                if validate_table_id is not None:
+                    validate_table_id(adj_table_id)
+                m_static = active_reader.read_matrix(
+                    table_id=adj_table_id,
+                    fields=field_list,
+                    symbols=symbols,
+                    start_date=start_date,
+                    end_date=end_date,
+                    dtype=dtype,
+                    fill_value=fill_value,
+                    order=order,
+                    format=format,
+                )
+                if m_static.shape[0] > 0:
+                    return m_static
+            except (ValueError, FileNotFoundError):
+                pass
 
         # 2. 第二优先级：raw 矩阵 + 日频因子载体动态折算
-        raw_table_id = f"{kline_prefix}.{freq}.raw.{kline_source}"
+        raw_table_id = cls._resolve_kline_table_id(
+            kline_source=kline_source,
+            freq=freq,
+            adj_mode="raw",
+            market=market,
+            domain=domain,
+            kline_prefix=kline_prefix,
+        )
+        if not raw_table_id:
+            raise ValueError(
+                f"No raw kline table found for market={market!r}, freq={freq!r}, source={kline_source!r}."
+            )
         if validate_table_id is not None:
             validate_table_id(raw_table_id)
         m_raw = active_reader.read_matrix(
@@ -391,15 +478,32 @@ class DataAdjuster:
         if m_raw.shape[0] == 0 or not any(c in m_raw for c in cls.PRICE_COLUMNS):
             return m_raw
 
-        if not factor_table_id:
+        resolved_factor_id = factor_table_id
+        if not resolved_factor_id and market:
+            same_source = ProviderManager.find_tables(
+                source=kline_source, market=market, domain="adj_factor"
+            )
+            if len(same_source) == 1:
+                resolved_factor_id = same_source[0].table_id
+            else:
+                all_factors = ProviderManager.find_tables(market=market, domain="adj_factor")
+                if len(all_factors) == 1:
+                    resolved_factor_id = all_factors[0].table_id
+                elif len(all_factors) > 1:
+                    raise ValueError(
+                        f"Multiple adj_factor tables exist for market={market!r}: "
+                        f"{[f.table_id for f in all_factors]}. Please specify factor_table_id explicitly."
+                    )
+
+        if not resolved_factor_id:
             raise ValueError("factor_table_id is required for dynamic matrix adjustment.")
         if validate_table_id is not None:
-            validate_table_id(factor_table_id)
+            validate_table_id(resolved_factor_id)
 
         factors = cls.load_factors(
             dates=m_raw.dates,
             symbols=m_raw.symbols,
-            factor_table_id=factor_table_id,
+            factor_table_id=resolved_factor_id,
             dtype=dtype,
             order=order,
             format=format,

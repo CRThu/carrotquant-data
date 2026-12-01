@@ -6,7 +6,7 @@ cqdata/service/metadata_reader.py
 """
 
 from pathlib import Path
-from typing import List, Tuple, Dict, Optional, Union
+from typing import Any, List, Tuple, Dict, Optional, Union
 
 from cq.data.config import settings
 from cq.data.service.metadata_manager import MetadataManager
@@ -214,6 +214,38 @@ class MetadataReader:
             format_suffix=None,
         )
         return storage.get_total_rows(table_id)
+
+    def get_attrs(self, table_id: str, format: str = "auto") -> Dict[str, Any]:
+        """获取指定表在 metadata.json 中持久化的结构化 attrs 字典。"""
+        fmt = self._determine_format(table_id, format)
+        root_dir = self._resolve_root(table_id, fmt)
+        meta = load_metadata(root_dir, table_id, fmt)
+        raw_attrs = meta.get("attrs")
+        return dict(raw_attrs) if isinstance(raw_attrs, dict) else {}
+
+    def find_tables(self, format: str = "auto", **attrs: Any) -> List[str]:
+        """
+        基于本地 metadata.json['attrs'] 按属性子集检索匹配的 table_id 列表。
+        传入值为 None 的过滤键会被忽略；历史未持久化 attrs 的表不会命中非空属性查询。
+        """
+        fmt_norm = format.lower()
+        if fmt_norm not in ("auto", "parquet", "csv"):
+            raise ValueError(f"Unsupported format '{format}'. Must be 'auto', 'parquet', or 'csv'.")
+
+        table_map = scan_mounted_tables(self.data_dir, self._mount_dirs)
+        target_formats = {"parquet", "csv"} if fmt_norm == "auto" else {fmt_norm}
+        matched: set[str] = set()
+
+        for (table_id, fmt), (root_dir, _) in table_map.items():
+            if fmt not in target_formats:
+                continue
+            meta = load_metadata(root_dir, table_id, fmt)
+            meta_attrs = meta.get("attrs") if isinstance(meta.get("attrs"), dict) else {}
+            if any(meta_attrs.get(k) != v for k, v in attrs.items() if v is not None):
+                continue
+            matched.add(table_id)
+
+        return sorted(matched)
 
 
 # 快捷导出的单例/包装函数

@@ -4,8 +4,10 @@ tests/unit/test_metadata_reader.py
 元数据探查服务 (MetadataReader) 单元测试
 """
 
+import json
 import pytest
 import polars as pl
+from cq.data.service.data_writer import DataWriter
 from cq.data.service.metadata_reader import (
     MetadataReader,
     list_series_tables,
@@ -206,3 +208,58 @@ def test_decoupled_dir_name_and_duplicate_table_fail(temp_data_dir):
     shutil.copytree(alias_dir, dup_dir)
     assert table_id in list_series_tables(data_dir=temp_data_dir)
     assert DataReader(data_dir=temp_data_dir).read_series(table_id)["close"].to_list() == [11.2]
+
+
+def test_metadata_attrs_persistence_and_find_tables(temp_data_dir):
+    """验证 attrs 持久化至 metadata.json，且 MetadataReader 支持 get_attrs 与 find_tables 数据集识别。"""
+    ts1 = parse_date_to_ts("2024-01-03")
+    df_kline = pl.DataFrame({
+        "symbol": ["AAPL"],
+        "timestamp": [ts1],
+        "datetime": [ts_to_iso(ts1)],
+        "close": [185.0],
+    })
+    df_factor = pl.DataFrame({
+        "symbol": ["AAPL"],
+        "timestamp": [ts1],
+        "datetime": [ts_to_iso(ts1)],
+        "back_adj_factor": [1.05],
+    })
+
+    writer = DataWriter(data_dir=temp_data_dir)
+    writer.write(
+        "us.kline.1d.raw.custom",
+        df_kline,
+        category="timeseries",
+        formats=["parquet"],
+        attrs={"market": "us", "domain": "kline", "freq": "1d", "adj": "raw"},
+    )
+    writer.write(
+        "us.adj_factor.custom",
+        df_factor,
+        category="events",
+        formats=["parquet"],
+        attrs={"market": "us", "domain": "adj_factor"},
+    )
+    # 已在 ProviderManager 注册的表未显式传 attrs 时自动继承 TableSpec.attrs
+    writer.write(
+        "ashare.kline.1d.raw.baostock",
+        df_kline.with_columns(pl.lit("sh.600000").alias("symbol")),
+        category="timeseries",
+        formats=["parquet"],
+    )
+
+    meta_raw = json.loads((temp_data_dir / "us.kline.1d.raw.custom.parquet" / "metadata.json").read_text(encoding="utf-8"))
+    assert meta_raw["attrs"] == {"market": "us", "domain": "kline", "freq": "1d", "adj": "raw"}
+
+    mr = MetadataReader(data_dir=temp_data_dir)
+    assert mr.get_attrs("us.kline.1d.raw.custom") == {
+        "market": "us",
+        "domain": "kline",
+        "freq": "1d",
+        "adj": "raw",
+    }
+    assert mr.get_attrs("ashare.kline.1d.raw.baostock").get("market") == "ashare"
+    assert mr.find_tables(market="us") == ["us.adj_factor.custom", "us.kline.1d.raw.custom"]
+    assert mr.find_tables(market="us", domain="kline", freq="1d") == ["us.kline.1d.raw.custom"]
+    assert mr.find_tables(market="nonexistent") == []

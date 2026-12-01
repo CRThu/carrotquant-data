@@ -60,14 +60,14 @@ def check_stockdb_connection(host: str = "127.0.0.1", port: int = 7899, timeout:
     name="StockDB",
     description="本地 LevelDB 时序引擎数据源（支持 A 股/ETF 高频行情、复权因子与板块）",
 )
-@register_table("ashare.kline.1m.raw", category="timeseries", name="A股1分钟 (不复权)", description="个股 1 分钟超高频行情")
-@register_table("ashare.kline.1d.raw", category="timeseries", name="A股日线 (不复权/全截面因子)", description="个股日线与截面多因子")
-@register_table("ashare.adj_factor", category="events", name="A股后复权因子", description="个股历史除权除息后复权因子")
-@register_table("ashare.concept", category="fields", sort_keys=["board_code", "symbol"], name="同花顺概念板块", description="同花顺概念板块成分股平铺表")
-@register_table("ashare.industry", category="fields", sort_keys=["board_code", "symbol"], name="申万行业板块", description="申万一/二/三级行业成分股平铺表")
-@register_table("aetf.kline.1m.raw", category="timeseries", name="场内ETF 1分钟 (不复权)", description="场内基金与 ETF 1 分钟超高频行情")
-@register_table("aetf.kline.1d.raw", category="timeseries", name="场内ETF日线 (不复权)", description="场内基金与 ETF 日线 OHLCV 数据")
-@register_table("aetf.adj_factor", category="events", name="场内ETF独立复权因子", description="场内基金与 ETF 独立除权分红后复权因子")
+@register_table("ashare.kline.1m.raw", category="timeseries", market="ashare", domain="kline", freq="1m", adj="raw", name="A股1分钟 (不复权)", description="个股 1 分钟超高频行情")
+@register_table("ashare.kline.1d.raw", category="timeseries", market="ashare", domain="kline", freq="1d", adj="raw", name="A股日线 (不复权/全截面因子)", description="个股日线与截面多因子")
+@register_table("ashare.adj_factor", category="events", market="ashare", domain="adj_factor", name="A股后复权因子", description="个股历史除权除息后复权因子")
+@register_table("ashare.concept", category="fields", sort_keys=["board_code", "symbol"], market="ashare", domain="concept", name="同花顺概念板块", description="同花顺概念板块成分股平铺表")
+@register_table("ashare.industry", category="fields", sort_keys=["board_code", "symbol"], market="ashare", domain="industry", name="申万行业板块", description="申万一/二/三级行业成分股平铺表")
+@register_table("aetf.kline.1m.raw", category="timeseries", market="aetf", domain="kline", freq="1m", adj="raw", name="场内ETF 1分钟 (不复权)", description="场内基金与 ETF 1 分钟超高频行情")
+@register_table("aetf.kline.1d.raw", category="timeseries", market="aetf", domain="kline", freq="1d", adj="raw", name="场内ETF日线 (不复权)", description="场内基金与 ETF 日线 OHLCV 数据")
+@register_table("aetf.adj_factor", category="events", market="aetf", domain="adj_factor", name="场内ETF独立复权因子", description="场内基金与 ETF 独立除权分红后复权因子")
 class StockDBProvider(BaseProvider):
     """
     StockDB 本地量化数据库驱动实现。

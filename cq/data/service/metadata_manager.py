@@ -3,7 +3,9 @@ from typing import Any, Dict, Optional, Union
 
 from cq.data.config.settings import settings
 from cq.data.provider.base import VALID_CATEGORIES
+from cq.data.provider.provider_manager import ProviderManager
 from cq.data.storage.metadata import (
+    _UNSET,
     detect_table_layout,
     get_metadata_path,
     load_metadata,
@@ -20,6 +22,7 @@ def generate_metadata(
     category: str,
     table_id: Optional[str] = None,
     provider: Optional[str] = None,
+    attrs: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """为外部或本地已落盘的数据表目录显式生成 metadata.json。"""
     resolved_category = category.strip().lower()
@@ -61,6 +64,14 @@ def generate_metadata(
         partition=partition if fmt == "parquet" and partition in ("day", "month", "year") else "year",
         format_suffix=has_suffix,
     )
+    resolved_attrs: Any = _UNSET
+    if attrs is not None:
+        resolved_attrs = dict(attrs) if attrs else None
+    else:
+        spec = ProviderManager.get_table_spec(resolved_tid)
+        if spec is not None and spec.attrs:
+            resolved_attrs = dict(spec.attrs)
+
     meta = refresh_metadata_from_storage(
         target_dir.parent,
         resolved_tid,
@@ -69,6 +80,7 @@ def generate_metadata(
         category=resolved_category,
         format_suffix=has_suffix,
         provider=resolved_provider,
+        attrs=resolved_attrs,
     )
     if meta is None:
         raise ValueError("数据文件为空或无法生成 metadata.json。")
@@ -101,6 +113,7 @@ class MetadataManager:
         category: str,
         table_id: Optional[str] = None,
         provider: Optional[str] = None,
+        attrs: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """为指定表目录显式生成 metadata.json。"""
         return generate_metadata(
@@ -108,4 +121,5 @@ class MetadataManager:
             category=category,
             table_id=table_id,
             provider=provider,
+            attrs=attrs,
         )

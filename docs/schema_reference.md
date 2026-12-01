@@ -226,3 +226,31 @@
 - `aetf.kline.1m.raw.stockdb` (场内 ETF 1分钟高频线)
 - `aetf.adj_factor.stockdb` (场内 ETF 独立后复权因子)
 - 覆盖沪深交易所 1/5 号段共 2,053+ 只场内基金与 ETF。
+
+---
+
+## 9. `metadata.json` 元数据契约与数据集属性 (`attrs`)
+
+每个物理表目录下维护独立的 `metadata.json`，包含版本控制、存储拓扑、Schema、统计水位线与结构化数据集属性：
+
+```json
+{
+  "version": 1,
+  "table_id": "ashare.kline.1m.raw.tdx",
+  "provider": "tdx",
+  "category": "timeseries",
+  "format": "parquet",
+  "partition": "month",
+  "layout": "hive",
+  "attrs": {
+    "market": "ashare",
+    "domain": "kline",
+    "freq": "1m",
+    "adj": "raw"
+  },
+  "schema": { ... },
+  "statistics": { ... }
+}
+```
+
+- `attrs` 由 `@register_table(..., market=..., domain=..., freq=..., adj=...)` 或 `DataWriter.write(..., attrs=...)` 透传落盘，用于脱离 `table_id` 字符串硬编码进行数据集识别，可通过 `MetadataReader.get_attrs()` 与 `MetadataReader.find_tables(**attrs)` 检索。

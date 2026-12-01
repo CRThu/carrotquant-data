@@ -117,3 +117,53 @@ def test_register_provider_invalid_category_fails_fast(isolated_registry):
 
             def get_all_symbols(self, table_id: str) -> list[str]:
                 return []
+
+
+def test_register_table_dispersed_attrs_and_find_tables(isolated_registry):
+    """验证 @register_table 分散维度参数组装为 TableSpec.attrs，并支持 find_tables / resolve_table_id。"""
+    @register_provider("usmock", name="US Mock")
+    @register_table(
+        "us.kline.1m.raw",
+        category="timeseries",
+        market="us",
+        domain="kline",
+        freq="1m",
+        adj="raw",
+        exchange="NASDAQ",
+    )
+    @register_table(
+        "us.kline.1d.raw",
+        category="timeseries",
+        market="us",
+        domain="kline",
+        freq="1d",
+        adj="raw",
+    )
+    class USMockProvider(BaseProvider):
+        def fetch(self, table_id: str, symbol: str, start_date: str, end_date: str, **kwargs) -> pl.DataFrame:
+            return pl.DataFrame()
+
+        def get_all_symbols(self, table_id: str) -> list[str]:
+            return []
+
+    spec_1m = ProviderManager.get_table_spec("us.kline.1m.raw.usmock")
+    assert spec_1m is not None
+    assert spec_1m.attrs == {
+        "market": "us",
+        "domain": "kline",
+        "freq": "1m",
+        "adj": "raw",
+        "exchange": "NASDAQ",
+    }
+
+    matches = ProviderManager.find_tables(market="us", domain="kline")
+    assert {m.table_id for m in matches} == {"us.kline.1m.raw.usmock", "us.kline.1d.raw.usmock"}
+
+    resolved = ProviderManager.resolve_table_id(market="us", domain="kline", freq="1m", adj="raw")
+    assert resolved == "us.kline.1m.raw.usmock"
+
+    with pytest.raises(ValueError, match="Ambiguous table query"):
+        ProviderManager.resolve_table_id(market="us", domain="kline")
+
+    with pytest.raises(ValueError, match="No registered table matches"):
+        ProviderManager.resolve_table_id(market="crypto", domain="kline")

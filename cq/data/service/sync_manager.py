@@ -311,6 +311,9 @@ class SyncManager:
             logger.debug(f"[*] No new data written and metadata exists for {table_id} | {format}. Skipping metadata update.")
             return
 
+        spec = ProviderManager.get_table_spec(table_id)
+        spec_attrs = dict(spec.attrs) if spec is not None and spec.attrs else None
+
         updated = refresh_metadata_from_storage(
             Path(self.data_dir),
             table_id,
@@ -320,6 +323,7 @@ class SyncManager:
             df_hint=last_success_df,
             meta_mgr=self.metadata_mgr,
             provider=provider_source,
+            attrs=spec_attrs if spec_attrs else old_metadata.get("attrs") if old_metadata else None,
         )
         if updated is None:
             if not old_metadata:
