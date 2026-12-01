@@ -14,8 +14,7 @@ import baostock as bs
 from cq.data.living.calendar.base import BaseCalendarSource
 from cq.data.living.calendar.sources.registry import register_calendar_source
 from cq.data.living.config.models import SourceItemConfig
-from cq.data.provider.baostock_provider import BaostockProvider
-from cq.data.utils.logger_utils import SuppressOutput
+from cq.data.provider.bs_primitives import bs_session
 
 
 @register_calendar_source("baostock")
@@ -36,31 +35,19 @@ class BaostockCalendarSource(BaseCalendarSource):
         self._bs = bs_module or bs
 
     def _fetch_sync(self, start_date: str, end_date: str) -> Dict[str, bool]:
-        with BaostockProvider._lock:
-            with SuppressOutput():
-                lg = self._bs.login()
-            if getattr(lg, "error_code", "1") != "0":
-                raise RuntimeError(
-                    f"Baostock login failed: {getattr(lg, 'error_msg', 'unknown')}"
-                )
-            try:
-                rs = self._bs.query_trade_dates(
-                    start_date=start_date,
-                    end_date=end_date,
-                )
-                if getattr(rs, "error_code", "1") != "0":
-                    raise RuntimeError(
-                        f"Baostock query_trade_dates failed: {getattr(rs, 'error_msg', 'unknown')}"
-                    )
-                result: Dict[str, bool] = {}
-                while rs.next():
-                    row = rs.get_row_data()
-                    if len(row) >= 2 and row[0]:
-                        result[str(row[0]).strip()] = str(row[1]).strip() == "1"
-                return dict(sorted(result.items()))
-            finally:
-                with SuppressOutput():
-                    self._bs.logout()
+        with bs_session(self._bs, timeout=self.timeout_seconds) as bs_mod:
+            rs = bs_mod.query_trade_dates(
+                start_date=start_date,
+                end_date=end_date,
+            )
+            if rs.error_code != "0":
+                raise RuntimeError(f"Baostock query_trade_dates failed: {rs.error_msg}")
+            result: Dict[str, bool] = {}
+            while rs.next():
+                row = rs.get_row_data()
+                if len(row) >= 2 and row[0]:
+                    result[str(row[0]).strip()] = str(row[1]).strip() == "1"
+            return dict(sorted(result.items()))
 
     async def fetch_range(self, start_date: str, end_date: str) -> Dict[str, bool]:
         return await asyncio.to_thread(self._fetch_sync, start_date, end_date)

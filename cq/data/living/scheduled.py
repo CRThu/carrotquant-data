@@ -1,19 +1,17 @@
-"""Living 定时表共享调度内核（统一驱动 events 与 fields）。
+"""Living 定时表共享调度内核（统一驱动 events、fields 与 timeseries）。
 
 - BaseTableSource / TableFetchResult: 通用定时表采集契约；
 - EastMoneyScheduledBase: 东财异步限流 + 线程池调度公共基类；
-- ScheduledTableRunner: 统一调度器（events 跨日立即清空失效，fields 缓变保留），
+- ScheduledTableRunner: 统一调度器（events / timeseries 跨日立即清空失效，fields 缓变保留），
   全运行期分级容错、按 retry_interval 冷却重试、绝不 Fast-Fail 阻断服务。
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from abc import ABC, abstractmethod
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
@@ -21,31 +19,41 @@ from loguru import logger
 
 from cq.data.living.cache import SnapshotCache, now_ms
 from cq.data.living.calendar.service import TradeCalendarService
-from cq.data.living.config.models import EventConfig, FieldConfig, SourceItemConfig
+from cq.data.living.config.models import EventConfig, FieldConfig, SourceItemConfig, TimeseriesConfig
 from cq.data.living.limiter import RateLimiterRegistry
 from cq.data.living.model import TableFetchResult
 from cq.data.living.storage import SCHEDULED_CATEGORIES
-from cq.data.living.utils import atomic_write_json, is_cache_expired, should_refresh_daily_cache
+from cq.data.living.utils import is_cache_expired, should_refresh_daily_cache
 from cq.data.utils.time_utils import ts_to_iso
 
-ScheduledTableConfig = EventConfig | FieldConfig
+ScheduledTableConfig = EventConfig | FieldConfig | TimeseriesConfig
 TableSourceFactory = Callable[[SourceItemConfig, str], "BaseTableSource"]
 SnapshotListener = Callable[[str, int], Awaitable[None]]
 ScheduledStatusListener = Callable[[str, bool, Optional[str], str], Awaitable[None]]
 
 
 class BaseTableSource(ABC):
-    """定时表（events / fields）采集数据源基类。"""
+    """定时表（events / fields / timeseries）采集数据源基类。"""
 
     name: str = ""
 
     def __init__(self, config: Optional[SourceItemConfig] = None) -> None:
         self.config = config
         self._stop_event: Optional[asyncio.Event] = None
+        self._symbol_pool: Optional[Any] = None
+        self._cache: Optional[SnapshotCache] = None
 
     def bind_stop_event(self, stop_event: Optional[asyncio.Event]) -> None:
         """绑定运行时停机信号，便于长耗时同步采集提前响应退出。"""
         self._stop_event = stop_event
+
+    def bind_symbol_pool(self, symbol_pool: Optional[Any]) -> None:
+        """绑定运行时共享标的池服务 (SymbolPoolService)。"""
+        self._symbol_pool = symbol_pool
+
+    def bind_cache(self, cache: Optional[SnapshotCache]) -> None:
+        """绑定运行时内存快照缓存 (SnapshotCache)。"""
+        self._cache = cache
 
     def should_stop(self) -> bool:
         return self._stop_event is not None and self._stop_event.is_set()
@@ -54,12 +62,17 @@ class BaseTableSource(ABC):
     async def fetch(self, table: str, trade_date: str) -> TableFetchResult:
         """拉取指定表在 ``trade_date``（YYYY-MM-DD）的数据。"""
 
+    async def close(self) -> None:
+        """释放数据源持有的底层网络/连接资源（子类按需覆写）。"""
+        return None
+
 
 class EastMoneyScheduledBase(BaseTableSource):
     """东财定时表异步采集公共基类（统一限流 + 线程池调度）。"""
 
     name = "eastmoney"
     _table_schema: Optional[Dict[str, str]] = None
+    _empty_is_valid: bool = False
 
     def _fetch_sync(self, trade_date: str) -> Tuple[List[str], List[Dict[str, Any]]]:
         raise NotImplementedError
@@ -74,12 +87,13 @@ class EastMoneyScheduledBase(BaseTableSource):
             source=self.name,
             trade_date=trade_date,
             schema=dict(self._table_schema) if self._table_schema else None,
+            empty_is_valid=self._empty_is_valid,
         )
 
 
 class ScheduledTableRunner:
     """
-    定时表（events / fields）独立调度器。
+    定时表（events / fields / timeseries）独立调度器。
     """
 
     def __init__(
@@ -93,15 +107,18 @@ class ScheduledTableRunner:
         on_snapshot: Optional[SnapshotListener] = None,
         on_status: Optional[ScheduledStatusListener] = None,
         storage: Optional[Any] = None,
+        symbol_pool: Optional[Any] = None,
         idle_sleep_seconds: float = 10.0,
     ) -> None:
         if kind not in SCHEDULED_CATEGORIES:
-            raise ValueError(f"ScheduledTableRunner.kind 必须是 'events' 或 'fields'，收到: {kind!r}")
+            raise ValueError(
+                f"ScheduledTableRunner.kind 必须是 'events'、'fields' 或 'timeseries'，收到: {kind!r}"
+            )
 
         self.config = config
         self.kind = kind
         self.table = config.table
-        self.invalidate_on_new_day = kind == "events"
+        self.invalidate_on_new_day = kind in ("events", "timeseries")
         self.calendar = calendar
         self.cache = cache
         cal_cfg = getattr(calendar, "config", None)
@@ -111,12 +128,12 @@ class ScheduledTableRunner:
         self._on_snapshot = on_snapshot
         self._on_status = on_status
         self._storage = storage
+        self._symbol_pool = symbol_pool
         self._idle_sleep_seconds = max(0.05, float(idle_sleep_seconds))
 
         self._sources: List[BaseTableSource] = []
         self._active_source: Optional[str] = None
         self._updated_at: Optional[str] = None
-        self._loaded_trade_date: Optional[str] = None
         self._last_attempt_mono: Optional[float] = None
         self._last_save_attempt_mono: Optional[float] = None
         self._last_error: Optional[str] = None
@@ -129,10 +146,6 @@ class ScheduledTableRunner:
     def timezone(self) -> str:
         """返回该定时表绑定的市场时区名称。"""
         return self._tz_name
-
-    @property
-    def cache_path(self) -> Optional[Path]:
-        return Path(self.config.file) if self.config.file else None
 
     def _today_str(self, now: Optional[datetime] = None) -> str:
         dt = now or datetime.now(self._tz)
@@ -151,52 +164,39 @@ class ScheduledTableRunner:
         ordered = sorted(self.config.sources, key=lambda s: s.priority)
         self._sources = [self._source_factory(src, self.table) for src in ordered]
 
-    def load_cache(self, *, now: Optional[datetime] = None) -> bool:
+    def restore(self, *, now: Optional[datetime] = None) -> bool:
         """
-        从可选本地 JSON 缓存载入数据：
-        - events: 仅当缓存的 trade_date 等于今日时有效，跨日直接丢弃；
-        - fields: 未超过 max_stale_days 时载入有效截面。
+        从持久化存储恢复最新截面（当前仅缓变 fields 表从 data.parquet + metadata.json 恢复）：
+        - 未超过 max_stale_days 时载入有效截面至内存 SnapshotCache。
         """
-        path = self.cache_path
-        if path is None or not path.is_file():
+        if self.kind != "fields" or self._storage is None:
             return False
 
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        except Exception as exc:
-            logger.warning(f"[Living:{self.kind}] 读取缓存失败 ({path}): {exc}")
+        loaded = self._storage.load_fields_snapshot(self.table)
+        if loaded is None:
             return False
 
-        cached_trade_date = data.get("trade_date")
-        cached_updated_at = data.get("updated_at")
-        rows = data.get("rows") or []
-        columns = data.get("columns") or []
-        source = data.get("source") or "cache"
-        today_str = self._today_str(now)
-
-        if self.invalidate_on_new_day:
-            if cached_trade_date != today_str:
-                logger.info(
-                    f"[Living:{self.kind}] {self.table} 缓存已跨日 "
-                    f"(cached={cached_trade_date}, today={today_str})，按强时效策略失效"
-                )
-                return False
-        else:
-            max_stale = getattr(self.config, "max_stale_days", 7)
-            if is_cache_expired(
-                cached_updated_at,
-                max_stale,
-                self._tz_name,
-                now=now,
-            ):
-                logger.info(f"[Living:{self.kind}] {self.table} 缓存已超过 max_stale_days，等待刷新")
-                return False
-
+        columns, rows, updated_at, source = loaded
         if not rows:
             return False
 
-        ts = int(data.get("ts") or now_ms())
+        max_stale = self.config.max_stale_days if isinstance(self.config, FieldConfig) else 7
+        if is_cache_expired(
+            updated_at,
+            max_stale,
+            self._tz_name,
+            now=now,
+        ):
+            logger.info(f"[Living:{self.kind}] {self.table} 持久化截面已超过 max_stale_days，等待刷新")
+            return False
+
+        ts = int(now.timestamp() * 1000) if now is not None else now_ms()
+        if updated_at:
+            try:
+                ts = int(datetime.fromisoformat(updated_at).timestamp() * 1000)
+            except ValueError:
+                pass
+
         self.cache.replace_rows(
             self.table,
             columns=columns,
@@ -206,26 +206,17 @@ class ScheduledTableRunner:
             mode=self.kind,
         )
         self._active_source = source
-        self._updated_at = cached_updated_at
-        self._loaded_trade_date = cached_trade_date
+        self._updated_at = updated_at
         self._ready = True
         return True
 
-    def _save_cache(self, result: TableFetchResult, updated_at: str, ts: int) -> None:
-        path = self.cache_path
-        if path is None:
-            return
-        payload = {
-            "table": self.table,
-            "kind": self.kind,
-            "source": result.source,
-            "trade_date": result.trade_date,
-            "updated_at": updated_at,
-            "ts": ts,
-            "columns": result.columns,
-            "rows": result.rows,
-        }
-        atomic_write_json(path, payload)
+    async def close(self) -> None:
+        """关闭所有已初始化的数据源，释放底层连接资源。"""
+        for src in self._sources:
+            try:
+                await src.close()
+            except Exception as exc:
+                logger.warning(f"[Living:{self.kind}] 关闭数据源 {src.name} 失败: {exc}")
 
     async def _emit_status(self, connected: bool, source: Optional[str], reason: str) -> None:
         if self._on_status is not None:
@@ -233,11 +224,14 @@ class ScheduledTableRunner:
 
     def _invalidate_if_new_day(self, today_str: str) -> None:
         """强时效事件表在跨日时立即清空旧数据与昨日错误状态，防止隔夜状态残留。"""
-        if not self.invalidate_on_new_day:
+        if not self.invalidate_on_new_day or not self._updated_at:
             return
-        if self._loaded_trade_date is not None and self._loaded_trade_date != today_str:
+        try:
+            updated_day = datetime.fromisoformat(self._updated_at).astimezone(self._tz).strftime("%Y-%m-%d")
+        except ValueError:
+            updated_day = self._updated_at[:10]
+        if updated_day != today_str:
             self.cache.clear_table(self.table)
-            self._loaded_trade_date = None
             self._updated_at = None
             self._last_error = None
             self._ready = False
@@ -297,6 +291,8 @@ class ScheduledTableRunner:
         empty_sources: List[str] = []
         for src in self._sources:
             src.bind_stop_event(stop_event)
+            src.bind_symbol_pool(self._symbol_pool)
+            src.bind_cache(self.cache)
             try:
                 result = await src.fetch(self.table, today_str)
             except InterruptedError:
@@ -308,14 +304,38 @@ class ScheduledTableRunner:
                 continue
 
             if not result.rows:
+                if result.empty_is_valid:
+                    ts = int(now.timestamp() * 1000) if now is not None else now_ms()
+                    updated_at_str = ts_to_iso(ts, display_tz=self._tz_name)
+                    effective_trade_date = result.trade_date or today_str
+                    self.cache.replace_rows(
+                        self.table,
+                        columns=result.columns,
+                        rows=[],
+                        source=result.source,
+                        ts=ts,
+                        mode=self.kind,
+                        trade_date=effective_trade_date,
+                    )
+                    self._active_source = result.source
+                    self._updated_at = updated_at_str
+                    self._last_error = None
+                    self._ready = True
+                    logger.info(
+                        f"[Living:{self.kind}] {self.table} 今日 ({today_str}) 确认无事件数据 (source={result.source})"
+                    )
+                    await self._emit_status(True, result.source, "empty_confirmed")
+                    return False
+
                 empty_sources.append(src.name)
                 logger.info(
                     f"[Living:{self.kind}] {self.table} 源 [{src.name}] 今日 ({today_str}) 暂无数据，尝试下一顺位源"
                 )
                 continue
 
-            ts = now_ms()
+            ts = int(now.timestamp() * 1000) if now is not None else now_ms()
             updated_at_str = ts_to_iso(ts, display_tz=self._tz_name)
+            effective_trade_date = result.trade_date or today_str
             self.cache.replace_rows(
                 self.table,
                 columns=result.columns,
@@ -323,17 +343,12 @@ class ScheduledTableRunner:
                 source=result.source,
                 ts=ts,
                 mode=self.kind,
+                trade_date=effective_trade_date,
             )
             self._active_source = result.source
             self._updated_at = updated_at_str
-            self._loaded_trade_date = result.trade_date or today_str
             self._last_error = None
             self._ready = True
-
-            try:
-                self._save_cache(result, updated_at_str, ts)
-            except Exception as exc:
-                logger.error(f"[Living:{self.kind}] {self.table} 写入本地缓存失败: {exc}")
 
             if self._storage is not None:
                 try:
@@ -394,7 +409,6 @@ class ScheduledTableRunner:
             "ready": self._ready,
             "active_source": source or self._active_source,
             "row_count": row_count,
-            "trade_date": self._loaded_trade_date,
             "updated_at": self._updated_at,
             "last_update_ts": ts,
             "last_error": self._last_error,

@@ -9,8 +9,10 @@ from cq.data.living.scheduled import EastMoneyScheduledBase
 from cq.data.provider.em_primitives import (
     INST_SCHEMA,
     LHB_SCHEMA,
+    XDXR_SCHEMA,
     fetch_inst_trade_rows,
     fetch_lhb_rows,
+    fetch_xdxr_rows,
 )
 
 
@@ -32,3 +34,14 @@ class EastMoneyInstTradeSource(EastMoneyScheduledBase):
 
     def _fetch_sync(self, trade_date: str) -> Tuple[List[str], List[Dict[str, Any]]]:
         return fetch_inst_trade_rows(trade_date, trade_date)
+
+
+@register_event_source("eastmoney", "ashare.xdxr")
+class EastMoneyXdxrSource(EastMoneyScheduledBase):
+    """东财分红送转/除权除息每日明细采集源（RPT_SHAREBONUS_DET）。"""
+
+    _table_schema = XDXR_SCHEMA
+    _empty_is_valid = True
+
+    def _fetch_sync(self, trade_date: str) -> Tuple[List[str], List[Dict[str, Any]]]:
+        return fetch_xdxr_rows(trade_date, trade_date)

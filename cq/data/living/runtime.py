@@ -33,6 +33,7 @@ from cq.data.living.config.models import (
 from cq.data.living.events import EventSourceRegistry
 from cq.data.living.fields import FieldSourceRegistry
 from cq.data.living.scheduled import ScheduledTableRunner, TableSourceFactory
+from cq.data.living.timeseries import TimeseriesSourceRegistry
 from cq.data.living.limiter import RateLimiterRegistry
 from cq.data.living.provider.base import BaseQuoteProvider
 from cq.data.living.provider.registry import LivingProviderRegistry
@@ -494,6 +495,7 @@ class LivingRuntime:
         symbol_pool_factory: Optional[SymbolPoolFactory] = None,
         event_source_factory: Optional[TableSourceFactory] = None,
         field_source_factory: Optional[TableSourceFactory] = None,
+        timeseries_source_factory: Optional[TableSourceFactory] = None,
         idle_sleep_seconds: float = 5.0,
         stream_filter: Optional[str] = None,
         symbols_override: Optional[Dict[str, Sequence[str]]] = None,
@@ -515,6 +517,7 @@ class LivingRuntime:
         self._symbol_pool_factory = symbol_pool_factory or self._default_symbol_pool_factory
         self._event_source_factory = event_source_factory or EventSourceRegistry.create
         self._field_source_factory = field_source_factory or FieldSourceRegistry.create
+        self._timeseries_source_factory = timeseries_source_factory or TimeseriesSourceRegistry.create
         self._idle_sleep_seconds = idle_sleep_seconds
         self._symbols_override = symbols_override or {}
         self._storage_enabled = config.storage.enabled if storage_enabled is None else storage_enabled
@@ -528,7 +531,7 @@ class LivingRuntime:
         self._stream_storages: Dict[str, StreamStorage] = {}
         scheduled_attrs = {
             cfg.table: dict(cfg.attrs)
-            for cfg in (*config.events, *config.fields)
+            for cfg in (*config.events, *config.fields, *config.timeseries)
             if cfg.attrs
         }
         self._scheduled_storage: Optional[ScheduledStorage] = (
@@ -551,7 +554,13 @@ class LivingRuntime:
             f for f in config.fields
             if stream_filter is None or f.table == stream_filter or f.name == stream_filter
         ]
-        if stream_filter is not None and not (selected_streams or selected_events or selected_fields):
+        selected_timeseries = [
+            t for t in config.timeseries
+            if stream_filter is None or t.table == stream_filter or t.name == stream_filter
+        ]
+        if stream_filter is not None and not (
+            selected_streams or selected_events or selected_fields or selected_timeseries
+        ):
             raise ValueError(f"未在配置中找到匹配的流或每日表: {stream_filter}")
 
         for stream in selected_streams:
@@ -585,9 +594,11 @@ class LivingRuntime:
         for kind, items, src_factory in (
             ("events", selected_events, self._event_source_factory),
             ("fields", selected_fields, self._field_source_factory),
+            ("timeseries", selected_timeseries, self._timeseries_source_factory),
         ):
             for cfg in items:
                 cal_service = self._get_or_create_calendar(cfg.calendar)
+                symbol_pool = self._get_or_create_symbol_pool(cfg.symbols) if cfg.symbols else None
                 scheduled_runner = ScheduledTableRunner(
                     config=cfg,
                     kind=kind,
@@ -597,6 +608,7 @@ class LivingRuntime:
                     on_snapshot=self._dispatch_snapshot,
                     on_status=self._dispatch_scheduled_status,
                     storage=self._scheduled_storage,
+                    symbol_pool=symbol_pool,
                     idle_sleep_seconds=max(self._idle_sleep_seconds, 1.0),
                 )
                 self.scheduled_runners[cfg.table] = scheduled_runner
@@ -672,7 +684,7 @@ class LivingRuntime:
                 logger.info(f"[Living] 标的池 {name} 已完成顺位同步")
 
         for runner in self.scheduled_runners.values():
-            runner.load_cache()
+            runner.restore()
 
         if self._storage_enabled:
             for stream_storage in self._stream_storages.values():
@@ -738,6 +750,8 @@ class LivingRuntime:
 
         for runner in self.runners.values():
             await runner.close()
+        for scheduled_runner in self.scheduled_runners.values():
+            await scheduled_runner.close()
         logger.info("[Living] 运行时已优雅停止")
 
     @property

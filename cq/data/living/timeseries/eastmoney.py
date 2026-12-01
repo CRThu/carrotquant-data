@@ -1,0 +1,31 @@
+"""盘后日线 (ashare.kline.1d) 东财采集实现（复用实时全市场快照驱动）。"""
+
+from __future__ import annotations
+
+from cq.data.living.config.models import ProviderConfig, SourceItemConfig
+from cq.data.living.model import TableFetchResult
+from cq.data.living.provider.eastmoney import EastMoneyAShareProvider
+from cq.data.living.scheduled import BaseTableSource
+from cq.data.living.timeseries._utils import frames_to_daily_result
+from cq.data.living.timeseries.registry import register_timeseries_source
+
+
+@register_timeseries_source("eastmoney", "ashare.kline.1d")
+class EastMoneyDailyKlineSource(BaseTableSource):
+    """复用东财全市场快照驱动拉取当日收盘定格 1d K 线。"""
+
+    name = "eastmoney"
+
+    def __init__(self, config: SourceItemConfig | None = None) -> None:
+        super().__init__(config=config)
+        timeout = float(config.get("timeout", 5.0)) if config is not None else 5.0
+        self._provider = EastMoneyAShareProvider(
+            config=ProviderConfig(name=self.name, timeout=timeout)
+        )
+
+    async def fetch(self, table: str, trade_date: str) -> TableFetchResult:
+        frames = await self._provider.fetch_quotes(symbols=None)
+        return frames_to_daily_result(frames, source=self.name, trade_date=trade_date)
+
+    async def close(self) -> None:
+        await self._provider.close()

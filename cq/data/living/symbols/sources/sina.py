@@ -7,7 +7,7 @@ cq/data/living/symbols/sources/sina.py
 from __future__ import annotations
 
 import asyncio
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 
 from curl_cffi.requests import AsyncSession
 
@@ -47,9 +47,10 @@ class _SinaSymbolBaseSource(AsyncHttpSessionMixin, BaseSymbolSource):
         super().__init__(config=config, **kwargs)
         self._init_http_session(session)
 
-    async def fetch_symbols(self) -> List[str]:
+    async def fetch_symbols(self) -> Dict[str, str]:
+        """并发分页拉取该板块全部 ``{symbol: stock_name}`` 映射。"""
         if not self.discovery_node:
-            return []
+            return {}
 
         session = await self._ensure_session()
         count_resp = await session.get(
@@ -63,11 +64,11 @@ class _SinaSymbolBaseSource(AsyncHttpSessionMixin, BaseSymbolSource):
 
         total = int(count_resp.json())
         if total <= 0:
-            return []
+            return {}
         pages = (total + self.discovery_page_size - 1) // self.discovery_page_size
         sem = asyncio.Semaphore(self.discovery_concurrency)
 
-        async def _fetch_page(page: int) -> List[str]:
+        async def _fetch_page(page: int) -> Dict[str, str]:
             async with sem:
                 resp = await session.get(
                     _SINA_NODE_DATA_URL,
@@ -85,21 +86,24 @@ class _SinaSymbolBaseSource(AsyncHttpSessionMixin, BaseSymbolSource):
                     raise RuntimeError(f"Sina node data page={page} HTTP {resp.status_code}")
                 rows: Any = resp.json()
                 if not isinstance(rows, list):
-                    return []
-                out: List[str] = []
+                    return {}
+                out: Dict[str, str] = {}
                 for row in rows:
                     raw_sym = row.get("symbol") if isinstance(row, dict) else None
                     if not isinstance(raw_sym, str) or not raw_sym.strip():
                         continue
                     try:
-                        out.append(from_compact_symbol(raw_sym))
+                        std_sym = from_compact_symbol(raw_sym)
                     except ValueError:
                         continue
+                    out[std_sym] = str(row.get("name") or "").strip()
                 return out
 
         chunks = await asyncio.gather(*(_fetch_page(p) for p in range(1, pages + 1)))
-        merged = {sym for chunk in chunks for sym in chunk}
-        return sorted(merged)
+        merged: Dict[str, str] = {}
+        for chunk in chunks:
+            merged.update(chunk)
+        return merged
 
 
 @register_symbol_source("sina", "ashare")

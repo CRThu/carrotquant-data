@@ -17,7 +17,7 @@ def now_ms() -> int:
     return int(time.time() * 1000)
 
 
-_ON_CHANGE_MODES = frozenset({"events", "fields"})
+_ON_CHANGE_MODES = frozenset({"events", "fields", "timeseries"})
 
 
 @dataclass
@@ -32,6 +32,7 @@ class _TableBuffer:
     symbol_index: Dict[str, List[int]] = field(default_factory=dict)
     source: Optional[str] = None
     ts: int = 0
+    trade_date: Optional[str] = None
 
     @property
     def is_on_change(self) -> bool:
@@ -127,9 +128,10 @@ class SnapshotCache:
         source: str,
         ts: Optional[int] = None,
         mode: str = "events",
+        trade_date: Optional[str] = None,
     ) -> int:
         """
-        以全量行列表原子替换指定表（供 events / fields 多行或复合主键表使用）。
+        以全量行列表原子替换指定表（供 events / fields / timeseries 多行或复合主键表使用）。
         同时构建按 ``symbol`` 的倒排索引，兼容客户端订阅时的 ``symbols`` 过滤。
         """
         update_ts = ts if ts is not None else now_ms()
@@ -158,6 +160,7 @@ class SnapshotCache:
             buf.rows_by_symbol.clear()
             buf.source = source
             buf.ts = update_ts
+            buf.trade_date = trade_date
             return len(copied_rows)
 
     def clear_table(self, table: str) -> None:
@@ -171,6 +174,7 @@ class SnapshotCache:
             buf.symbol_index.clear()
             buf.source = None
             buf.ts = 0
+            buf.trade_date = None
 
     def get_table_meta(self, table: str) -> Tuple[int, Optional[str], int]:
         """返回 ``(row_count, source, last_update_ts)``，表未注册时抛出 ``KeyError``。"""
@@ -179,6 +183,12 @@ class SnapshotCache:
             if buf is None:
                 raise KeyError(table)
             return buf.row_count, buf.source, buf.ts
+
+    def get_table_trade_date(self, table: str) -> Optional[str]:
+        """返回表最近一次替换写入的业务交易日（未设置或未注册时返回 None）。"""
+        with self._lock:
+            buf = self._buffers.get(table)
+            return buf.trade_date if buf is not None else None
 
     def get_snapshot_rows(
         self,

@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Tuple
 class AShareSnapshotFrame:
     """
     A 股个股实时快照帧。
-    物理对应存储表 ashare.snapshot，包含基础量价、五档盘口深度与涨跌停限制。
+    物理对应存储表 ashare.snapshot，包含基础量价与五档盘口深度。
     """
     symbol: str
     timestamp: int            # UTC-0 毫秒时间戳
@@ -30,8 +30,6 @@ class AShareSnapshotFrame:
     amount: float             # 今日累计成交额 (元)
     bids: List[Tuple[float, float]] = field(default_factory=list)  # 买一至买五 [(price, volume), ...]
     asks: List[Tuple[float, float]] = field(default_factory=list)  # 卖一至卖五 [(price, volume), ...]
-    high_limit: float = 0.0                                        # 今日涨停价
-    low_limit: float = 0.0                                         # 今日跌停价
 
     def to_dict(self) -> Dict[str, Any]:
         """单次分配直接构造，1:1 对齐 ashare.snapshot 存储 Schema"""
@@ -71,8 +69,6 @@ class AShareSnapshotFrame:
             "ask_vol4": a[3][1] if len(a) > 3 else 0.0,
             "ask5": a[4][0] if len(a) > 4 else 0.0,
             "ask_vol5": a[4][1] if len(a) > 4 else 0.0,
-            "high_limit": self.high_limit,
-            "low_limit": self.low_limit,
         }
 
 

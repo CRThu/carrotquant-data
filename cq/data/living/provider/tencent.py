@@ -148,11 +148,6 @@ class TencentAShareProvider(_TencentBaseProvider[AShareSnapshotFrame]):
                 if ap > 0 or av > 0:
                     asks.append((ap, av))
 
-        raw_hl = safe_float(parts[47]) if len(parts) > 47 else 0.0
-        raw_ll = safe_float(parts[48]) if len(parts) > 48 else 0.0
-        high_limit = raw_hl if raw_hl > 0 else 0.0
-        low_limit = raw_ll if raw_ll > 0 else 0.0
-
         ts_ms, dt_str, date_str, time_str = build_time_fields_from_compact(
             parts[30] if len(parts) > 30 else ""
         )
@@ -173,8 +168,6 @@ class TencentAShareProvider(_TencentBaseProvider[AShareSnapshotFrame]):
             amount=amount,
             bids=bids,
             asks=asks,
-            high_limit=high_limit,
-            low_limit=low_limit,
         )
 
 

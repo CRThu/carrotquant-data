@@ -46,6 +46,7 @@ class SymbolPoolService:
         self._max_stale_days = max_stale_days
         self._last_refresh_attempt_mono: Optional[float] = None
         self._symbols: List[str] = []
+        self._names: Dict[str, str] = {}
         self._active_source: Optional[str] = None
         self._updated_at: Optional[str] = None
         self._last_error: Optional[str] = None
@@ -57,6 +58,10 @@ class SymbolPoolService:
     @property
     def symbols(self) -> List[str]:
         return list(self._symbols)
+
+    @property
+    def names(self) -> Dict[str, str]:
+        return dict(self._names)
 
     @property
     def active_source(self) -> Optional[str]:
@@ -72,6 +77,12 @@ class SymbolPoolService:
             data = json.load(f)
         raw_symbols = data.get("symbols") or []
         self._symbols = sorted({str(s).strip() for s in raw_symbols if str(s).strip()})
+        raw_names = data.get("names") or {}
+        self._names = (
+            {str(k).strip(): str(v).strip() for k, v in raw_names.items() if str(k).strip()}
+            if isinstance(raw_names, dict)
+            else {}
+        )
         self._active_source = data.get("source")
         self._updated_at = data.get("updated_at")
         return bool(self._symbols)
@@ -132,6 +143,7 @@ class SymbolPoolService:
         errors: List[str] = []
         chosen_name: Optional[str] = None
         chosen_symbols: List[str] = []
+        chosen_names: Dict[str, str] = {}
 
         for src in ordered_sources:
             src_name = getattr(src, "name", None) or getattr(src, "source_name", "unknown")
@@ -142,12 +154,17 @@ class SymbolPoolService:
                 else:
                     fetched = await src.fetch_symbols()
 
-                unique = sorted({str(s).strip() for s in (fetched or []) if str(s).strip()})
+                unique = sorted({str(s).strip() for s in (fetched or {}) if str(s).strip()})
                 if not unique:
                     raise RuntimeError("Empty symbol list")
 
                 chosen_name = src_name
                 chosen_symbols = unique
+                chosen_names = {
+                    s: str(fetched[s]).strip()
+                    for s in unique
+                    if fetched.get(s)
+                }
                 break
             except Exception as exc:
                 errors.append(f"{src_name}: {exc}")
@@ -159,6 +176,7 @@ class SymbolPoolService:
             raise RuntimeError(err_msg)
 
         self._symbols = chosen_symbols
+        self._names = chosen_names
         self._active_source = chosen_name
         self._last_error = None
         updated_at = ts_to_iso(
@@ -176,6 +194,7 @@ class SymbolPoolService:
             "source": chosen_name,
             "total_symbols": len(chosen_symbols),
             "symbols": chosen_symbols,
+            "names": chosen_names,
         }
         if save:
             atomic_write_json(self.cache_path, payload)

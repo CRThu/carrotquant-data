@@ -70,7 +70,7 @@ living:
   # 市场交易日历定义库 (统筹各市场交易日比对源与日内开盘时段)
   calendars:
     cn_stock:
-      file: "data/living/.cache/trade_calendar.json"
+      file: "trade_calendar.json"
       update_at: "08:30"
       sources:
         - szse
@@ -79,11 +79,11 @@ living:
         - "09:30-11:30"
         - "13:00-15:00"
 
-  # 标的代码池定义库 (每日盘前全量发现与缓存，供 streams 显式复用)
+  # 标的代码池定义库 (每日盘前全量发现与缓存，供 streams/timeseries 显式复用)
   symbols:
     cn_ashare:
       kind: "ashare"
-      file: "config/symbols_ashare.json"
+      file: "symbols_ashare.json"
       update_at: "09:15"
       sources:
         - sina
@@ -91,7 +91,7 @@ living:
 
     cn_aindex:
       kind: "aindex"
-      file: "config/symbols_aindex.json"
+      file: "symbols_aindex.json"
       update_at: "09:15"
       sources:
         - sina
@@ -166,11 +166,36 @@ living:
       sources:
         - eastmoney
 
+    - table: ashare.xdxr
+      calendar: cn_stock
+      update_at: "08:15"
+      retry_interval: "5m"
+      sources:
+        - eastmoney
+
+    - table: ashare.adj_factor
+      calendar: cn_stock
+      update_at: "20:00"
+      retry_interval: "5m"
+      sources:
+        - name: baostock
+          xdxr: ashare.xdxr
+
+  # 每日盘后定时时序表 (Timeseries - 按 symbol+timestamp 年度分区落盘，变更驱动 WS 广播)
+  timeseries:
+    - table: ashare.kline.1d
+      calendar: cn_stock
+      symbols: cn_ashare
+      update_at: "15:05"
+      retry_interval: "5m"
+      sources:
+        - sina
+        - eastmoney
+
   # 每日缓变维度映射表 (Fields - 跨日沿用旧值至新截面就绪，变更驱动 WS 广播)
   fields:
     - table: ashare.concept
       calendar: cn_stock
-      file: "config/field_concept.json"
       update_at: "08:50"
       retry_interval: "5m"
       sources:
@@ -178,7 +203,6 @@ living:
 
     - table: ashare.industry
       calendar: cn_stock
-      file: "config/field_industry.json"
       update_at: "08:55"
       retry_interval: "5m"
       sources:
@@ -197,14 +221,14 @@ living:
 | `living.storage.enabled` | `bool` | `true` | 是否启用实时流与定时表的 Parquet 持久化落盘（CLI `--no-storage` 可覆盖禁用）。 |
 | `living.storage.dir` | `string \| null` | `null` | 数据持久化根目录（`null` 时沿用 `settings.data_dir`；`config/living.yaml` 默认显式设为 `"data/living"`；CLI `--data-dir` 优先）。 |
 | `living.calendars` | `dict` | `{"cn_stock": ...}` | 市场交易日历定义库（统筹交易日历与交易时段）。 |
-| `calendars.<key>.file` | `string` | `"data/living/.cache/trade_calendar.json"` | 本地日历缓存文件路径。 |
+| `calendars.<key>.file` | `string` | `"data/living/trade_calendar.json"` | 本地日历持久化文件路径（纯文件名自动解析至 `storage.dir` 下）。 |
 | `calendars.<key>.update_at` | `string \| null` | `"08:30"` | 每日定时刷新时间（`HH:MM`）；设为 `null` 关闭自动更新。 |
 | `calendars.<key>.sources` | `list` | `["szse", "baostock"]` | 日历顺位回退源列表（书写顺序即优先级）。支持字符串或字典展开混写。 |
 | `calendars.<key>.sessions` | `list` | `["09:30-11:30", "13:00-15:00"]` | 开盘交易时段列表，支持自动跨日判定。 |
 | `calendars.<key>.timezone` | `string` | `"Asia/Shanghai"` | 所属市场时区（国内市场为 `Asia/Shanghai`，美股为 `America/New_York`）。 |
-| `living.symbols` | `dict` | `{}` | 标的代码池定义库（全市场代码发现与本地缓存）。 |
+| `living.symbols` | `dict` | `{}` | 标的代码池定义库（全市场代码与名称发现与本地持久化）。 |
 | `symbols.<key>.kind` | `string` | `"ashare"` | 标的类别标识（如 `ashare`、`aindex`）。 |
-| `symbols.<key>.file` | `string` | `"data/living/.cache/symbols.json"` | 本地标的池缓存文件路径。 |
+| `symbols.<key>.file` | `string` | `"data/living/symbols_ashare.json"` | 本地标的池持久化文件路径（纯文件名自动解析至 `storage.dir` 下）。 |
 | `symbols.<key>.update_at` | `string \| null` | `"09:15"` | 每日全量刷新时间（`HH:MM`）；超 7 天未更新视为缓存失效。 |
 | `symbols.<key>.sources` | `list` | `[]` | 标的池顺位发现数据源列表。 |
 | `living.limiters` | `dict` | `{}` | 源级共享限流策略库（按源名自动匹配或由 `limiter` 字段引用）。 |
@@ -227,16 +251,21 @@ living:
 | `events[].calendar` | `string` | `"cn_stock"` | 显式绑定的市场交易日历标识。 |
 | `events[].update_at` | `string` | `"17:30"` | 每日盘后定时拉取时间（`HH:MM`）。 |
 | `events[].retry_interval` | `string` | `"5m"` | 拉取失败或数据尚未发布时的冷却重试间隔。 |
-| `events[].file` | `string \| null` | `null` | 可选本地 JSON 缓存文件路径。 |
 | `events[].sources` | `list` | `[]` | 顺位回退数据源列表。 |
 | `living.fields` | `list` | `[]` | 每日缓变维度映射表配置列表（如概念板块、行业板块；跨日沿用旧值至新截面就绪，变更驱动广播）。 |
 | `fields[].table` | `string` | **必填** | 目标维度表标识（如 `ashare.concept`、`ashare.industry`）。 |
 | `fields[].calendar` | `string` | `"cn_stock"` | 显式绑定的市场交易日历标识。 |
 | `fields[].update_at` | `string` | `"15:30"` | 每日定时刷新时间（`HH:MM`）。 |
 | `fields[].retry_interval` | `string` | `"5m"` | 拉取失败或未出数据时的冷却重试间隔。 |
-| `fields[].file` | `string \| null` | `null` | 可选本地 JSON 缓存文件路径。 |
-| `fields[].max_stale_days` | `int \| null` | `7` | 本地缓存最大允许陈旧天数（`null` 表示永不过期）。 |
+| `fields[].max_stale_days` | `int \| null` | `7` | 持久化截面最大允许陈旧天数（`null` 表示永不过期）。 |
 | `fields[].sources` | `list` | `[]` | 顺位回退数据源列表。 |
+| `living.timeseries` | `list` | `[]` | 每日盘后定时时序表配置列表（如 `ashare.kline.1d`；按 `symbol+timestamp` 年度分区落盘，变更驱动广播）。 |
+| `timeseries[].table` | `string` | **必填** | 目标时序表标识（如 `ashare.kline.1d`）。 |
+| `timeseries[].calendar` | `string` | `"cn_stock"` | 显式绑定的市场交易日历标识。 |
+| `timeseries[].symbols` | `string \| null` | `null` | 显式绑定的标的代码池标识（对应 `symbols` 中的键，如 `cn_ashare`）。 |
+| `timeseries[].update_at` | `string` | `"15:05"` | 每日盘后定时拉取时间（`HH:MM`）。 |
+| `timeseries[].retry_interval` | `string` | `"5m"` | 拉取失败或未出数据时的冷却重试间隔。 |
+| `timeseries[].sources` | `list` | `[]` | 顺位回退数据源列表（如 `sina`、`eastmoney`）。 |
 
 ### 3. 日历源与行情驱动展开范例
 
@@ -282,7 +311,6 @@ providers:
 | `volume`, `amount` | `float64` | 今日累计成交量（手）与成交额（元） |
 | `bid1` ~ `bid5`, `bid_vol1` ~ `bid_vol5` | `float64` | 买一至买五档位价格与量 |
 | `ask1` ~ `ask5`, `ask_vol1` ~ `ask_vol5` | `float64` | 卖一至卖五档位价格与量 |
-| `high_limit`, `low_limit` | `float64` | 今日涨停价与跌停价 |
 
 ### 2. A 股指数快照 (`AIndexSnapshotFrame` ➔ `aindex.snapshot`)
 指数属于统计点位，**无买卖订单簿盘口与涨跌停限制**。存储表杜绝假盘口数据，仅保留纯净时序字段：
@@ -302,7 +330,8 @@ providers:
 
 ```
 data/living/
-├── .cache/                                      # 日历 / 标的池 / fields 运行时缓存
+├── trade_calendar.json                          # 交易日历本地持久化文件
+├── symbols_ashare.json / symbols_aindex.json    # 标的池与股票名称持久化文件
 ├── ashare.snapshot/
 │   ├── metadata.json                            # 表级 Schema 与统计水位线 (DataReader 直接可读)
 │   └── year=2026/
@@ -325,7 +354,11 @@ data/living/
 │       └── month=11/
 │           └── data.parquet
 │
-└── ashare.concept/                              # fields：保留 .cache/*.json 缓存，磁盘平铺全量覆盖最新截面
+├── ashare.kline.1d/                             # timeseries：年度 Hive 分区，按 (symbol, timestamp) 去重合并
+│   └── year=2026/
+│       └── data.parquet
+│
+└── ashare.concept/                              # fields：磁盘平铺全量覆盖最新截面，重启从 Parquet 恢复
     └── data.parquet
 ```
 
@@ -335,9 +368,10 @@ data/living/
 2. **盘后原子归档与启动自愈 (EOD Compaction & Auto-Heal)**：
    * 到达 `flush.archive`（默认 15:05），后台复用 `ParquetStorage.finalize()` 按 100 标的流式分桶合并当日分块，以 `["symbol", "timestamp"]` 排序去重、ZSTD Level 7 原子替换生成 `data.parquet` 并更新 `metadata.json`，校验后自动清除 `.staging/`；
    * 若盘中异常崩溃导致遗留未归档的 `.staging/`，下次 `cqdata living run` 启动准备阶段会自动扫描并合并归档，无需手工介入；
-3. **每日事件表与维度表差异化落盘**：
-   * `events`（龙虎榜、机构买卖）按 `year=YYYY/month=MM/data.parquet` 月度分区增量合并（按 `trade_date` 幂等覆盖当日，累积月度历史）；
-   * `fields`（概念/行业板块成分股）按 `{table}/data.parquet` 平铺全量覆盖（`mode="overwrite"`），仅保留最新一版完整截面（保留 `trade_date` 字段标记快照日期），同时保留 `config/*.json` 轻量缓存。
+3. **每日事件表、维度表与定时时序表差异化落盘**：
+   * `events`（龙虎榜、机构买卖、除权除息 `ashare.xdxr`、复权因子 `ashare.adj_factor`）按 `year=YYYY/month=MM/data.parquet` 月度分区增量合并（按 `trade_date` 幂等覆盖当日，累积月度历史）；
+   * `fields`（概念/行业板块成分股）按 `{table}/data.parquet` 平铺全量覆盖（`mode="overwrite"`），仅保留最新一版纯净维度截面（更新时间由 `metadata.json` 的 `updated_at` 承载），进程重启时直接从 `data.parquet` + `metadata.json` 恢复内存截面；
+   * `timeseries`（盘后日线 `ashare.kline.1d`）按 `year=YYYY/data.parquet` 年度分区增量合并（`["symbol", "timestamp"]` 排序去重），与离线 `timeseries` 完全兼容，`DataReader.read_matrix` 可直接拉取矩阵。
 4. **无缝接入 `DataReader` 与 SDK**：
    * 归档后可通过 `DataReader(data_dir="data/living").read_series("ashare.snapshot")` / `read_events("ashare.dragon_tiger")` 直接查询，或设置 `cq.data.settings.data_dir = "data/living"` 后调用 `cq.data.read("ashare.snapshot")`。
 
@@ -417,7 +451,7 @@ data/living/
 
 ### 3. 服务端下行推送与响应帧 (Server ➔ Client)
 
-统一采用 `columns` + 二维 `data` 矩阵，包含目标表完整字段（`AShareSnapshotFrame` 35 列 / `AIndexSnapshotFrame` 13 列），零裁剪透传：
+统一采用 `columns` + 二维 `data` 矩阵，包含目标表完整字段（`AShareSnapshotFrame` 33 列 / `AIndexSnapshotFrame` 13 列），零裁剪透传：
 
 ```json
 // 1. 订阅/退订确认、错误响应与心跳响应 (校验失败或非法 JSON 返回 ok: false 与 error)
@@ -474,7 +508,7 @@ data/living/
   "req_id": "snap-2",
   "ts": 1764034260000,
   "results": {
-    "ashare.snapshot": { "table": "ashare.snapshot", "source": "tencent", "ts": 1764034260000, "count": 1, "columns": ["symbol", "...35列..."], "data": [["..."]] },
+    "ashare.snapshot": { "table": "ashare.snapshot", "source": "tencent", "ts": 1764034260000, "count": 1, "columns": ["symbol", "...33列..."], "data": [["..."]] },
     "aindex.snapshot": { "table": "aindex.snapshot", "source": "sina", "ts": 1764034260000, "count": 1, "columns": ["symbol", "...13列..."], "data": [["..."]] }
   }
 }

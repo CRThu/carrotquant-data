@@ -54,8 +54,6 @@ def _make_stock_frame(symbol: str, price: float, ts: int = 1764034260000) -> ASh
         amount=54986947.0,
         bids=[(price, 100.0)],
         asks=[(price + 0.01, 200.0)],
-        high_limit=round(price * 1.1, 2),
-        low_limit=round(price * 0.9, 2),
     )
 
 
@@ -214,7 +212,7 @@ def _build_test_config(
 
 
 def test_snapshot_store_payload_and_empty_defaults():
-    """验证 SnapshotCache 空表默认响应、全量 35 列契约与空帧防御。"""
+    """验证 SnapshotCache 空表默认响应、全量 33 列契约与空帧防御。"""
     store = SnapshotCache(["ashare.snapshot", "aindex.snapshot"])
 
     empty_stock = store.format_snapshot_payload("ashare.snapshot")
@@ -245,7 +243,7 @@ def test_snapshot_store_payload_and_empty_defaults():
     assert compact["type"] == "snapshot"
     assert compact["source"] == "tencent"
     assert compact["count"] == 1
-    assert len(compact["columns"]) == 35
+    assert len(compact["columns"]) == 33
     assert compact["data"][0][0] == "sz.000001"
     assert compact["data"][0][5] == 11.20
 
@@ -450,7 +448,7 @@ async def test_ws_server_auth_queries_subscriptions_and_status_push():
             assert health["ws_clients"] == 1
             assert "ashare.snapshot" in health["streams"]
 
-            # 单表点查 (compact 35列)
+            # 单表点查 (compact 33列)
             await ws.send(
                 json.dumps(
                     {
@@ -465,7 +463,7 @@ async def test_ws_server_auth_queries_subscriptions_and_status_push():
             assert snap_single["type"] == "snapshot"
             assert snap_single["req_id"] == "s-1"
             assert snap_single["count"] == 1
-            assert len(snap_single["columns"]) == 35
+            assert len(snap_single["columns"]) == 33
             assert snap_single["data"][0][0] == "sz.000001"
 
             # 多表点查
@@ -650,7 +648,7 @@ async def test_symbol_pool_service_sync_cache_and_daily_refresh(tmp_path):
         name = "sina"
 
         async def fetch_symbols(self):
-            return ["sz.300750", "sh.600000", "sh.600000"]
+            return {"sz.300750": "宁德时代", "sh.600000": "浦发银行"}
 
     svc = SymbolPoolService(
         pool_cfg,

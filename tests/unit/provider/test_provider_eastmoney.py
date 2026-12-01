@@ -444,6 +444,7 @@ class TestToStandardSymbol:
         ("300750", "sz.300750"),
         ("830000", "bj.830000"),
         ("430000", "bj.430000"),
+        ("920001", "bj.920001"),
         (" 600000 ", "sh.600000"),
     ])
     def test_to_standard_symbol(self, input_code, expected):
@@ -524,4 +525,65 @@ class TestEmptyDataDefense:
             provider.fetch("ashare.dragon_tiger.eastmoney", "_ALL_", 0, 1781712000000)
             args = mock.call_args
             assert args[0][0] == "1970-01-01"
+
+
+def test_fetch_xdxr_rows_normalizes_symbols_and_ratios():
+    """验证 em_primitives.fetch_xdxr_rows 对 RPT_SHAREBONUS_DET 字段与北交所代码的标准化。"""
+    from cq.data.provider.em_primitives import fetch_xdxr_rows
+
+    captured = {}
+
+    def fake_dc(**kwargs):
+        captured.update(kwargs)
+        return {
+            "count": 2,
+            "data": [
+                {
+                    "SECURITY_CODE": "600519",
+                    "SECURITY_NAME_ABBR": "贵州茅台",
+                    "EX_DIVIDEND_DATE": "2026-12-01 00:00:00",
+                    "EQUITY_RECORD_DATE": "2026-11-30 00:00:00",
+                    "PLAN_NOTICE_DATE": "2026-11-20 00:00:00",
+                    "PRETAX_BONUS_RMB": "238.82",
+                    "BONUS_IT_RATIO": None,
+                    "BONUS_RATIO": 0,
+                    "IT_RATIO": 0,
+                    "IMPL_PLAN_PROFILE": "10派238.82元",
+                },
+                {
+                    "SECURITY_CODE": "920001",
+                    "SECURITY_NAME_ABBR": "北交测试",
+                    "EX_DIVIDEND_DATE": "2026-12-01 00:00:00",
+                    "EQUITY_RECORD_DATE": "2026-11-30 00:00:00",
+                    "PLAN_NOTICE_DATE": "2026-11-21 00:00:00",
+                    "PRETAX_BONUS_RMB": 1.5,
+                    "BONUS_IT_RATIO": 5.0,
+                    "BONUS_RATIO": 2.0,
+                    "IT_RATIO": 3.0,
+                    "IMPL_PLAN_PROFILE": "10送2转3派1.5元",
+                },
+            ],
+        }
+
+    cols, rows = fetch_xdxr_rows("2026-12-01", "2026-12-01", datacenter_fn=fake_dc)
+    assert captured["report_name"] == "RPT_SHAREBONUS_DET"
+    assert "(EX_DIVIDEND_DATE>='2026-12-01')(EX_DIVIDEND_DATE<='2026-12-01')" in captured["filter_str"]
+    assert "cash_div_per_10" in cols
+    assert len(rows) == 2
+    assert rows[0]["symbol"] == "sh.600519"
+    assert rows[0]["trade_date"] == "2026-12-01"
+    assert rows[0]["record_date"] == "2026-11-30"
+    assert rows[0]["cash_div_per_10"] == pytest.approx(238.82)
+    assert rows[0]["bonus_it_ratio"] is None
+    assert rows[1]["symbol"] == "bj.920001"
+    assert rows[1]["bonus_it_ratio"] == pytest.approx(5.0)
+
+    captured_single: dict = {}
+
+    def fake_dc_single(report_name, *, filter_str=None, **kwargs):
+        captured_single["filter_str"] = filter_str
+        return {"count": 0, "data": []}
+
+    fetch_xdxr_rows("2026-12-01", "2026-12-01", code="sh.600519", datacenter_fn=fake_dc_single)
+    assert '(SECURITY_CODE="600519")' in captured_single["filter_str"]
 

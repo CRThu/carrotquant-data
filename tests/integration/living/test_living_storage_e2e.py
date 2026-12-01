@@ -38,6 +38,7 @@ from cq.data.living.config.models import (
     SourceItemConfig,
     StorageConfig,
     StreamConfig,
+    TimeseriesConfig,
 )
 from cq.data.living.model.frame import AShareSnapshotFrame
 from cq.data.living.provider.base import BaseQuoteProvider, ProbeResult
@@ -103,8 +104,6 @@ class _LocalAShareProvider(BaseQuoteProvider):
                 amount=10000.0 * self._step,
                 bids=[(9.99, 100.0)],
                 asks=[(10.01, 200.0)],
-                high_limit=10.89,
-                low_limit=8.91,
             ),
             AShareSnapshotFrame(
                 symbol="sz.000001",
@@ -122,8 +121,6 @@ class _LocalAShareProvider(BaseQuoteProvider):
                 amount=0.0,
                 bids=[],
                 asks=[],
-                high_limit=12.65,
-                low_limit=10.35,
             ),
         ]
 
@@ -178,9 +175,16 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
             FieldConfig(
                 table="ashare.concept",
                 calendar="cn_stock",
-                file=str(tmp_path / "concept.json"),
                 update_at="00:00",
                 sources=[SourceItemConfig(name="eastmoney")],
+            )
+        ],
+        timeseries=[
+            TimeseriesConfig(
+                table="ashare.kline.1d",
+                calendar="cn_stock",
+                update_at="00:00",
+                sources=[SourceItemConfig(name="sina")],
             )
         ],
     )
@@ -221,6 +225,26 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         source="eastmoney",
         trade_date="2026-11-27",
     )
+    ts_res = TableFetchResult(
+        columns=["symbol", "trade_date", "timestamp", "datetime", "open", "high", "low", "close", "pre_close", "volume", "amount"],
+        rows=[
+            {
+                "symbol": "sh.600000",
+                "trade_date": "2026-11-27",
+                "timestamp": int(datetime(2026, 11, 27, 15, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000),
+                "datetime": "2026-11-27T15:00:00.000+08:00",
+                "open": 10.2,
+                "high": 10.6,
+                "low": 10.1,
+                "close": 10.5,
+                "pre_close": 10.3,
+                "volume": 50000.0,
+                "amount": 52000000.0,
+            }
+        ],
+        source="sina",
+        trade_date="2026-11-27",
+    )
 
     cal = _StubCalendar(trading_day=True, in_session=True)
     provider = _LocalAShareProvider(ts_active, ts_suspended)
@@ -230,6 +254,7 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         calendar_factory=lambda _, __: cal,
         event_source_factory=lambda _, __: _LocalTableSource(ev_res),
         field_source_factory=lambda _, __: _LocalTableSource(fld_res),
+        timeseries_source_factory=lambda _, __: _LocalTableSource(ts_res),
         symbols_override={"ashare.snapshot": ["sh.600000", "sz.000001"]},
         idle_sleep_seconds=0.05,
     )
@@ -271,11 +296,13 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
                 runner._storage.has_staged_data("2026-11-27")
                 and (tmp_path / "ashare.dragon_tiger" / "year=2026" / "month=11" / "data.parquet").is_file()
                 and (tmp_path / "ashare.concept" / "data.parquet").is_file()
+                and (tmp_path / "ashare.kline.1d" / "year=2026" / "data.parquet").is_file()
             ):
                 break
             await asyncio.sleep(0.05)
 
         assert (tmp_path / "ashare.concept" / "data.parquet").is_file()
+        assert (tmp_path / "ashare.kline.1d" / "year=2026" / "data.parquet").is_file()
 
         assert runner._storage.has_staged_data("2026-11-27") is True
         # 仅存在 .staging 时 DataReader 隔离，不读取未归档分片
@@ -320,6 +347,7 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         calendar_factory=lambda _, __: cal,
         event_source_factory=lambda _, __: _LocalTableSource(ev_res),
         field_source_factory=lambda _, __: _LocalTableSource(fld_res),
+        timeseries_source_factory=lambda _, __: _LocalTableSource(ts_res),
         symbols_override={"ashare.snapshot": ["sh.600000", "sz.000001"]},
     )
     await rt_recover.prepare()
@@ -327,6 +355,7 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
     assert not orphan_field_stage.exists()
     assert (tmp_path / "ashare.snapshot" / "year=2026" / "month=11" / "day=26" / "data.parquet").is_file()
     assert (tmp_path / "ashare.concept" / "data.parquet").is_file()
+    assert rt_recover.cache.get_table_meta("ashare.concept")[0] == 1
 
     # 5. 验证与离线 Python SDK、FastAPI REST 与 Typer CLI 100% 互通（退出前恢复全局 settings）
     orig_data_dir = settings.data_dir
@@ -334,7 +363,7 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         settings.data_dir = str(tmp_path)
 
         tables = {t["table_id"] for t in cq.data.list_tables()}
-        assert {"ashare.snapshot", "ashare.dragon_tiger", "ashare.concept"} <= tables
+        assert {"ashare.snapshot", "ashare.dragon_tiger", "ashare.concept", "ashare.kline.1d"} <= tables
         assert cq.data.list_symbols("ashare.snapshot") == ["sh.600000", "sz.000001"]
         assert cq.data.get_row_count("ashare.snapshot") >= 3
 

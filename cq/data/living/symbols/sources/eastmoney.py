@@ -27,7 +27,7 @@ from cq.data.provider.em_utils import (
     from_em_market_code,
 )
 
-_SYMBOL_FIELDS = "f2,f12,f13,f18"
+_SYMBOL_FIELDS = "f2,f12,f13,f14,f18"
 
 
 class _EastMoneySymbolBaseSource(AsyncHttpSessionMixin, BaseSymbolSource):
@@ -98,9 +98,9 @@ class _EastMoneySymbolBaseSource(AsyncHttpSessionMixin, BaseSymbolSource):
 
         raise RuntimeError(f"EastMoney clist all endpoints failed: {last_exc}")
 
-    async def fetch_symbols(self) -> List[str]:
+    async def fetch_symbols(self) -> Dict[str, str]:
         if not self.clist_fs:
-            return []
+            return {}
 
         first_data = await self._request_clist_page(1)
         total = int(first_data.get("total") or 0)
@@ -113,7 +113,7 @@ class _EastMoneySymbolBaseSource(AsyncHttpSessionMixin, BaseSymbolSource):
                 page_data = await self._request_clist_page(page)
                 items.extend(page_data.get("diff") or [])
 
-        symbols: List[str] = []
+        names: Dict[str, str] = {}
         for item in items:
             if not isinstance(item, dict):
                 continue
@@ -128,8 +128,8 @@ class _EastMoneySymbolBaseSource(AsyncHttpSessionMixin, BaseSymbolSource):
                     continue
                 if sym.startswith("bj.81"):
                     continue
-            symbols.append(sym)
-        return sorted(set(symbols))
+            names[sym] = str(item.get("f14") or "").strip()
+        return names
 
 
 @register_symbol_source("eastmoney", "ashare")

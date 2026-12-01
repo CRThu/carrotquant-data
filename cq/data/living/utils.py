@@ -207,3 +207,11 @@ def is_cache_expired(
         return True
 
     return (now_local - updated_dt) > timedelta(days=max_stale_days)
+
+
+def trade_date_close_ts(trade_date: str, tz_name: str = "Asia/Shanghai") -> int:
+    """将 YYYY-MM-DD 交易日对齐至市场收盘时间 (15:00:00) 的 UTC 毫秒时间戳。"""
+    dt = datetime.strptime(trade_date[:10], "%Y-%m-%d").replace(
+        hour=15, minute=0, second=0, microsecond=0, tzinfo=ZoneInfo(tz_name)
+    )
+    return int(dt.timestamp() * 1000)

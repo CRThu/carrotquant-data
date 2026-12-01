@@ -188,7 +188,7 @@ LivingRuntime & StreamRunner (异步多流调度协调器)
 ### 4.3 实时数据服务模块 (Living Daemon)
 - **版本归属**：`cq.data.living` 强绑定宿主包版本，单点权威引用 `from cq.data import __version__`，严禁独立维护版本号。
 - **`LivingRuntime` / `StreamRunner`** (`runtime.py`): 异步多流调度协调器，基于 `TradeCalendarService` 进行交易时段门控（非盘中零请求休眠），支持自动标的池发现与主备源连续失败熔断切换、探活恢复及 `StatusEvent` 状态广播。
-- **`SnapshotCache`** (`cache.py`): 线程安全的内存最新截面缓存，按 `AShareSnapshotFrame` (35 列) 与 `AIndexSnapshotFrame` (13 列) 忠实序列化为 `compact` 矩阵或 `object` 数组。
+- **`SnapshotCache`** (`cache.py`): 线程安全的内存最新截面缓存，按 `AShareSnapshotFrame` (33 列) 与 `AIndexSnapshotFrame` (13 列) 忠实序列化为 `compact` 矩阵或 `object` 数组。
 - **`LivingWSServer`** (`server.py`): 基于原生 `websockets` 的纯 WebSocket 服务网关（默认 `ws://127.0.0.1:8765/ws`），支持握手阶段可选 Token 鉴权（`Authorization: Bearer <token>` 或 `?token=<token>`）、`subscribe`/`unsubscribe`/`snapshot`/`health`/`ping` 指令及慢消费者有界队列旧帧淘汰保护。
 - **`StreamStorage` / `ScheduledStorage`** (`storage.py`): 复用 `ParquetStorage` 与 `MetadataManager` 实现二级持久化：`streams` 按 `year=YYYY/month=MM/day=DD/.staging` 微批暂存并于 `flush.archive`（或启动自愈）合并为 `data.parquet`；`events` 按 `year=YYYY/month=MM/data.parquet` 月度分区按 `trade_date` 幂等覆盖累积，`fields` 按平铺 `data.parquet` 全量覆盖最新截面。
 
@@ -260,7 +260,7 @@ data/
 │       ├── data.parquet                        # fields (无 timestamp) 平铺模式
 │       └── metadata.json
 └── living/
-    ├── .cache/                                 # 日历 / 标的池 / 维度表运行时缓存
+    ├── trade_calendar.json / symbols_*.json    # 日历 / 标的池与名称映射本地持久化文件
     └── {table_id}/                             # Living 单格式直铺表目录
         ├── year={yyyy}/month={mm}/day={dd}/
         │   ├── data.parquet

@@ -206,8 +206,6 @@ def test_ashare_snapshot_frame_to_dict():
         amount=13320000.0,
         bids=[(10.68, 500.0), (10.67, 300.0)],
         asks=[(10.69, 400.0), (10.70, 600.0)],
-        high_limit=11.83,
-        low_limit=9.68,
     )
     d = frame.to_dict()
     assert d["symbol"] == "sh.600000"
@@ -215,8 +213,7 @@ def test_ashare_snapshot_frame_to_dict():
     assert d["bid1"] == 10.68
     assert d["bid_vol1"] == 500.0
     assert d["bid3"] == 0.0
-    assert d["high_limit"] == 11.83
-    assert d["low_limit"] == 9.68
+    assert len(d) == 33
 
 
 def test_aindex_snapshot_frame_to_dict():
@@ -242,7 +239,6 @@ def test_aindex_snapshot_frame_to_dict():
     assert d["volume"] == 450000000.0
     assert d["amount"] == 620000000000.0
     assert "bid1" not in d
-    assert "high_limit" not in d
 
 
 def test_cli_living_commands(config_dir, monkeypatch):
@@ -306,11 +302,11 @@ def test_living_root_resolution_and_precedence(config_dir, tmp_path, monkeypatch
 
     yaml_path = config_dir / "living.yaml"
 
-    # 1. 默认 root="." 保持 .cache 相对路径
+    # 1. 默认 root="." 保持相对路径解析至 storage.dir
     cfg_default = load_living_config(yaml_path)
     assert cfg_default.root == "."
-    assert cfg_default.calendars["cn_stock"].file == "data/living/.cache/trade_calendar.json"
-    assert cfg_default.symbols["cn_ashare"].file == "data/living/.cache/symbols_ashare.json"
+    assert cfg_default.calendars["cn_stock"].file == "data/living/trade_calendar.json"
+    assert cfg_default.symbols["cn_ashare"].file == "data/living/symbols_ashare.json"
 
     # 2. YAML 中 ${CQDATA_LIVING_ROOT} 插值重定向相对路径
     env_root = tmp_path / "env_root"
@@ -323,8 +319,9 @@ def test_living_root_resolution_and_precedence(config_dir, tmp_path, monkeypatch
     cfg_env = load_living_config(interp_yaml)
     assert Path(cfg_env.storage.dir) == env_root / "data/living"
     assert Path(cfg_env.log.dir) == env_root / "logs/living"
-    assert Path(cfg_env.calendars["cn_stock"].file) == env_root / "data/living/.cache/trade_calendar.json"
-    assert Path(cfg_env.fields[0].file) == env_root / "data/living/.cache/field_concept.json"
+    assert Path(cfg_env.calendars["cn_stock"].file) == env_root / "data/living/trade_calendar.json"
+    assert Path(cfg_env.symbols["cn_ashare"].file) == env_root / "data/living/symbols_ashare.json"
+    assert cfg_env.get_field("ashare.concept") is not None
 
     # 3. 显式参数 root 覆盖环境变量，且绝对路径保持不变
     cli_root = tmp_path / "cli_root"

@@ -57,8 +57,6 @@ def _make_stock_frame(symbol: str, price: float, ts: int, volume: float = 1000.0
         amount=price * volume * 100.0,
         bids=[(price - 0.01, 100.0)],
         asks=[(price + 0.01, 200.0)],
-        high_limit=round(price * 1.1, 2),
-        low_limit=round(price * 0.9, 2),
     )
 
 
@@ -353,7 +351,7 @@ async def test_scheduled_storage_fields_flat_and_events_monthly_parquet(tmp_path
     df_field = reader.read_events("ashare.concept")
     assert len(df_field) == 1
     assert df_field["board_code"].to_list() == ["BK02"]
-    assert df_field["trade_date"].to_list() == ["2026-11-27"]
+    assert "trade_date" not in df_field.columns
     assert "timestamp" not in df_field.columns
 
     meta_reader = MetadataReader(data_dir=tmp_path)
@@ -566,18 +564,18 @@ async def test_scheduled_storage_t0_null_schema_cross_month_and_heal_pending(tmp
     assert healed_field_meta["layout"] == "flat"
     assert "timestamp" not in healed_field_meta["schema"]
 
-    # trade_date 首行为 None 时自动回退到当前交易日而非生成字符串 "None"
+    # trade_date 首行为 None 时自动回退到当前交易日而非生成字符串 "None" (events)
     assert await persister.save_result(
-        "null.td.field",
+        "null.td.event",
         TableFetchResult(
             columns=["trade_date", "board_code", "symbol"],
             rows=[{"trade_date": None, "board_code": "BK01", "symbol": "sh.600000"}],
             source="eastmoney",
             trade_date=None,
         ),
-        kind="fields",
+        kind="events",
     ) == 1
-    assert DataReader(data_dir=tmp_path).read_events("null.td.field")["trade_date"][0] != "None"
+    assert DataReader(data_dir=tmp_path).read_events("null.td.event")["trade_date"][0] != "None"
 
 
 @pytest.mark.asyncio

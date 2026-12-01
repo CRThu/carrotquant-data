@@ -7,7 +7,7 @@ cq/data/living/symbols/base.py
 from __future__ import annotations
 
 import abc
-from typing import List, Optional, Self
+from typing import Dict, List, Optional, Self
 
 from cq.data.living.config.models import SourceItemConfig, parse_duration
 
@@ -51,5 +51,5 @@ class BaseSymbolSource(abc.ABC):
         await self.close()
 
     @abc.abstractmethod
-    async def fetch_symbols(self) -> List[str]:
-        """拉取今日在市全量标准化标的代码列表。"""
+    async def fetch_symbols(self) -> Dict[str, str]:
+        """拉取今日在市全量 ``{symbol: stock_name}`` 映射字典。"""

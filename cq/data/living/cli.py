@@ -131,7 +131,10 @@ def run_cmd(
     active_streams = [s for s in cfg.streams if stream is None or s.table == stream or s.name == stream]
     active_events = [e for e in cfg.events if stream is None or e.table == stream or e.name == stream]
     active_fields = [f for f in cfg.fields if stream is None or f.table == stream or f.name == stream]
-    if stream is not None and not (active_streams or active_events or active_fields):
+    active_timeseries = [t for t in cfg.timeseries if stream is None or t.table == stream or t.name == stream]
+    if stream is not None and not (
+        active_streams or active_events or active_fields or active_timeseries
+    ):
         raise typer.BadParameter(f"未在配置中找到匹配的数据流或每日表: {stream}", param_hint="--stream")
 
     typer.secho("[*] 正在初始化 CarrotQuant Living 实时服务...", fg=typer.colors.CYAN)
@@ -142,15 +145,18 @@ def run_cmd(
         f"[*] 数据持久化: {'已启用 -> ' + resolved_data_dir if resolved_storage_enabled else '已禁用'}"
     )
     typer.secho(
-        f"[*] 激活数据流: {len(active_streams)}, 每日事件: {len(active_events)}, 每日维度表: {len(active_fields)}",
+        f"[*] 激活数据流: {len(active_streams)}, 每日事件: {len(active_events)}, "
+        f"每日维度表: {len(active_fields)}, 每日时序表: {len(active_timeseries)}",
         fg=typer.colors.GREEN,
     )
     for s in active_streams:
-        typer.echo(f"    - [stream] {s.table} (采样周期: {s.interval}, 驱动源: {len(s.providers)})")
+        typer.echo(f"    - [stream]     {s.table} (采样周期: {s.interval}, 驱动源: {len(s.providers)})")
     for e in active_events:
-        typer.echo(f"    - [event]  {e.table} (定时: {e.update_at}, 重试: {e.retry_interval})")
+        typer.echo(f"    - [event]      {e.table} (定时: {e.update_at}, 重试: {e.retry_interval})")
     for f in active_fields:
-        typer.echo(f"    - [field]  {f.table} (定时: {f.update_at}, 重试: {f.retry_interval})")
+        typer.echo(f"    - [field]      {f.table} (定时: {f.update_at}, 重试: {f.retry_interval})")
+    for t in active_timeseries:
+        typer.echo(f"    - [timeseries] {t.table} (定时: {t.update_at}, 重试: {t.retry_interval})")
 
     try:
         asyncio.run(
@@ -192,3 +198,4 @@ def status_cmd(
     typer.echo(f"已定义数据流数: {len(cfg.streams)}")
     typer.echo(f"已定义事件表数: {len(cfg.events)}")
     typer.echo(f"已定义维度表数: {len(cfg.fields)}")
+    typer.echo(f"已定义时序表数: {len(cfg.timeseries)}")

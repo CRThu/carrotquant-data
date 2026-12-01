@@ -25,7 +25,7 @@ living:
   calendars:
     # A 股股票与指数交易日历
     cn_stock:
-      file: "data/living/.cache/trade_calendar.json"
+      file: "trade_calendar.json"
       update_at: "08:30"
       # 日历顺位回退数据源 (书写顺序即优先级，主力源健康时直接采信，异常时顺位回退)
       sources:
@@ -72,7 +72,7 @@ living:
   symbols:
     cn_ashare:
       kind: "ashare"
-      file: "data/living/.cache/symbols_ashare.json"
+      file: "symbols_ashare.json"
       update_at: "09:15"
       sources:
         - sina
@@ -80,7 +80,7 @@ living:
 
     cn_aindex:
       kind: "aindex"
-      file: "data/living/.cache/symbols_aindex.json"
+      file: "symbols_aindex.json"
       update_at: "09:15"
       sources:
         - sina
@@ -170,6 +170,13 @@ living:
   # 每日强时效事件表 (Events - 跨交易日自动失效清空，变更驱动 WS 广播)
   # ----------------------------------------------------------------------------
   events:
+    - table: ashare.xdxr
+      calendar: cn_stock
+      update_at: "08:15"
+      retry_interval: "5m"
+      sources:
+        - eastmoney
+
     - table: ashare.dragon_tiger
       calendar: cn_stock
       update_at: "17:30"
@@ -184,13 +191,33 @@ living:
       sources:
         - eastmoney
 
+    - table: ashare.adj_factor
+      calendar: cn_stock
+      update_at: "20:00"
+      retry_interval: "5m"
+      sources:
+        - name: baostock
+          xdxr: ashare.xdxr
+
+  # ----------------------------------------------------------------------------
+  # 每日盘后定时时序表 (Timeseries - 按 symbol+timestamp 年度分区落盘，变更驱动 WS 广播)
+  # ----------------------------------------------------------------------------
+  timeseries:
+    - table: ashare.kline.1d
+      calendar: cn_stock
+      symbols: cn_ashare
+      update_at: "15:05"
+      retry_interval: "5m"
+      sources:
+        - sina
+        - eastmoney
+
   # ----------------------------------------------------------------------------
   # 每日缓变维度映射表 (Fields - 跨日沿用旧值至新截面就绪，变更驱动 WS 广播)
   # ----------------------------------------------------------------------------
   fields:
     - table: ashare.concept
       calendar: cn_stock
-      file: "data/living/.cache/field_concept.json"
       update_at: "08:50"
       retry_interval: "5m"
       sources:
@@ -198,7 +225,6 @@ living:
 
     - table: ashare.industry
       calendar: cn_stock
-      file: "data/living/.cache/field_industry.json"
       update_at: "08:55"
       retry_interval: "5m"
       sources:

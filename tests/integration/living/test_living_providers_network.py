@@ -125,13 +125,16 @@ async def test_live_sina_today_symbol_discovery():
     """验证新浪今日在市股票与指数全量代码发现 (<2s)"""
     async with SinaAShareSymbolSource() as s_stock:
         stock_syms = await s_stock.fetch_symbols()
+        assert isinstance(stock_syms, dict)
         assert len(stock_syms) >= 5000
         assert "sh.600000" in stock_syms
+        assert stock_syms["sh.600000"]
         assert "sz.000001" in stock_syms
         assert any(s.startswith("bj.") for s in stock_syms)
 
     async with SinaIndexSymbolSource() as s_idx:
         idx_syms = await s_idx.fetch_symbols()
+        assert isinstance(idx_syms, dict)
         assert len(idx_syms) >= 400
         assert "sh.000001" in idx_syms
 

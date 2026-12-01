@@ -157,8 +157,6 @@ class XueqiuAShareProvider(_XueqiuBaseProvider[AShareSnapshotFrame]):
             pre_close=safe_float(quote.get("last_close")),
             volume=safe_float(quote.get("volume")) / 100.0,
             amount=safe_float(quote.get("amount")),
-            high_limit=safe_float(quote.get("limit_up")),
-            low_limit=safe_float(quote.get("limit_down")),
         )
 
 

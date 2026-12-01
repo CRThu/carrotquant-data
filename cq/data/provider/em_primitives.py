@@ -160,6 +160,28 @@ INST_NUM_COLS = (
     "D10_CLOSE_ADJCHRATE",
 )
 
+XDXR_FIELD_MAP = {
+    "SECURITY_CODE": "symbol",                  # 股票代码
+    "SECURITY_NAME_ABBR": "stock_name",         # 股票简称
+    "EX_DIVIDEND_DATE": "trade_date",           # 除权除息日
+    "EQUITY_RECORD_DATE": "record_date",        # 股权登记日
+    "PLAN_NOTICE_DATE": "plan_notice_date",     # 预案公告日
+    "PRETAX_BONUS_RMB": "cash_div_per_10",      # 税前每10股派息(元)
+    "BONUS_IT_RATIO": "bonus_it_ratio",         # 每10股送转总比例
+    "BONUS_RATIO": "bonus_ratio",               # 每10股送股比例
+    "IT_RATIO": "transfer_ratio",               # 每10股转增比例
+    "IMPL_PLAN_PROFILE": "plan_profile",        # 分红送转方案说明
+}
+
+XDXR_COLUMNS = ",".join(XDXR_FIELD_MAP.keys())
+
+XDXR_NUM_COLS = (
+    "PRETAX_BONUS_RMB",
+    "BONUS_IT_RATIO",
+    "BONUS_RATIO",
+    "IT_RATIO",
+)
+
 
 def build_datacenter_schema(field_map: dict[str, str], num_cols: tuple[str, ...]) -> dict[str, str]:
     """依据字段映射与数值列定义生成显式 Schema（避免 T+0 全空列被推断为 Null）。"""
@@ -172,6 +194,7 @@ def build_datacenter_schema(field_map: dict[str, str], num_cols: tuple[str, ...]
 
 LHB_SCHEMA: dict[str, str] = build_datacenter_schema(LHB_FIELD_MAP, LHB_NUM_COLS)
 INST_SCHEMA: dict[str, str] = build_datacenter_schema(INST_FIELD_MAP, INST_NUM_COLS)
+XDXR_SCHEMA: dict[str, str] = build_datacenter_schema(XDXR_FIELD_MAP, XDXR_NUM_COLS)
 BOARD_CONS_SCHEMA: dict[str, str] = {col: "String" for col in BOARD_CONS_COLUMNS}
 
 
@@ -199,7 +222,7 @@ def to_standard_symbol(code: str) -> str:
     raw = str(code).strip()
     if raw.startswith("6"):
         return f"sh.{raw}"
-    if raw.startswith("8") or raw.startswith("4"):
+    if raw.startswith(("8", "4", "92")):
         return f"bj.{raw}"
     return f"sz.{raw}"
 
@@ -449,6 +472,9 @@ def fetch_datacenter_paginated(
     return all_rows
 
 
+_DATE_STRIP_COLS = frozenset({"TRADE_DATE", "EX_DIVIDEND_DATE", "EQUITY_RECORD_DATE", "PLAN_NOTICE_DATE"})
+
+
 def _normalize_datacenter_rows(
     raw_rows: list[dict[str, Any]],
     field_map: dict[str, str],
@@ -462,7 +488,7 @@ def _normalize_datacenter_rows(
         item: dict[str, Any] = {}
         for src_col, dst_col in field_map.items():
             val = raw.get(src_col)
-            if src_col == "TRADE_DATE" and val is not None:
+            if src_col in _DATE_STRIP_COLS and val is not None:
                 val = str(val)[:10]
             elif src_col == "SECURITY_CODE" and val is not None:
                 val = to_standard_symbol(str(val))
@@ -517,3 +543,29 @@ def fetch_inst_trade_rows(
         datacenter_fn=datacenter_fn,
     )
     return _normalize_datacenter_rows(raw_rows, INST_FIELD_MAP, INST_NUM_COLS)
+
+
+def fetch_xdxr_rows(
+    start_date: str,
+    end_date: str,
+    *,
+    code: str | None = None,
+    datacenter_fn: Callable[..., dict] | None = None,
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """拉取指定除权除息日区间的分红送转明细 (RPT_SHAREBONUS_DET)，返回 ``(columns, standardized_rows)``。"""
+    datacenter_fn = datacenter_fn or em_datacenter
+    code_filter = f'(SECURITY_CODE="{clean_code(code)}")' if code else ""
+    filter_str = (
+        f"(EX_DIVIDEND_DATE>='{start_date}')"
+        f"(EX_DIVIDEND_DATE<='{end_date}')"
+        f"{code_filter}"
+    )
+    raw_rows = fetch_datacenter_all_pages(
+        "RPT_SHAREBONUS_DET",
+        XDXR_COLUMNS,
+        filter_str,
+        sort_columns="EX_DIVIDEND_DATE,SECURITY_CODE",
+        sort_types="1,1",
+        datacenter_fn=datacenter_fn,
+    )
+    return _normalize_datacenter_rows(raw_rows, XDXR_FIELD_MAP, XDXR_NUM_COLS)

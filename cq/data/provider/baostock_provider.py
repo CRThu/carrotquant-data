@@ -1,6 +1,5 @@
 import os
 import socket
-import threading
 
 import baostock as bs
 import polars as pl
@@ -14,6 +13,7 @@ from tenacity import (
     retry_if_exception_type,
 )
 from cq.data.provider.base import BaseProvider
+from cq.data.provider.bs_primitives import BS_LOCK
 from cq.data.provider.provider_manager import ProviderManager, register_provider, register_table
 from cq.data.provider.data_cleaner import DataCleaner
 from cq.data.utils.time_utils import ts_to_str
@@ -43,8 +43,8 @@ class BaostockProvider(BaseProvider):
     Baostock 数据源驱动实现
     """
 
-    # 类级别可重入线程锁，确保全局 baostock C/socket 模块调用的线程安全
-    _lock = threading.RLock()
+    # 引用全局 Baostock 可重入线程锁，确保离线与实时模块共用同一把串行锁
+    _lock = BS_LOCK
 
     def __init__(self):
         """

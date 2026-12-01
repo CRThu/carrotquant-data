@@ -8,6 +8,7 @@ Living 行情驱动抽象契约、注册工厂、5 大实盘数据源解析与�
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
@@ -220,8 +221,6 @@ async def test_tencent_ashare_parsing_and_688_normalization():
     assert f_main.amount == 54986947.0
     assert f_main.bids[:2] == [(10.64, 634.0), (10.63, 888.0)]
     assert f_main.asks[0] == (10.65, 549.0)
-    assert f_main.high_limit == 11.76
-    assert f_main.low_limit == 9.62
     assert f_main.datetime.endswith("+08:00")
 
     # 科创板 688 股数 / 100 -> 手数
@@ -335,7 +334,7 @@ async def test_sina_and_eastmoney_symbol_discovery():
     sina_stock = SinaAShareSymbolSource(session=sina_session)
     sina_stock.discovery_page_size = 2
     syms = await sina_stock.fetch_symbols()
-    assert syms == ["bj.430047", "sh.600000", "sz.000001"]
+    assert sorted(syms.keys()) == ["bj.430047", "sh.600000", "sz.000001"]
 
     # 东财 SymbolSource 应过滤掉昨收与现价均为 0 的退市僵尸股，以及 bj.81xxxx 定转
     def em_handler(url: str, kwargs: Dict[str, Any]) -> FakeResponse:
@@ -360,7 +359,7 @@ async def test_sina_and_eastmoney_symbol_discovery():
         session=FakeAsyncSession(em_handler),
     )
     em_syms = await em_stock.fetch_symbols()
-    assert em_syms == ["bj.920992", "sh.600000"]
+    assert sorted(em_syms.keys()) == ["bj.920992", "sh.600000"]
     assert ("eastmoney", "ashare") in SymbolSourceRegistry.list_supported("ashare")
     assert ("sina", "aindex") in SymbolSourceRegistry.list_supported("aindex")
 
@@ -467,7 +466,6 @@ async def test_xueqiu_token_init_and_refresh_on_401():
     assert len(frames) == 1
     assert frames[0].symbol == "sh.600000"
     assert frames[0].volume == pytest.approx(52428.23)
-    assert frames[0].high_limit == 11.76
 
 
 # ---------------------------------------------------------------------------
@@ -626,3 +624,81 @@ def test_eastmoney_living_shares_em_utils_ssot():
 
     assert list(CLIST_URLS) == em_utils.PUSH2_URLS
     assert list(ULIST_URLS) == em_utils.PUSH2_ULIST_URLS
+
+
+@pytest.mark.asyncio
+async def test_symbol_pool_saves_names_and_detects_st(tmp_path: Path):
+    """验证新浪/东财标的发现同步保留股票简称，并持久化至 SymbolPoolService。"""
+    from cq.data.living.config.models import SymbolsConfig
+    from cq.data.living.symbols import SymbolPoolService
+
+    def sina_handler(url: str, kwargs: Dict[str, Any]) -> FakeResponse:
+        if "getHQNodeStockCount" in url:
+            return FakeResponse(status_code=200, json_data="2")
+        return FakeResponse(
+            status_code=200,
+            json_data=[
+                {"symbol": "sh600000", "name": "浦发银行"},
+                {"symbol": "sz000004", "name": "*ST国华"},
+            ],
+        )
+
+    sina_src = SinaAShareSymbolSource(session=FakeAsyncSession(sina_handler))
+    sina_names = await sina_src.fetch_symbols()
+    assert sina_names == {"sh.600000": "浦发银行", "sz.000004": "*ST国华"}
+
+    def em_handler(url: str, kwargs: Dict[str, Any]) -> FakeResponse:
+        return FakeResponse(
+            status_code=200,
+            json_data={
+                "data": {
+                    "total": 2,
+                    "diff": [
+                        {"f12": "600000", "f13": 1, "f14": "浦发银行", "f2": 10.5, "f18": 10.3},
+                        {"f12": "000004", "f13": 0, "f14": "*ST国华", "f2": 5.0, "f18": 5.1},
+                    ],
+                }
+            },
+        )
+
+    em_src = EastMoneyAShareSymbolSource(session=FakeAsyncSession(em_handler))
+    em_names = await em_src.fetch_symbols()
+    assert em_names == {"sh.600000": "浦发银行", "sz.000004": "*ST国华"}
+
+    cache_file = tmp_path / "symbols_ashare.json"
+    svc = SymbolPoolService(
+        config=SymbolsConfig(file=str(cache_file), update_at="09:15"),
+        pool_name="cn_ashare",
+        sources=[sina_src],
+    )
+    payload = await svc.sync(save=True)
+    assert payload["names"] == {"sh.600000": "浦发银行", "sz.000004": "*ST国华"}
+    assert svc.names == {"sh.600000": "浦发银行", "sz.000004": "*ST国华"}
+
+    svc_reloaded = SymbolPoolService(
+        config=SymbolsConfig(file=str(cache_file), update_at="09:15"),
+        pool_name="cn_ashare",
+    )
+    assert svc_reloaded.load() is True
+    assert svc_reloaded.names == {"sh.600000": "浦发银行", "sz.000004": "*ST国华"}
+
+    # 旧版无 names 字段的 JSON 缓存加载兼容 + 空名称过滤
+    legacy_file = tmp_path / "legacy_symbols.json"
+    legacy_file.write_text(
+        json.dumps(
+            {
+                "pool": "cn_ashare",
+                "kind": "ashare",
+                "symbols": ["sh.600000", "sz.000001"],
+                "updated_at": "2026-12-01T09:15:00+08:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+    svc_legacy = SymbolPoolService(
+        config=SymbolsConfig(file=str(legacy_file), update_at=None),
+        pool_name="cn_ashare",
+    )
+    assert svc_legacy.load() is True
+    assert svc_legacy.symbols == ["sh.600000", "sz.000001"]
+    assert svc_legacy.names == {}

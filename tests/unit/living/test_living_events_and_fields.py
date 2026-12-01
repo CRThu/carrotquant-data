@@ -32,7 +32,9 @@ from cq.data.living.config.models import (
     LivingConfig,
     ServerConfig,
     SourceItemConfig,
+    StorageConfig,
 )
+from cq.data.living.storage import ScheduledStorage
 from cq.data.living.events import (
     EastMoneyDragonTigerSource,
     EastMoneyInstTradeSource,
@@ -218,7 +220,6 @@ async def test_scheduled_runner_event_invalidates_across_day_and_no_fast_fail(tm
         table="ashare.dragon_tiger",
         update_at="17:30",
         retry_interval="0s",
-        file=str(cache_file),
         sources=[SourceItemConfig(name="stub_em", priority=1)],
     )
     runner = ScheduledTableRunner(
@@ -232,7 +233,7 @@ async def test_scheduled_runner_event_invalidates_across_day_and_no_fast_fail(tm
     )
 
     now_26_evening = datetime(2026, 11, 26, 17, 35, tzinfo=TZ_SH)
-    assert runner.load_cache(now=now_26_evening) is False
+    assert runner.restore(now=now_26_evening) is False
     assert store.get_table_meta("ashare.dragon_tiger")[0] == 0
 
     assert await runner.poll_once(now=now_26_evening) is False
@@ -258,26 +259,22 @@ async def test_scheduled_runner_event_invalidates_across_day_and_no_fast_fail(tm
 async def test_scheduled_runner_field_carries_previous_day_cache(tmp_path: Path):
     cal = _make_calendar(tmp_path, ["2026-11-25", "2026-11-26"])
     store = SnapshotCache()
-    cache_file = tmp_path / "concept.json"
-    cache_file.write_text(
-        json.dumps(
-            {
-                "table": "ashare.concept",
-                "trade_date": "2026-11-25",
-                "updated_at": "2026-11-25T15:30:00+08:00",
-                "ts": 12345,
-                "columns": ["board_code", "symbol"],
-                "rows": [{"board_code": "BK001", "symbol": "sz.000001"}],
-            }
+    storage = ScheduledStorage(tmp_path)
+    await storage.save_result(
+        "ashare.concept",
+        TableFetchResult(
+            columns=["board_code", "symbol", "trade_date"],
+            rows=[{"board_code": "BK001", "symbol": "sz.000001", "trade_date": "2026-11-25"}],
+            source="eastmoney",
+            trade_date="2026-11-25",
         ),
-        encoding="utf-8",
+        kind="fields",
     )
 
     cfg = FieldConfig(
         table="ashare.concept",
         update_at="15:30",
         max_stale_days=7,
-        file=str(cache_file),
         sources=[SourceItemConfig(name="stub_em", priority=1)],
     )
     runner = ScheduledTableRunner(
@@ -286,10 +283,11 @@ async def test_scheduled_runner_field_carries_previous_day_cache(tmp_path: Path)
         calendar=cal,
         cache=store,
         source_factory=lambda _, __: _StubTableSource([]),
+        storage=storage,
     )
 
     now_26_morning = datetime(2026, 11, 26, 10, 0, tzinfo=TZ_SH)
-    assert runner.load_cache(now=now_26_morning) is True
+    assert runner.restore(now=now_26_morning) is True
     assert store.get_table_meta("ashare.concept")[0] == 1
     assert await runner.poll_once(now=now_26_morning) is False
     assert store.get_table_meta("ashare.concept")[0] == 1
@@ -319,23 +317,21 @@ async def test_ws_server_on_change_subscribe_and_broadcast(tmp_path: Path):
         ),
         encoding="utf-8",
     )
-    concept_cache = tmp_path / "concept.json"
-    concept_cache.write_text(
-        json.dumps(
-            {
-                "table": "ashare.concept",
-                "trade_date": today_str,
-                "updated_at": now_iso,
-                "ts": 2000,
-                "columns": ["board_code", "symbol"],
-                "rows": [{"board_code": "BK001", "symbol": "sz.000001"}],
-            }
+    storage = ScheduledStorage(tmp_path)
+    await storage.save_result(
+        "ashare.concept",
+        TableFetchResult(
+            columns=["board_code", "symbol", "trade_date"],
+            rows=[{"board_code": "BK001", "symbol": "sz.000001", "trade_date": today_str}],
+            source="eastmoney",
+            trade_date=today_str,
         ),
-        encoding="utf-8",
+        kind="fields",
     )
 
     cfg = LivingConfig(
         server=ServerConfig(ws="ws://127.0.0.1:0/ws"),
+        storage=StorageConfig(enabled=True, dir=str(tmp_path)),
         calendars={
             "cn_stock": CalendarConfig(
                 file=str(cal_file),
@@ -354,7 +350,6 @@ async def test_ws_server_on_change_subscribe_and_broadcast(tmp_path: Path):
             FieldConfig(
                 table="ashare.concept",
                 update_at="23:59",
-                file=str(concept_cache),
                 sources=[SourceItemConfig(name="stub_em", priority=1)],
             )
         ],
@@ -368,7 +363,6 @@ async def test_ws_server_on_change_subscribe_and_broadcast(tmp_path: Path):
         event_source_factory=lambda _, __: stub_src,
         field_source_factory=lambda _, __: stub_src,
         idle_sleep_seconds=0.1,
-        storage_enabled=False,
     )
     server = LivingWSServer(runtime, cfg.server)
 
@@ -690,3 +684,233 @@ def test_runtime_stream_filter_and_missing_calendar_validation(tmp_path: Path):
     )
     with pytest.raises(ValueError, match="未在 calendars 配置中找到日历定义"):
         LivingRuntime(bad_cfg)
+
+
+@pytest.mark.asyncio
+async def test_xdxr_event_source_registered_and_adj_factor_empty_cache_skips_login(tmp_path: Path):
+    from cq.data.living.events import BaostockAdjFactorSource, EastMoneyXdxrSource
+
+    assert EventSourceRegistry.get_source_class("eastmoney", "ashare.xdxr") is EastMoneyXdxrSource
+    assert EventSourceRegistry.get_source_class("baostock", "ashare.adj_factor") is BaostockAdjFactorSource
+
+    xdxr_src = EastMoneyXdxrSource(config=SourceItemConfig(name="eastmoney"))
+    with patch("cq.data.living.events.eastmoney.fetch_xdxr_rows", return_value=(["symbol"], [])):
+        xdxr_res = await xdxr_src.fetch("ashare.xdxr", "2026-05-15")
+    assert xdxr_res.empty_is_valid is True
+
+    cal = TradeCalendarService(config=CalendarConfig(file=str(tmp_path / "cal.json")))
+    cal._source_instances = [_StubCalendarSource(["2026-05-15"])]
+    await cal.ensure_ready(save=False)
+
+    cache = SnapshotCache()
+    xdxr_runner = ScheduledTableRunner(
+        config=EventConfig(
+            table="ashare.xdxr",
+            update_at="08:30",
+            sources=[SourceItemConfig(name="eastmoney")],
+        ),
+        kind="events",
+        calendar=cal,
+        cache=cache,
+        source_factory=lambda cfg, tbl: xdxr_src,
+    )
+    with patch("cq.data.living.events.eastmoney.fetch_xdxr_rows", return_value=(["symbol"], [])):
+        await xdxr_runner.poll_once(now=datetime(2026, 5, 15, 8, 35, tzinfo=TZ_SH))
+
+    src = BaostockAdjFactorSource(config=SourceItemConfig(name="baostock", xdxr="ashare.xdxr"))
+    runner = ScheduledTableRunner(
+        config=EventConfig(
+            table="ashare.adj_factor",
+            update_at="20:00",
+            sources=[SourceItemConfig(name="baostock", xdxr="ashare.xdxr")],
+        ),
+        kind="events",
+        calendar=cal,
+        cache=cache,
+        source_factory=lambda cfg, tbl: src,
+    )
+    with patch("cq.data.living.events.baostock.bs.login") as mock_login:
+        refreshed = await runner.poll_once(now=datetime(2026, 5, 15, 20, 5, tzinfo=TZ_SH))
+        mock_login.assert_not_called()
+
+    assert refreshed is False
+    assert runner._ready is True
+    assert runner._updated_at is not None
+
+
+@pytest.mark.asyncio
+async def test_baostock_adj_factor_queries_only_xdxr_symbols():
+    from cq.data.living.events import BaostockAdjFactorSource
+
+    cache = SnapshotCache()
+    ts_ms = int(datetime(2026, 12, 1, 8, 35, tzinfo=TZ_SH).timestamp() * 1000)
+    cache.replace_rows(
+        "ashare.xdxr",
+        columns=["symbol"],
+        rows=[{"symbol": "sh.600519"}, {"symbol": "sz.000001"}],
+        source="eastmoney",
+        ts=ts_ms,
+        mode="events",
+    )
+    src = BaostockAdjFactorSource(config=SourceItemConfig(name="baostock", xdxr="ashare.xdxr"))
+    src.bind_cache(cache)
+
+    class _FakeRS:
+        def __init__(self, rows: List[List[str]]) -> None:
+            self.error_code = "0"
+            self.error_msg = "success"
+            self._rows = list(rows)
+            self._idx = -1
+
+        def next(self) -> bool:
+            self._idx += 1
+            return self._idx < len(self._rows)
+
+        def get_row_data(self) -> List[str]:
+            return self._rows[self._idx]
+
+    login_ok = MagicMock(error_code="0", error_msg="success")
+    queried_codes: List[str] = []
+
+    def fake_query(code: str, start_date: str, end_date: str) -> _FakeRS:
+        queried_codes.append(code)
+        if code == "sh.600519":
+            return _FakeRS([["sh.600519", "2026-12-01", "1.0", "8.512345", "1.02"]])
+        return _FakeRS([])
+
+    with (
+        patch("cq.data.living.events.baostock.bs.login", return_value=login_ok),
+        patch("cq.data.living.events.baostock.bs.logout"),
+        patch("cq.data.living.events.baostock.bs.query_adjust_factor", side_effect=fake_query),
+    ):
+        result = await src.fetch("ashare.adj_factor", "2026-12-01")
+
+    assert queried_codes == ["sh.600519", "sz.000001"]
+    assert result.empty_is_valid is False
+    assert len(result.rows) == 1
+    assert result.rows[0] == {
+        "symbol": "sh.600519",
+        "trade_date": "2026-12-01",
+        "back_adj_factor": pytest.approx(8.512345),
+    }
+
+    # 当显式设置 xdxr=None 时，即使 cache 中已有 ashare.xdxr，也应走 Baostock 全市场扫描
+    src_full = BaostockAdjFactorSource(config=SourceItemConfig(name="baostock", xdxr=None))
+    src_full.bind_cache(cache)
+    with (
+        patch("cq.data.living.events.baostock.bs.login", return_value=login_ok),
+        patch("cq.data.living.events.baostock.bs.logout"),
+        patch(
+            "cq.data.living.events.baostock.bs.query_all_stock",
+            return_value=_FakeRS([["sz.000002"], ["sh.600000"]]),
+        ) as mock_all,
+        patch("cq.data.living.events.baostock.bs.query_adjust_factor", side_effect=fake_query) as mock_adj,
+    ):
+        await src_full.fetch("ashare.adj_factor", "2026-12-01")
+        mock_all.assert_called_once_with(day="2026-12-01")
+        assert [c.kwargs["code"] for c in mock_adj.call_args_list] == ["sz.000002", "sh.600000"]
+
+
+@pytest.mark.asyncio
+async def test_baostock_adj_factor_stale_cache_errors_and_validation():
+    import asyncio
+    from cq.data.living.events import BaostockAdjFactorSource
+
+    class _FakeRS:
+        def __init__(self, rows: List[List[str]], *, error_code: str = "0", error_msg: str = "ok") -> None:
+            self.error_code = error_code
+            self.error_msg = error_msg
+            self._rows = list(rows)
+            self._idx = -1
+
+        def next(self) -> bool:
+            self._idx += 1
+            return self._idx < len(self._rows)
+
+        def get_row_data(self) -> List[str]:
+            return self._rows[self._idx]
+
+    login_ok = MagicMock(error_code="0", error_msg="ok")
+
+    # 1. xdxr 缓存已跨日 (2026-05-14 != 2026-05-15) 时应回退全市场扫描
+    stale_cache = SnapshotCache()
+    stale_cache.replace_rows(
+        "ashare.xdxr",
+        columns=["symbol"],
+        rows=[{"symbol": "sh.600519"}],
+        source="eastmoney",
+        ts=int(datetime(2026, 5, 14, 8, 35, tzinfo=TZ_SH).timestamp() * 1000),
+        mode="events",
+        trade_date="2026-05-14",
+    )
+    src_stale = BaostockAdjFactorSource(config=SourceItemConfig(name="baostock", xdxr="ashare.xdxr"))
+    src_stale.bind_cache(stale_cache)
+
+    with (
+        patch("cq.data.living.events.baostock.bs.login", return_value=login_ok),
+        patch("cq.data.living.events.baostock.bs.logout"),
+        patch(
+            "cq.data.living.events.baostock.bs.query_all_stock",
+            return_value=_FakeRS([["sh.600000"], ["sh.000001"]]),
+        ) as mock_all,
+        patch(
+            "cq.data.living.events.baostock.bs.query_adjust_factor",
+            return_value=_FakeRS([
+                ["sh.600000", "2026-05-15", "1.0", "NaN", "1.0"],
+                ["sh.600000", "2026-05-15", "1.0", "-2.0", "1.0"],
+                ["sh.600000", "2026-05-15", "1.0", "bad", "1.0"],
+                ["sh.600000", "2026-05-15", "1.0", "2.5", "1.0"],
+            ]),
+        ),
+    ):
+        res = await src_stale.fetch("ashare.adj_factor", "2026-05-15")
+        mock_all.assert_called_once_with(day="2026-05-15")
+        assert len(res.rows) == 1
+        assert res.rows[0]["back_adj_factor"] == pytest.approx(2.5)
+
+    # 2. 显式 config["symbols"] 覆盖
+    src_explicit = BaostockAdjFactorSource(config=SourceItemConfig(name="baostock", symbols=["sz.000001"]))
+    with (
+        patch("cq.data.living.events.baostock.bs.login", return_value=login_ok),
+        patch("cq.data.living.events.baostock.bs.logout"),
+        patch("cq.data.living.events.baostock.bs.query_adjust_factor", return_value=_FakeRS([])) as mock_adj,
+    ):
+        await src_explicit.fetch("ashare.adj_factor", "2026-05-15")
+        mock_adj.assert_called_once_with(code="sz.000001", start_date="2026-05-15", end_date="2026-05-15")
+
+    # 3. login / query_all_stock / query_adjust_factor 失败与 stop_event 中断
+    with patch("cq.data.living.events.baostock.bs.login", return_value=MagicMock(error_code="-1", error_msg="denied")):
+        with pytest.raises(RuntimeError, match="Baostock login failed"):
+            await src_explicit.fetch("ashare.adj_factor", "2026-05-15")
+
+    with (
+        patch("cq.data.living.events.baostock.bs.login", return_value=login_ok),
+        patch("cq.data.living.events.baostock.bs.logout"),
+        patch(
+            "cq.data.living.events.baostock.bs.query_all_stock",
+            return_value=_FakeRS([], error_code="-1", error_msg="bad stock"),
+        ),
+    ):
+        with pytest.raises(RuntimeError, match="query_all_stock failed"):
+            await src_stale.fetch("ashare.adj_factor", "2026-05-15")
+
+    with (
+        patch("cq.data.living.events.baostock.bs.login", return_value=login_ok),
+        patch("cq.data.living.events.baostock.bs.logout"),
+        patch(
+            "cq.data.living.events.baostock.bs.query_adjust_factor",
+            return_value=_FakeRS([], error_code="-1", error_msg="bad factor"),
+        ),
+    ):
+        with pytest.raises(RuntimeError, match="query_adjust_factor"):
+            await src_explicit.fetch("ashare.adj_factor", "2026-05-15")
+
+    stop_ev = asyncio.Event()
+    stop_ev.set()
+    src_explicit.bind_stop_event(stop_ev)
+    with (
+        patch("cq.data.living.events.baostock.bs.login", return_value=login_ok),
+        patch("cq.data.living.events.baostock.bs.logout"),
+    ):
+        with pytest.raises(InterruptedError):
+            await src_explicit.fetch("ashare.adj_factor", "2026-05-15")

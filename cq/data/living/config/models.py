@@ -118,7 +118,7 @@ class CalendarConfig(CachedSourceConfig):
     市场交易日历配置。
     统筹本地日历缓存、顺位回退数据源 (sources) 与日内开盘时段 (sessions)。
     """
-    file: str = Field(default="data/living/.cache/trade_calendar.json", description="本地日历缓存文件路径")
+    file: str = Field(default="trade_calendar.json", description="本地日历持久化文件路径")
     update_at: Optional[str] = Field(default="08:30", description="每日自动刷新时间 (HH:MM)；设为 null 关闭自动更新")
     sources: List[SourceItemConfig] = Field(
         default_factory=lambda: [
@@ -144,7 +144,7 @@ class SymbolsConfig(CachedSourceConfig):
     支持本地缓存与每日盘前顺位发现刷新 (sources)。
     """
     kind: str = Field(default="ashare", description="标的类别标识 (如 ashare, aindex)")
-    file: str = Field(default="data/living/.cache/symbols.json", description="本地标的池缓存文件路径")
+    file: str = Field(default="symbols.json", description="本地标的池持久化文件路径")
     update_at: Optional[str] = Field(default="09:15", description="每日自动刷新时间 (HH:MM)；设为 null 关闭自动更新")
     sources: List[SourceItemConfig] = Field(default_factory=list, description="标的池顺位发现数据源列表")
 
@@ -249,13 +249,13 @@ class StreamConfig(BaseModel):
 
 
 class _ScheduledTableConfig(BaseModel):
-    """events 与 fields 的公共定时配置基类。"""
+    """events、fields 与 timeseries 的公共定时配置基类。"""
     table: str = Field(..., description="目标表标识 (如 ashare.dragon_tiger, ashare.concept)")
     name: Optional[str] = Field(default=None, description="通道别名 (默认等于 table)")
     calendar: str = Field(default="cn_stock", description="显式关联的市场日历标识")
+    symbols: Optional[str] = Field(default=None, description="可选关联的标的代码池标识 (对应顶层 symbols 中的定义)")
     update_at: str = Field(default="17:30", description="每日定时刷新时间 (HH:MM)")
     retry_interval: str = Field(default="5m", description="拉取失败或未出数据时的冷却重试间隔")
-    file: Optional[str] = Field(default=None, description="可选本地 JSON 缓存文件路径")
     sources: List[SourceItemConfig] = Field(default_factory=list, description="顺位回退数据源列表")
     attrs: Dict[str, Any] = Field(default_factory=dict, description="表级结构化属性字典 (写入 metadata.json['attrs'])")
 
@@ -291,6 +291,11 @@ class FieldConfig(_ScheduledTableConfig):
     """缓变维度映射表配置 (如概念板块、行业板块；跨日沿用旧值至刷新覆盖)。"""
     update_at: str = Field(default="15:30", description="每日定时刷新时间 (HH:MM)")
     max_stale_days: Optional[int] = Field(default=7, ge=0, description="缓存最大允许陈旧天数 (None 表示永不过期)")
+
+
+class TimeseriesConfig(_ScheduledTableConfig):
+    """盘后定时时序表配置 (如日线 1d；跨交易日清空当日缓存，按 symbol+timestamp 归档)。"""
+    update_at: str = Field(default="15:05", description="每日盘后定时拉取时间 (HH:MM)")
 
 
 class LogConfig(BaseModel):
@@ -388,6 +393,23 @@ class LimiterConfig(BaseModel):
     rpm: Optional[int] = Field(default=None, ge=1, description="每分钟最大请求数 (滑动窗口上限)")
 
 
+def _resolve_storage_file(
+    file_val: Optional[str],
+    storage_dir: str,
+    root_dir: str,
+) -> Optional[str]:
+    """解析基础状态文件路径：纯文件名直接落入 storage_dir；含目录分隔符或绝对路径则按 root_dir 解析。"""
+    if file_val is None:
+        return None
+    cleaned = str(file_val).strip()
+    if not cleaned:
+        return None
+    p = Path(cleaned)
+    if p.is_absolute() or "/" in cleaned or "\\" in cleaned:
+        return rebase_path(cleaned, root_dir) if root_dir != "." else cleaned
+    return (Path(storage_dir) / cleaned).as_posix()
+
+
 class LivingConfig(BaseModel):
     """Living 守护服务全局配置聚合根"""
     root: str = Field(default=".", description="Living 运行时基准根目录 (默认当前工作目录 cwd)")
@@ -407,8 +429,9 @@ class LivingConfig(BaseModel):
         description="源级共享限流策略定义库 (按源名自动匹配或通过 limiter 字段显式引用)"
     )
     streams: List[StreamConfig] = Field(default_factory=list, description="多流通道配置列表")
-    events: List[EventConfig] = Field(default_factory=list, description="强时效事件表配置列表 (如龙虎榜)")
+    events: List[EventConfig] = Field(default_factory=list, description="强时效事件表配置列表 (如龙虎榜、除权除息)")
     fields: List[FieldConfig] = Field(default_factory=list, description="缓变维度映射表配置列表 (如概念/行业板块)")
+    timeseries: List[TimeseriesConfig] = Field(default_factory=list, description="盘后定时时序表配置列表 (如日线 1d)")
 
     @field_validator("root")
     @classmethod
@@ -426,6 +449,7 @@ class LivingConfig(BaseModel):
             ("streams", self.streams),
             ("events", self.events),
             ("fields", self.fields),
+            ("timeseries", self.timeseries),
         ):
             for item in items:
                 if item.table in seen:
@@ -436,27 +460,30 @@ class LivingConfig(BaseModel):
 
         if self.root != ".":
             self.apply_root(self.root)
+        else:
+            self._resolve_file_paths(".")
         return self
 
+    def _resolve_file_paths(self, root_dir: str) -> None:
+        base_storage = self.storage.dir or (
+            "data/living" if root_dir == "." else (Path(root_dir) / "data/living").as_posix()
+        )
+        for cal in self.calendars.values():
+            cal.file = _resolve_storage_file(cal.file, base_storage, root_dir) or cal.file
+        for sym in self.symbols.values():
+            sym.file = _resolve_storage_file(sym.file, base_storage, root_dir) or sym.file
+
     def apply_root(self, root_dir: Union[str, Path]) -> "LivingConfig":
-        """将 root 及所有相对路径（storage/log/cache）统一基于 root_dir 解析；绝对路径保持不变。"""
+        """将 root 及所有相对路径（storage/log/file）统一基于 root_dir 解析；绝对路径保持不变。"""
         cleaned = str(root_dir).strip() or "."
         self.root = cleaned
         if cleaned == ".":
+            self._resolve_file_paths(".")
             return self
 
         self.storage.dir = rebase_path(self.storage.dir, cleaned, "data/living")
         self.log.dir = rebase_path(self.log.dir, cleaned, "logs/living")
-        for cal in self.calendars.values():
-            cal.file = rebase_path(cal.file, cleaned) or cal.file
-        for sym in self.symbols.values():
-            sym.file = rebase_path(sym.file, cleaned) or sym.file
-        for ev in self.events:
-            if ev.file is not None:
-                ev.file = rebase_path(ev.file, cleaned)
-        for fd in self.fields:
-            if fd.file is not None:
-                fd.file = rebase_path(fd.file, cleaned)
+        self._resolve_file_paths(cleaned)
         return self
 
     def get_calendar(self, name: str) -> Optional[CalendarConfig]:
@@ -490,6 +517,13 @@ class LivingConfig(BaseModel):
         for f in self.fields:
             if f.table == table_or_name or f.name == table_or_name:
                 return f
+        return None
+
+    def get_timeseries(self, table_or_name: str) -> Optional[TimeseriesConfig]:
+        """按表名或别名获取定时时序表配置"""
+        for ts_cfg in self.timeseries:
+            if ts_cfg.table == table_or_name or ts_cfg.name == table_or_name:
+                return ts_cfg
         return None
 
 
