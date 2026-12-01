@@ -353,6 +353,7 @@ curl -X GET "http://127.0.0.1:8000/api/v1/tables/ashare.kline.1d.raw.baostock/ro
 | `formats` | List[String] | 否 | `["parquet"]` | 目标存储格式列表 (`["parquet"]`, `["csv"]` 或 `["parquet", "csv"]`) |
 | `mode` | String | 否 | `"append"` | 写入模式 (`append` 增量合并去重，`overwrite` 全量覆盖) |
 | `sort_keys` | List[String] | 否 | `None` | 事件表自定义排序列 |
+| `attrs` | Dict[String, Any] | 否 | `None` | 结构化数据集属性字典（如 `{"market": "crypto", "domain": "kline", "freq": "1d", "adj": "raw"}`），供 `/data/{market}/{category}` 零前缀依赖路由使用 |
 
 #### 请求 JSON 示例
 ```json
@@ -467,6 +468,13 @@ curl -X GET "http://127.0.0.1:8000/api/v1/query?table_id=ashare.kline.1d.raw.bao
 | `page` | Integer | `1` | 当前页码 (从 1 开始) |
 | `page_size` | Integer | `5000` | 每页记录数 |
 | `order` | String | `"asc"` | 时序排序规则：`asc` (升序，默认) 或 `desc` (降序，最新在前) |
+
+#### 路由与复权解析规则
+1. **内置市场访问器命中**（`ashare`、`aetf`、`aindex`）：
+   - 通过结构化属性（`market`/`domain`/`freq`/`adj`/`source`）解析 `resolved_table_id`；
+   - `ashare/kline` 与 `aetf/kline` 在 `adj=adj` 时优先直读静态复权表（`resolved_table_id` 为 `*.adj.*`）；若静态表未同步则自动降级为 `raw + adj_factor` 服务端动态后复权（此时 `resolved_table_id` 记录实际读取的 `*.raw.*` 表）；
+   - `aindex/kline` 指数无复权，默认 `adj=raw`；若显式传入 `adj=adj`（非 `raw`）则直接返回 `400 Bad Request` 拒绝，绝不静默降级为 `raw`。
+2. **外部导入表动态路由**：未命中内置访问器时，直接基于 `metadata.json["attrs"]`（`market`/`domain`/`freq`/`adj` 及 `source`/`provider`）精确检索本地物理表，**零 `table_id` 命名格式依赖**。
 
 #### 响应 JSON 结构示例
 ```json

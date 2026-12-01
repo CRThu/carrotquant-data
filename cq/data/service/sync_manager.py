@@ -109,7 +109,8 @@ class SyncManager:
                 if detected in ("day", "month", "year"):
                     effective_partition = detected
                 else:
-                    is_high_freq = any(f in table_id for f in (".1m.", ".5m.", ".tick."))
+                    spec_freq = ProviderManager.get_table_attrs(table_id).get("freq")
+                    is_high_freq = spec_freq in ("1m", "5m", "tick")
                     effective_partition = "month" if is_high_freq else "year"
 
             # 2. 获取驱动与类别（已有 metadata.json 直接采信其中的 provider 字段，不做旧格式回退）
@@ -127,6 +128,10 @@ class SyncManager:
                         logger.warning(f"[Sync] 表 '{table_id}' 的 provider 为 null，跳过同步更新。")
                         sync_tracker.finish_task(table_id, success=True, message="provider=null，已跳过更新")
                         return
+                    if str(declared_provider) == "living":
+                        logger.warning(f"[Sync] 表 '{table_id}' 为实时表 (provider=living)，跳过离线同步更新。")
+                        sync_tracker.finish_task(table_id, success=True, message="provider=living，已跳过离线更新")
+                        return
                     provider = self.provider_mgr.get_provider(
                         table_id, source=str(declared_provider), **(provider_kwargs or {})
                     )
@@ -139,13 +144,18 @@ class SyncManager:
                 return
 
             reg_src = getattr(provider, "_REGISTERED_SOURCE", None)
+            spec = ProviderManager.get_table_spec(table_id)
             provider_source = (
                 reg_src
                 if isinstance(reg_src, str) and reg_src
                 else (
-                    str(existing_meta["provider"])
-                    if existing_meta and existing_meta.get("provider")
-                    else table_id.split(".")[-1]
+                    spec.source
+                    if spec is not None and spec.source
+                    else (
+                        str(existing_meta["provider"])
+                        if existing_meta and existing_meta.get("provider")
+                        else None
+                    )
                 )
             )
             

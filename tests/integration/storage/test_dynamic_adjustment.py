@@ -409,3 +409,110 @@ def test_end_to_end_matrix_adjustment_1d_1m_and_aetf(populated_kline_and_factor_
     )
     assert m_by_dims["close"][:, 0].tolist() == pytest.approx([3.55, 3.65 * 1.1])
 
+
+def test_end_to_end_5m_csv_aetf_1m_aindex_and_factor_source(populated_kline_and_factor_storage, temp_data_dir):
+    """端到端验证：5m 频率、CSV 格式复权、AETF 1m、AIndex 多周期及显式 factor_source 切换。"""
+    from cq.data.service.data_writer import DataWriter
+
+    writer = DataWriter(data_dir=temp_data_dir)
+
+    # 1. 写入 ashare 5m raw (tdx) 与 5m static adj (baostock)
+    df_5m_tdx = pl.DataFrame({
+        "symbol": ["sh.600000", "sh.600000"],
+        "datetime": ["2024-06-05T09:35:00.000+08:00", "2024-06-05T09:40:00.000+08:00"],
+        "timestamp": [1717551300000, 1717551600000],
+        "open": [10.0, 10.2],
+        "close": [10.2, 10.4],
+        "volume": [500.0, 600.0],
+    })
+    writer.write("ashare.kline.5m.raw.tdx", df_5m_tdx, category="timeseries", formats=["parquet"], mode="overwrite")
+
+    df_5m_adj_bs = df_5m_tdx.with_columns(pl.lit(77.0).alias("close"))
+    writer.write("ashare.kline.5m.adj.baostock", df_5m_adj_bs, category="timeseries", formats=["parquet"], mode="overwrite")
+
+    # 5m 动态复权 (tdx + baostock 1.5 因子) & 5m 静态直读 (baostock)
+    df_5m_dyn = cq.data.ashare.kline.get(freq="5m", adj="adj", source="tdx", symbols="sh.600000")
+    assert df_5m_dyn["close"].to_list() == pytest.approx([10.2 * 1.5, 10.4 * 1.5])
+    m_5m_dyn = cq.data.ashare.kline.get_matrix(fields="close", freq="5m", adj="adj", source="tdx", symbols="sh.600000")
+    assert m_5m_dyn["close"][:, 0].tolist() == pytest.approx([10.2 * 1.5, 10.4 * 1.5])
+
+    df_5m_static = cq.data.ashare.kline.get(freq="5m", adj="adj", source="baostock", symbols="sh.600000")
+    assert df_5m_static["close"].to_list() == [77.0, 77.0]
+
+    # 2. 显式 factor_source="stockdb" 跨源因子切换
+    df_stockdb_factor = pl.DataFrame({
+        "symbol": ["sh.600000"],
+        "datetime": ["2024-06-05T15:00:00.000+08:00"],
+        "timestamp": [1717570800000],
+        "back_adj_factor": [2.5],
+    })
+    writer.write("ashare.adj_factor.stockdb", df_stockdb_factor, category="events", formats=["parquet"], mode="overwrite")
+
+    df_cross = cq.data.ashare.kline.get(
+        freq="5m", adj="adj", source="tdx", factor_source="stockdb", symbols="sh.600000"
+    )
+    assert df_cross["close"].to_list() == pytest.approx([10.2 * 2.5, 10.4 * 2.5])
+    m_cross = cq.data.ashare.kline.get_matrix(
+        fields="close", freq="5m", adj="adj", source="tdx", factor_source="stockdb", symbols="sh.600000"
+    )
+    assert m_cross["close"][:, 0].tolist() == pytest.approx([10.2 * 2.5, 10.4 * 2.5])
+
+    # 3. CSV 格式下的动态复权 (get + get_matrix)
+    df_csv_kline = pl.DataFrame({
+        "symbol": ["sh.600000"],
+        "datetime": ["2024-06-05T15:00:00.000+08:00"],
+        "timestamp": [1717570800000],
+        "open": [10.0],
+        "close": [10.4],
+        "volume": [1200.0],
+    })
+    writer.write("ashare.kline.1d.raw.tdx", df_csv_kline, category="timeseries", formats=["csv"], mode="overwrite")
+    writer.write("ashare.adj_factor.baostock", pl.DataFrame({
+        "symbol": ["sh.600000"],
+        "datetime": ["2024-06-05T15:00:00.000+08:00"],
+        "timestamp": [1717570800000],
+        "back_adj_factor": [1.5],
+    }), category="events", formats=["csv"], mode="overwrite")
+
+    df_csv_adj = cq.data.ashare.kline.get(freq="1d", adj="adj", source="tdx", format="csv", symbols="sh.600000")
+    assert df_csv_adj["close"].to_list() == pytest.approx([10.4 * 1.5])
+    m_csv_adj = cq.data.ashare.kline.get_matrix(
+        fields="close", freq="1d", adj="adj", source="tdx", format="csv", factor_source="baostock", symbols="sh.600000"
+    )
+    assert m_csv_adj["close"][0, 0] == pytest.approx(10.4 * 1.5)
+
+    # 4. AETF 1d & 1m get(adj='adj') 与 get_matrix(freq='1m', adj='adj')
+    etf_1m = pl.DataFrame({
+        "symbol": ["sh.510300", "sh.510300"],
+        "datetime": ["2024-06-04T09:31:00.000+08:00", "2024-06-04T09:32:00.000+08:00"],
+        "timestamp": [1717464660000, 1717464720000],
+        "open": [3.6, 3.62],
+        "close": [3.62, 3.65],
+        "volume": [1000.0, 1100.0],
+    })
+    writer.write("aetf.kline.1m.raw.stockdb", etf_1m, category="timeseries", formats=["parquet"], mode="overwrite")
+    writer.write("aetf.adj_factor.stockdb", pl.DataFrame({
+        "symbol": ["sh.510300"],
+        "datetime": ["2024-06-04T15:00:00.000+08:00"],
+        "timestamp": [1717484400000],
+        "back_adj_factor": [1.1],
+    }), category="events", formats=["parquet"], mode="overwrite")
+
+    df_etf_1m = cq.data.aetf.kline.get(freq="1m", adj="adj", symbols="sh.510300")
+    assert df_etf_1m["close"].to_list() == pytest.approx([3.62 * 1.1, 3.65 * 1.1])
+    m_etf_1m = cq.data.aetf.kline.get_matrix(fields="close", freq="1m", adj="adj", symbols="sh.510300")
+    assert m_etf_1m["close"][:, 0].tolist() == pytest.approx([3.62 * 1.1, 3.65 * 1.1])
+
+    # 5. AIndex 1d (baostock) 与 5m/1m (tdx) 真实读取
+    idx_1d = pl.DataFrame({
+        "symbol": ["sh.000001"],
+        "datetime": ["2024-06-04T15:00:00.000+08:00"],
+        "timestamp": [1717484400000],
+        "close": [3100.0],
+    })
+    writer.write("aindex.kline.1d.raw.baostock", idx_1d, category="timeseries", formats=["parquet"], mode="overwrite")
+    writer.write("aindex.kline.1m.raw.tdx", etf_1m.with_columns(pl.lit("sh.000001").alias("symbol"), pl.lit(3105.0).alias("close")), category="timeseries", formats=["parquet"], mode="overwrite")
+
+    assert cq.data.aindex.kline.get(freq="1d", symbols="sh.000001")["close"].to_list() == [3100.0]
+    assert cq.data.aindex.kline.get(freq="1m", source="tdx", symbols="sh.000001")["close"].to_list() == [3105.0, 3105.0]
+

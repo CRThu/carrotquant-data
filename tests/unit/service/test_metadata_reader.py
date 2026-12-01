@@ -263,3 +263,20 @@ def test_metadata_attrs_persistence_and_find_tables(temp_data_dir):
     assert mr.find_tables(market="us") == ["us.adj_factor.custom", "us.kline.1d.raw.custom"]
     assert mr.find_tables(market="us", domain="kline", freq="1d") == ["us.kline.1d.raw.custom"]
     assert mr.find_tables(market="nonexistent") == []
+
+    # None 过滤条件应被忽略；历史未写 attrs 的表命中空过滤但不命中非空属性过滤
+    writer.write(
+        "legacy.no_attrs.custom",
+        df_kline,
+        category="timeseries",
+        formats=["csv"],
+    )
+    assert mr.get_attrs("legacy.no_attrs.custom", format="csv") == {}
+    assert "legacy.no_attrs.custom" in mr.find_tables(format="csv")
+    assert "legacy.no_attrs.custom" not in mr.find_tables(format="csv", market="us")
+    assert mr.find_tables(format="parquet", market="us", freq=None) == [
+        "us.adj_factor.custom",
+        "us.kline.1d.raw.custom",
+    ]
+    with pytest.raises(ValueError, match="Unsupported format"):
+        mr.find_tables(format="json", market="us")

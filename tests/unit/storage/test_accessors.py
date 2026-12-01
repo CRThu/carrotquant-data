@@ -357,5 +357,120 @@ def test_accessor_source_and_format_properties():
     assert "<AIndex" in repr(cq.data.aindex)
 
 
+def test_accessor_factor_source_and_edge_branches():
+    """测试 factor_source 显式指定、无效 factor_source 拦截、aindex 多周期与 _apply_columns 边界。"""
+    from cq.data.entrypoints.accessors.base import _BaseTable
+
+    raw_df = pl.DataFrame({
+        "symbol": ["sh.600000"],
+        "datetime": ["2024-06-01T15:00:00.000+08:00"],
+        "timestamp": [1717225200000],
+        "open": [10.0],
+        "close": [10.5],
+    })
+    stockdb_factor = pl.DataFrame({
+        "symbol": ["sh.600000"],
+        "datetime": ["2024-06-01T15:00:00.000+08:00"],
+        "timestamp": [1717225200000],
+        "back_adj_factor": [3.0],
+    })
+
+    def mock_read_side_effect(table_id, **kwargs):
+        if table_id in ("ashare.kline.5m.raw.tdx", "ashare.kline.1d.raw.tdx"):
+            return raw_df
+        if table_id == "ashare.adj_factor.stockdb":
+            return stockdb_factor
+        if ".adj." in table_id:
+            raise FileNotFoundError(table_id)
+        return pl.DataFrame()
+
+    with patch("cq.data.entrypoints.accessors.base.read", side_effect=mock_read_side_effect) as mock_read:
+        df_adj = cq.data.ashare.kline.get(
+            freq="5m",
+            adj="adj",
+            symbols="sh.600000",
+            source="tdx",
+            factor_source="stockdb",
+            columns="close",
+        )
+        assert df_adj.columns == ["close"]
+        assert df_adj["close"].to_list() == [31.5]
+        assert any(c.kwargs.get("table_id") == "ashare.adj_factor.stockdb" for c in mock_read.call_args_list)
+
+        # 非法 factor_source 显式拦截 (get 在 raw 非空时触发；get_matrix 立即触发)
+        with pytest.raises(ValueError, match="No registered table matches"):
+            cq.data.ashare.kline.get(
+                freq="1d",
+                adj="adj",
+                symbols="sh.600000",
+                source="tdx",
+                factor_source="tdx",
+            )
+    with pytest.raises(ValueError, match="No registered table matches"):
+        cq.data.ashare.kline.get_matrix(
+            freq="1d",
+            adj="adj",
+            symbols="sh.600000",
+            source="tdx",
+            factor_source="tdx",
+        )
+
+    # aindex 多周期 (5m / 1m) 通过 tdx 解析
+    with patch("cq.data.entrypoints.accessors.base.read", return_value=raw_df) as mock_idx_read:
+        cq.data.aindex.kline.get(freq="1m", source="tdx", symbols="sh.000001")
+        mock_idx_read.assert_called_once_with(
+            table_id="aindex.kline.1m.raw.tdx",
+            symbols="sh.000001",
+            start_date=None,
+            end_date=None,
+            columns=None,
+            format="parquet",
+        )
+
+    # _apply_columns 边界：空表与不存在列名
+    empty_df = pl.DataFrame(schema={"symbol": pl.String, "close": pl.Float64})
+    assert _BaseTable._apply_columns(empty_df, ["close"]).is_empty()
+    assert _BaseTable._apply_columns(raw_df, ["nonexistent"]).columns == raw_df.columns
+    assert _BaseTable._apply_columns(raw_df, "close").columns == ["close"]
+
+
+def test_accessor_edge_errors_and_empty_raw_short_circuit(monkeypatch):
+    """覆盖 _BaseTable 无注册源、_resolve_factor_table 多因子表歧义/缺失及 raw 为空提前返回分支。"""
+    from cq.data.entrypoints.accessors.base import _AdjustableKlineTable, _BaseTable
+    from cq.data.provider.base import TableSpec
+    from cq.data.provider.provider_manager import ProviderManager
+
+    class _EmptyMarketTable(_BaseTable):
+        _MARKET = "nonexistent_mkt"
+        _DOMAIN = "kline"
+
+    with pytest.raises(ValueError, match="No registered sources found"):
+        _ = _EmptyMarketTable().source
+
+    # raw 为空时 adj='adj' 直接提前返回，不读取因子表
+    empty_raw = pl.DataFrame(schema={"symbol": pl.String, "timestamp": pl.Int64, "close": pl.Float64})
+    with patch("cq.data.entrypoints.accessors.base.read", side_effect=[FileNotFoundError("no static"), empty_raw]) as mock_read:
+        res = cq.data.ashare.kline.get(freq="1d", adj="adj", symbols="sh.600000", source="baostock")
+        assert res.is_empty()
+        assert mock_read.call_count == 2
+
+    # _resolve_factor_table 同源多因子表歧义 / 无注册因子表抛 ValueError
+    tbl = _AdjustableKlineTable()
+    tbl._MARKET = "ashare"
+    tbl._DOMAIN = "kline"
+    dup_factors = [
+        TableSpec(table_id="f1", category="events", source="baostock"),
+        TableSpec(table_id="f2", category="events", source="baostock"),
+    ]
+    monkeypatch.setattr(ProviderManager, "find_tables", classmethod(lambda cls, **kw: dup_factors))
+    with pytest.raises(ValueError, match="Ambiguous adj_factor tables"):
+        tbl._resolve_factor_table("baostock")
+
+    monkeypatch.setattr(ProviderManager, "find_tables", classmethod(lambda cls, **kw: []))
+    with patch("cq.data.entrypoints.accessors.base.MetadataReader.find_tables", return_value=[]):
+        with pytest.raises(ValueError, match="No adj_factor table registered"):
+            tbl._resolve_factor_table("tdx")
+
+
 
 

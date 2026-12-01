@@ -219,10 +219,15 @@ cqdata metadata generate <table_dir> --category <timeseries|events|fields> [OPTI
 | `--category` | `-c` | `str` | **必填** | 显式指定表类别：`timeseries`、`events` 或 `fields` |
 | `--table-id` | `-t` | `str` | `None` | 显式指定表 ID（默认从目录名去除 `.parquet`/`.csv` 后缀推导） |
 | `--provider` | `-p` | `str` | `None` | 数据源驱动标识（默认 `null` 表示只读/静态外部表） |
+| `--market` | - | `str` | `None` | 数据集所属市场维度属性（如 `ashare`、`aetf`、`us`、`crypto`） |
+| `--domain` | - | `str` | `None` | 数据集所属业务域属性（如 `kline`、`adj_factor`、`concept`） |
+| `--freq` | - | `str` | `None` | K 线频率维度属性（如 `1d`、`5m`、`1m`） |
+| `--adj` | - | `str` | `None` | 复权维度属性（如 `raw`、`adj`） |
+| `--attr` | - | `List[str]` | `None` | 额外自定义属性键值对（`key=value` 格式，可多次传入） |
 
 ```bash
-# 为外部 Parquet 表生成只读元数据 (provider=null)
-cqdata metadata generate D:/Quant/shared/my_factor.parquet -c timeseries
+# 为外部 Parquet 表生成只读元数据并写入结构化 attrs (provider=null)
+cqdata metadata generate D:/Quant/shared/my_crypto.parquet -c timeseries --market crypto --domain kline --freq 1d --adj raw --attr exchange=binance
 
 # 为可同步表显式生成元数据并绑定 baostock
 cqdata metadata generate data/offline/ashare.kline.1d.raw.baostock.parquet -c timeseries -p baostock

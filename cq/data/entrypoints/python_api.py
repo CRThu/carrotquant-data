@@ -186,7 +186,8 @@ def write(
     mode: str = "append",
     sort_keys: Optional[List[str]] = None,
     partition: Optional[str] = None,
-    data_dir: Optional[Union[str, Path]] = None
+    data_dir: Optional[Union[str, Path]] = None,
+    attrs: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     统一数据写入与导入入口。
@@ -213,7 +214,8 @@ def write(
         formats=formats,
         mode=mode,
         sort_keys=sort_keys,
-        partition=partition
+        partition=partition,
+        attrs=attrs,
     )
 
 
@@ -247,6 +249,12 @@ def register_table(
     name: str = "",
     description: str = "",
     desc: str = "",
+    market: Optional[str] = None,
+    domain: Optional[str] = None,
+    freq: Optional[str] = None,
+    adj: Optional[str] = None,
+    attrs: Optional[Dict[str, Any]] = None,
+    **extra_attrs: Any,
 ) -> Callable:
     """
     类装饰器：为离线 Provider 声明单张支持的数据表（配合 @register_provider 使用）。
@@ -260,6 +268,12 @@ def register_table(
         name=name,
         description=description,
         desc=desc,
+        market=market,
+        domain=domain,
+        freq=freq,
+        adj=adj,
+        attrs=attrs,
+        **extra_attrs,
     )
 
 

@@ -35,7 +35,7 @@ import polars as pl
 from loguru import logger
 
 from cq.data.provider.base import BaseProvider
-from cq.data.provider.provider_manager import register_provider, register_table
+from cq.data.provider.provider_manager import ProviderManager, register_provider, register_table
 from cq.data.provider.data_cleaner import DataCleaner
 from cq.data.provider.em_primitives import (
     BOARD_CONS_COLUMNS,
@@ -92,7 +92,8 @@ class EastMoneyProvider(BaseProvider):
         if table_id not in self.get_supported_tables():
             raise ValueError(f"Table '{table_id}' is not supported by EastMoneyProvider.")
 
-        if table_id in ("ashare.dragon_tiger.eastmoney", "ashare.inst_trade.eastmoney"):
+        domain = ProviderManager.get_table_attrs(table_id).get("domain")
+        if domain in ("dragon_tiger", "inst_trade"):
             return ["_ALL_"]
 
         # 板块成分股表：逐板块拉取，返回板块代码列表
@@ -105,7 +106,7 @@ class EastMoneyProvider(BaseProvider):
     def fetch(
         self, table_id: str, symbol: str, start_date: Any, end_date: Any, **kwargs
     ) -> pl.DataFrame:
-        """根据 table_id 路由至具体的下载逻辑。"""
+        """根据结构化属性 domain 路由至具体的下载逻辑。"""
         if table_id not in self.get_supported_tables():
             raise ValueError(f"Table '{table_id}' is not supported by EastMoneyProvider.")
 
@@ -115,13 +116,14 @@ class EastMoneyProvider(BaseProvider):
         if isinstance(end_date, int):
             end_date = ts_to_str(end_date)
 
-        if table_id == "ashare.concept.eastmoney":
+        domain = ProviderManager.get_table_attrs(table_id).get("domain")
+        if domain == "concept":
             return self._fetch_board_cons_df("concept", symbol)
-        elif table_id == "ashare.industry.eastmoney":
+        elif domain == "industry":
             return self._fetch_board_cons_df("industry", symbol)
-        elif table_id == "ashare.dragon_tiger.eastmoney":
+        elif domain == "dragon_tiger":
             return self._fetch_dragon_tiger(start_date, end_date, **kwargs)
-        elif table_id == "ashare.inst_trade.eastmoney":
+        elif domain == "inst_trade":
             return self._fetch_inst_trade(start_date, end_date, **kwargs)
         else:
             raise NotImplementedError(f"Table '{table_id}' not implemented.")
@@ -131,11 +133,10 @@ class EastMoneyProvider(BaseProvider):
     # -----------------------------------------------------------------------
 
     def _detect_board_type(self, table_id: str) -> str:
-        """从 table_id 推断板块类型 (concept / industry)。"""
-        if "concept" in table_id:
-            return "concept"
-        elif "industry" in table_id:
-            return "industry"
+        """从结构化属性 domain 获取板块类型 (concept / industry)。"""
+        domain = ProviderManager.get_table_attrs(table_id).get("domain")
+        if domain in ("concept", "industry"):
+            return str(domain)
         raise ValueError(f"Cannot detect board type from {table_id}")
 
     def _board_fs(self, board_type: str) -> str:

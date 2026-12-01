@@ -52,10 +52,12 @@ class StreamStorage:
         *,
         timezone: str = "Asia/Shanghai",
         compression_level: int = 7,
+        attrs: Optional[Dict[str, Any]] = None,
     ) -> None:
         self.table = table
         self.data_dir = Path(storage_dir)
         self.tz_name = timezone
+        self._attrs: Optional[Dict[str, Any]] = dict(attrs) if attrs else None
         self._storage = ParquetStorage(
             data_dir=str(self.data_dir),
             category="timeseries",
@@ -174,6 +176,8 @@ class StreamStorage:
             schema_dict_hint=self._schema_dict,
             tz_name=self.tz_name,
             format_suffix=False,
+            provider="living",
+            attrs=self._attrs,
         )
 
     async def _archive_unlocked(self, target_date: Optional[str], *, flush_first: bool) -> bool:
@@ -220,12 +224,20 @@ class ScheduledStorage:
         *,
         timezone: str = "Asia/Shanghai",
         compression_level: int = 7,
+        table_attrs: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> None:
         self.data_dir = Path(storage_dir)
         self.tz_name = timezone
         self._compression_level = compression_level
+        self._table_attrs: Dict[str, Dict[str, Any]] = {
+            k: dict(v) for k, v in (table_attrs or {}).items() if v
+        }
         self._storages: Dict[str, ParquetStorage] = {}
         self._storage = self._get_storage(timezone)
+
+    def _resolve_attrs(self, table: str) -> Optional[Dict[str, Any]]:
+        raw = self._table_attrs.get(table)
+        return dict(raw) if raw else None
 
     def _get_storage(self, tz_name: str) -> ParquetStorage:
         storage = self._storages.get(tz_name)
@@ -352,6 +364,8 @@ class ScheduledStorage:
             df_hint=df,
             tz_name=tz_name,
             format_suffix=False,
+            provider="living",
+            attrs=self._resolve_attrs(table),
         )
         return len(df)
 
@@ -439,6 +453,8 @@ class ScheduledStorage:
                 df_hint=df_hint,
                 tz_name=target_tz,
                 format_suffix=False,
+                provider="living",
+                attrs=self._resolve_attrs(table),
             )
 
         await asyncio.to_thread(_finalize)

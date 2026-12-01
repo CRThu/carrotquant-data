@@ -178,3 +178,6 @@ def test_top_level_scan_and_read_matrix_exports():
             dates=np.array([1704067200000], dtype=np.int64),
             symbols=["sh.600000"],
         )
+
+    assert hasattr(cq.data, "register_table")
+    assert cq.data.register_table is python_api.register_table

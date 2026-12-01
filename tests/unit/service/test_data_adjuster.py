@@ -490,7 +490,7 @@ class TestAdjustmentFactorsAndMatrixAdjuster:
         reader = DataReader(data_dir=temp_dir)
         with pytest.raises(ValueError, match="Unsupported adjustment mode"):
             DataAdjuster.resolve_matrix(
-                kline_prefix="ashare.kline",
+                market="ashare",
                 freq="1d",
                 kline_source="mock",
                 adj="pre",
@@ -499,7 +499,7 @@ class TestAdjustmentFactorsAndMatrixAdjuster:
 
         t1 = parse_date_to_ts("2024-06-03")
         DataWriter(data_dir=temp_dir).write(
-            table_id="ashare.kline.1d.raw.mock",
+            table_id="custom.kline.1d.raw.mock",
             df=pl.DataFrame(
                 {
                     "symbol": ["sh.600000"],
@@ -511,10 +511,22 @@ class TestAdjustmentFactorsAndMatrixAdjuster:
             category="timeseries",
             formats=["parquet"],
             mode="overwrite",
+            attrs={"market": "custom_mkt", "domain": "kline", "freq": "1d", "adj": "raw", "source": "mock"},
         )
+        # 未注册但带 attrs 的表可通过 MetadataReader 识别并正常读取 raw；adj 模式缺失因子表时显式报错
+        m_custom_raw = DataAdjuster.resolve_matrix(
+            market="custom_mkt",
+            freq="1d",
+            kline_source="mock",
+            fields="close",
+            adj="raw",
+            reader=reader,
+        )
+        assert m_custom_raw["close"][0, 0] == pytest.approx(10.0)
+
         with pytest.raises(ValueError, match="factor_table_id is required"):
             DataAdjuster.resolve_matrix(
-                kline_prefix="ashare.kline",
+                market="custom_mkt",
                 freq="1d",
                 kline_source="mock",
                 factor_table_id=None,
@@ -522,4 +534,90 @@ class TestAdjustmentFactorsAndMatrixAdjuster:
                 adj="adj",
                 reader=reader,
             )
+
+    def test_resolve_kline_table_id_branches(self, monkeypatch):
+        """验证 _resolve_kline_table_id 的维度解析、歧义拦截与无匹配返回 None 分支。"""
+        assert (
+            DataAdjuster._resolve_kline_table_id(
+                market="ashare",
+                kline_source="baostock",
+                freq="5m",
+                adj_mode="adj",
+            )
+            == "ashare.kline.5m.adj.baostock"
+        )
+        assert (
+            DataAdjuster._resolve_kline_table_id(
+                market="unknown_mkt",
+                kline_source="custom",
+                freq="1d",
+                adj_mode="raw",
+            )
+            is None
+        )
+
+        # 多匹配歧义抛 ValueError
+        from cq.data.provider.base import TableSpec
+        from cq.data.provider.provider_manager import ProviderManager
+
+        dup = [
+            TableSpec(table_id="t1", category="timeseries", source="s"),
+            TableSpec(table_id="t2", category="timeseries", source="s"),
+        ]
+        monkeypatch.setattr(ProviderManager, "find_tables", classmethod(lambda cls, **kw: dup))
+        with pytest.raises(ValueError, match="Ambiguous kline tables"):
+            DataAdjuster._resolve_kline_table_id(
+                market="ashare",
+                kline_source="s",
+                freq="1d",
+                adj_mode="raw",
+            )
+
+        # 本地 MetadataReader 返回多张匹配表时抛出 Ambiguous local kline tables
+        monkeypatch.setattr(ProviderManager, "find_tables", classmethod(lambda cls, **kw: []))
+
+        class _DupMetaReader:
+            def find_tables(self, **kw):
+                return ["local_a", "local_b"]
+
+            def get_attrs(self, tid, format="auto"):
+                return {"source": "custom"}
+
+        with pytest.raises(ValueError, match="Ambiguous local kline tables"):
+            DataAdjuster._resolve_kline_table_id(
+                market="custom_mkt",
+                kline_source="custom",
+                freq="1d",
+                adj_mode="raw",
+                metadata_reader=_DupMetaReader(),
+            )
+
+    def test_resolve_matrix_prefers_static_adj_table(self, temp_dir):
+        """验证 resolve_matrix 在静态 adj 表存在时直接读取静态表，不触发因子加载。"""
+        reader = DataReader(data_dir=temp_dir)
+        t1 = parse_date_to_ts("2024-06-03")
+        DataWriter(data_dir=temp_dir).write(
+            table_id="ashare.kline.1d.adj.baostock",
+            df=pl.DataFrame(
+                {
+                    "symbol": ["sh.600000"],
+                    "timestamp": [t1],
+                    "datetime": [ts_to_iso(t1)],
+                    "close": [88.8],
+                }
+            ),
+            category="timeseries",
+            formats=["parquet"],
+            mode="overwrite",
+        )
+        mat = DataAdjuster.resolve_matrix(
+            market="ashare",
+            freq="1d",
+            kline_source="baostock",
+            factor_table_id="ashare.adj_factor.missing",
+            fields="close",
+            adj="adj",
+            reader=reader,
+        )
+        assert mat["close"][0, 0] == pytest.approx(88.8)
 

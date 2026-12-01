@@ -973,3 +973,40 @@ def test_cli_living_run_storage_overrides(tmp_path):
         res2 = runner.invoke(app, ["living", "run", "-c", str(yaml_path), "--no-storage"])
         assert res2.exit_code == 0, res2.output
         assert captured == {"enabled": False, "dir": "data/living"}
+
+
+@pytest.mark.asyncio
+async def test_living_storage_persists_attrs_and_supports_find_tables(tmp_path):
+    """验证 StreamStorage 与 ScheduledStorage 支持将 attrs 写入 metadata.json 并被 MetadataReader 检索。"""
+    from cq.data.living.model import TableFetchResult
+
+    ts = int(datetime(2026, 11, 26, 10, 0, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
+    stream_attrs = {"market": "ashare", "domain": "snapshot", "freq": "tick"}
+    ss = StreamStorage("ashare.snapshot", tmp_path, timezone="Asia/Shanghai", attrs=stream_attrs)
+    ss.append([_make_stock_frame("sh.600000", 10.5, ts)])
+    assert await ss.archive("2026-11-26") is True
+
+    field_attrs = {"market": "ashare", "domain": "concept"}
+    sched = ScheduledStorage(
+        tmp_path,
+        timezone="Asia/Shanghai",
+        table_attrs={"ashare.concept": field_attrs},
+    )
+    await sched.save_result(
+        "ashare.concept",
+        TableFetchResult(
+            columns=["board_code", "board_name", "symbol"],
+            rows=[{"board_code": "BK001", "board_name": "AI", "symbol": "sh.600000"}],
+            source="eastmoney",
+            trade_date="2026-11-26",
+        ),
+        kind="fields",
+    )
+
+    reader = MetadataReader(data_dir=tmp_path)
+    assert reader.get_attrs("ashare.snapshot", format="parquet") == stream_attrs
+    assert reader.get_attrs("ashare.concept", format="parquet") == field_attrs
+    assert reader.find_tables(market="ashare", domain="snapshot") == ["ashare.snapshot"]
+    assert reader.find_tables(market="ashare", domain="concept") == ["ashare.concept"]
+    assert reader.meta_mgr.load("ashare.snapshot", "parquet")["provider"] == "living"
+    assert reader.meta_mgr.load("ashare.concept", "parquet")["provider"] == "living"

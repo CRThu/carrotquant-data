@@ -213,6 +213,7 @@ class StreamConfig(BaseModel):
     interval: str = Field(default="3s", description="轮询采样周期")
     flush: FlushConfig = Field(default_factory=FlushConfig, description="分级落盘配置")
     fallback: FallbackConfig = Field(default_factory=FallbackConfig, description="顺位回退配置")
+    attrs: Dict[str, Any] = Field(default_factory=dict, description="表级结构化属性字典 (写入 metadata.json['attrs'])")
 
     @model_validator(mode="before")
     @classmethod
@@ -256,6 +257,7 @@ class _ScheduledTableConfig(BaseModel):
     retry_interval: str = Field(default="5m", description="拉取失败或未出数据时的冷却重试间隔")
     file: Optional[str] = Field(default=None, description="可选本地 JSON 缓存文件路径")
     sources: List[SourceItemConfig] = Field(default_factory=list, description="顺位回退数据源列表")
+    attrs: Dict[str, Any] = Field(default_factory=dict, description="表级结构化属性字典 (写入 metadata.json['attrs'])")
 
     @field_validator("update_at")
     @classmethod

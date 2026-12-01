@@ -31,9 +31,11 @@ def _build_table_attrs(
 
 
 def _normalize_table_spec(source: str, entry: Union[TableSpec, Dict[str, Any], str]) -> TableSpec:
-    """将装饰器传入的多种表定义格式统一归一化为 TableSpec。"""
+    """将装饰器传入的多种表定义格式统一归一化为 TableSpec（若未带 .{source} 后缀则自动补全）。"""
     if isinstance(entry, TableSpec):
-        raw_id = entry.table_id
+        raw_id = entry.table_id.strip()
+        if not raw_id:
+            raise ValueError("TableSpec.table_id must be a non-empty string.")
         table_id = raw_id if raw_id.endswith(f".{source}") else f"{raw_id}.{source}"
         return TableSpec(
             table_id=table_id,
@@ -46,7 +48,10 @@ def _normalize_table_spec(source: str, entry: Union[TableSpec, Dict[str, Any], s
         )
 
     if isinstance(entry, str):
-        table_id = entry if entry.endswith(f".{source}") else f"{entry}.{source}"
+        raw_id = entry.strip()
+        if not raw_id:
+            raise ValueError("Table ID string must be non-empty.")
+        table_id = raw_id if raw_id.endswith(f".{source}") else f"{raw_id}.{source}"
         return TableSpec(
             table_id=table_id,
             category="timeseries",
@@ -56,8 +61,9 @@ def _normalize_table_spec(source: str, entry: Union[TableSpec, Dict[str, Any], s
 
     if isinstance(entry, dict):
         raw_id = entry.get("table_id") or entry.get("table")
-        if not raw_id or not isinstance(raw_id, str):
-            raise ValueError(f"Table spec dict must contain 'table' or 'table_id': {entry}")
+        if not raw_id or not isinstance(raw_id, str) or not raw_id.strip():
+            raise ValueError(f"Table spec dict must contain non-empty 'table' or 'table_id': {entry}")
+        raw_id = raw_id.strip()
         table_id = raw_id if raw_id.endswith(f".{source}") else f"{raw_id}.{source}"
         category = str(entry.get("category", "timeseries")).lower()
         if category not in VALID_CATEGORIES:
@@ -207,6 +213,12 @@ class ProviderManager:
                 spec_map: Dict[str, TableSpec] = {}
                 for item in pending_entries:
                     spec = _normalize_table_spec(source, item)
+                    existing_spec = cls._table_specs.get(spec.table_id)
+                    if existing_spec is not None and existing_spec.source != source:
+                        raise ValueError(
+                            f"Table '{spec.table_id}' is already registered by source '{existing_spec.source}', "
+                            f"cannot register for '{source}'."
+                        )
                     spec_map[spec.table_id] = spec
                     cls._table_specs[spec.table_id] = spec
                 target._REGISTERED_SOURCE = source
@@ -215,6 +227,12 @@ class ProviderManager:
                 existing_tables = getattr(target, "_REGISTERED_TABLES", None)
                 if isinstance(existing_tables, dict) and existing_tables:
                     for tid, spec in existing_tables.items():
+                        existing_spec = cls._table_specs.get(tid)
+                        if existing_spec is not None and existing_spec.source != source:
+                            raise ValueError(
+                                f"Table '{tid}' is already registered by source '{existing_spec.source}', "
+                                f"cannot register for '{source}'."
+                            )
                         cls._table_specs[tid] = spec
             return target
 
@@ -261,13 +279,17 @@ class ProviderManager:
     ) -> BaseProvider:
         """
         根据 table_id 或显式 source 获取对应的 Provider。
-        优先使用显式 source；未指定时从注册表 _table_specs 解析，未注册时回退至末段标识符。
+        优先使用显式 source；未指定时从注册表 _table_specs 解析，未注册且未显式指定时报错。
         """
         if source is not None:
             resolved_source = source
         else:
             spec = self._table_specs.get(table_id)
-            resolved_source = spec.source if spec is not None else table_id.split(".")[-1]
+            if spec is None:
+                raise ValueError(
+                    f"Table '{table_id}' is not registered in ProviderManager and no explicit source was provided."
+                )
+            resolved_source = spec.source
         return self.get_provider_by_source(resolved_source, **kwargs)
 
     @classmethod
@@ -291,21 +313,18 @@ class ProviderManager:
         return cls._table_specs.get(table_id)
 
     @classmethod
+    def get_table_attrs(cls, table_id: str) -> Dict[str, Any]:
+        """从注册表查询指定 table_id 的结构化属性字典，未注册时返回空字典。"""
+        spec = cls._table_specs.get(table_id)
+        return dict(spec.attrs) if spec is not None and spec.attrs else {}
+
+    @classmethod
     def list_table_specs(cls, source: Optional[str] = None) -> List[TableSpec]:
         """列出所有已注册的表规格，可选按 source 过滤。"""
         specs = list(cls._table_specs.values())
         if source is not None:
             specs = [s for s in specs if s.source == source]
         return specs
-
-    def get_sources_for_prefix(self, prefix: str) -> List[str]:
-        """根据表 ID 前缀 (如 'ashare.kline') 从注册表探查所有支持该类数据的数据源标识符。"""
-        matching_sources = {
-            spec.source
-            for spec in self._table_specs.values()
-            if spec.table_id.startswith(prefix + ".") or spec.table_id == prefix
-        }
-        return sorted(matching_sources)
 
     @classmethod
     def find_tables(

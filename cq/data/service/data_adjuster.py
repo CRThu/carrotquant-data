@@ -330,42 +330,66 @@ class DataAdjuster:
     def _resolve_kline_table_id(
         cls,
         *,
-        kline_source: str,
+        market: str,
         freq: str,
         adj_mode: str,
-        market: Optional[str] = None,
+        kline_source: Optional[str] = None,
         domain: str = "kline",
-        kline_prefix: Optional[str] = None,
+        format: str = "auto",
+        metadata_reader: Optional[MetadataReaderProtocol] = None,
     ) -> Optional[str]:
-        """优先从 ProviderManager 按结构化维度解析 table_id，未注册时回退前缀拼装。"""
-        if market:
-            matches = ProviderManager.find_tables(
-                source=kline_source,
+        """按结构化维度 (market/domain/freq/adj/source) 解析 table_id：优先注册表，次之本地 metadata attrs。"""
+        matches = ProviderManager.find_tables(
+            source=kline_source,
+            market=market,
+            domain=domain,
+            freq=freq,
+            adj=adj_mode,
+        )
+        if len(matches) == 1:
+            return matches[0].table_id
+        if len(matches) > 1:
+            raise ValueError(
+                f"Ambiguous kline tables for market={market!r}, freq={freq!r}, "
+                f"adj={adj_mode!r}, source={kline_source!r}: {[m.table_id for m in matches]}"
+            )
+
+        if metadata_reader is not None:
+            local_matches = metadata_reader.find_tables(
+                format=format,
                 market=market,
                 domain=domain,
                 freq=freq,
                 adj=adj_mode,
             )
-            if len(matches) == 1:
-                return matches[0].table_id
-            if len(matches) > 1:
+            if kline_source is not None:
+                filtered_local: List[str] = []
+                for tid in local_matches:
+                    spec = ProviderManager.get_table_spec(tid)
+                    if spec is not None:
+                        if spec.source == kline_source:
+                            filtered_local.append(tid)
+                        continue
+                    if metadata_reader.get_attrs(tid, format=format).get("source") == kline_source:
+                        filtered_local.append(tid)
+                local_matches = filtered_local
+            if len(local_matches) == 1:
+                return local_matches[0]
+            if len(local_matches) > 1:
                 raise ValueError(
-                    f"Ambiguous kline tables for market={market!r}, freq={freq!r}, "
-                    f"adj={adj_mode!r}, source={kline_source!r}: {[m.table_id for m in matches]}"
+                    f"Ambiguous local kline tables for market={market!r}, freq={freq!r}, "
+                    f"adj={adj_mode!r}, source={kline_source!r}: {local_matches}"
                 )
-        if kline_prefix:
-            return f"{kline_prefix}.{freq}.{adj_mode}.{kline_source}"
         return None
 
     @classmethod
     def resolve_matrix(
         cls,
         *,
-        kline_source: str,
+        market: str,
+        kline_source: Optional[str] = None,
         freq: str = "1d",
-        market: Optional[str] = None,
         domain: str = "kline",
-        kline_prefix: Optional[str] = None,
         factor_table_id: Optional[str] = None,
         fields: Union[str, List[str], Sequence[str]] = ("open", "high", "low", "close", "volume"),
         adj: str = "raw",
@@ -377,11 +401,12 @@ class DataAdjuster:
         order: Literal["C", "F"] = "C",
         format: str = "auto",
         reader: Optional[DataReaderProtocol] = None,
+        metadata_reader: Optional[MetadataReaderProtocol] = None,
         validate_table_id: Optional[Callable[[str], None]] = None,
     ) -> MatrixData:
         """
         统一矩阵读取与后复权解析入口：
-        - 优先基于 ProviderManager 结构化维度 (market/domain/freq/adj/source) 定位表
+        - 全程基于结构化维度 (market/domain/freq/adj/source) 从 ProviderManager 或本地 metadata attrs 定位表
         - adj='raw': 直接读取原始行情矩阵
         - adj='adj': 优先直读静态 adj 表，缺失时读取 raw 矩阵并应用日频后复权因子原地折算
         """
@@ -392,15 +417,23 @@ class DataAdjuster:
 
         field_list = [fields] if isinstance(fields, str) else list(fields)
         active_reader = reader if reader is not None else get_data_reader()
+        active_meta = metadata_reader
+        if active_meta is None:
+            active_meta = (
+                MetadataReader(data_dir=active_reader.data_dir)
+                if isinstance(active_reader, DataReader)
+                else MetadataReader()
+            )
 
         if adj == "raw":
             raw_table_id = cls._resolve_kline_table_id(
+                market=market,
                 kline_source=kline_source,
                 freq=freq,
                 adj_mode="raw",
-                market=market,
                 domain=domain,
-                kline_prefix=kline_prefix,
+                format=format,
+                metadata_reader=active_meta,
             )
             if not raw_table_id:
                 raise ValueError(
@@ -422,12 +455,13 @@ class DataAdjuster:
 
         # 1. 第一优先级：尝试直读已存在的静态 adj 表
         adj_table_id = cls._resolve_kline_table_id(
+            market=market,
             kline_source=kline_source,
             freq=freq,
             adj_mode="adj",
-            market=market,
             domain=domain,
-            kline_prefix=kline_prefix,
+            format=format,
+            metadata_reader=active_meta,
         )
         if adj_table_id:
             try:
@@ -451,12 +485,13 @@ class DataAdjuster:
 
         # 2. 第二优先级：raw 矩阵 + 日频因子载体动态折算
         raw_table_id = cls._resolve_kline_table_id(
+            market=market,
             kline_source=kline_source,
             freq=freq,
             adj_mode="raw",
-            market=market,
             domain=domain,
-            kline_prefix=kline_prefix,
+            format=format,
+            metadata_reader=active_meta,
         )
         if not raw_table_id:
             raise ValueError(

@@ -178,22 +178,70 @@ def test_cli_wizard_command():
 
 
 def test_cli_metadata_generate_command(temp_data_dir):
-    """测试 cqdata metadata generate 显式生成 metadata.json"""
+    """测试 cqdata metadata generate 显式生成 metadata.json 及结构化 attrs 参数"""
+    import json
+
     table_dir = temp_data_dir / "external.events.parquet"
     table_dir.mkdir(parents=True)
     pl.DataFrame({"timestamp": [1704096000000], "datetime": ["2024-01-01T15:00:00.000+08:00"], "val": [1.0]}).write_parquet(
         table_dir / "data.parquet"
     )
 
-    result = runner.invoke(app, [
+    # 未传 --table-id 且目录无 metadata.json 时应显式报错，禁止从目录名猜测
+    missing_tid_res = runner.invoke(app, [
         "metadata",
         "generate",
         str(table_dir),
         "--category", "events",
     ])
+    assert missing_tid_res.exit_code == 1
+
+    result = runner.invoke(app, [
+        "metadata",
+        "generate",
+        str(table_dir),
+        "--table-id", "external.events",
+        "--category", "events",
+        "--market", "us",
+        "--domain", "kline",
+        "--freq", "1d",
+        "--adj", "raw",
+        "--attr", "exchange=NASDAQ",
+    ])
     assert result.exit_code == 0
     assert "已生成 metadata.json" in result.stdout
-    assert (table_dir / "metadata.json").is_file()
+    meta_file = table_dir / "metadata.json"
+    assert meta_file.is_file()
+    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+    assert meta["table_id"] == "external.events"
+    assert meta["attrs"] == {
+        "market": "us",
+        "domain": "kline",
+        "freq": "1d",
+        "adj": "raw",
+        "exchange": "NASDAQ",
+    }
+
+    # 已有 metadata.json 时可省略 --table-id（沿用既有 table_id）
+    reuse_res = runner.invoke(app, [
+        "metadata",
+        "generate",
+        str(table_dir),
+        "--category", "events",
+    ])
+    assert reuse_res.exit_code == 0
+    assert json.loads(meta_file.read_text(encoding="utf-8"))["table_id"] == "external.events"
+
+    # 非法 --attr 格式及空键/空值拦截
+    for bad_attr in ("invalid_pair_without_equals", "=val", "key="):
+        bad_res = runner.invoke(app, [
+            "metadata",
+            "generate",
+            str(table_dir),
+            "--category", "events",
+            "--attr", bad_attr,
+        ])
+        assert bad_res.exit_code == 1
 
 
 def test_cli_sync_tdx_local_and_output(temp_data_dir):

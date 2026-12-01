@@ -14,7 +14,7 @@ from tenacity import (
     retry_if_exception_type,
 )
 from cq.data.provider.base import BaseProvider
-from cq.data.provider.provider_manager import register_provider, register_table
+from cq.data.provider.provider_manager import ProviderManager, register_provider, register_table
 from cq.data.provider.data_cleaner import DataCleaner
 from cq.data.utils.time_utils import ts_to_str
 
@@ -168,9 +168,9 @@ class BaostockProvider(BaseProvider):
         # 1. 预校验支持库
         if table_id not in self.get_supported_tables():
             raise ValueError(f"Table '{table_id}' is not supported by BaostockProvider.")
-            
-        # 解析 table_id 获取第一个分段 prefix
-        prefix = table_id.split('.')[0]
+
+        # 2. 从注册表结构化属性获取市场标识 (market)
+        prefix = ProviderManager.get_table_attrs(table_id).get("market", "")
         
         with SuppressOutput():
             rs = self._safe_bs_call(bs.query_stock_basic)
@@ -219,11 +219,11 @@ class BaostockProvider(BaseProvider):
         if not end_date:
             end_date = datetime.now().strftime("%Y-%m-%d")
 
-        # 3. 路由逻辑：解析 table_id 中间的部分 (如 kline, adj_factor)
-        parts = table_id.split('.')
-        if 'kline' in parts:
+        # 3. 路由逻辑：基于结构化属性 domain 分发
+        domain = ProviderManager.get_table_attrs(table_id).get("domain")
+        if domain == "kline":
             return self._fetch_kline(table_id, symbol, start_date, end_date, **kwargs)
-        elif 'adj_factor' in parts:
+        elif domain == "adj_factor":
             return self._fetch_adj_factor(table_id, symbol, start_date, end_date, **kwargs)
         else:
             raise NotImplementedError(f"Table category not supported by Baostock: {table_id}")
@@ -232,14 +232,12 @@ class BaostockProvider(BaseProvider):
         """
         私有方法：下载 K 线数据
         """
-        # 解析频率和复权
-        # table_id 格式示例: ashare.kline.1d.adj.baostock
-        parts = table_id.split('.')
-        prefix = parts[0]
-        is_index = (prefix == "aindex")
-        
-        freq_raw = parts[2] if len(parts) > 2 else '1d'
-        adj_raw = parts[3] if len(parts) > 3 else 'raw'
+        attrs = ProviderManager.get_table_attrs(table_id)
+        market = attrs.get("market", "")
+        is_index = market == "aindex"
+
+        freq_raw = attrs.get("freq", "1d")
+        adj_raw = attrs.get("adj", "raw")
         
         # 映射频率
         freq_map = {'1d': 'd', '5m': '5'}
@@ -274,7 +272,7 @@ class BaostockProvider(BaseProvider):
             
             adj = "3"
         
-        logger.debug(f"Fetching {symbol} ({prefix}) kline from Baostock: {start_date} to {end_date} (freq={freq}, adj={adj})")
+        logger.debug(f"Fetching {symbol} ({market}) kline from Baostock: {start_date} to {end_date} (freq={freq}, adj={adj})")
         
         with SuppressOutput():
             rs = self._safe_bs_call(

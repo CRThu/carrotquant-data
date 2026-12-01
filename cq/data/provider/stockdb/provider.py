@@ -7,7 +7,7 @@ import polars as pl
 from loguru import logger
 
 from cq.data.provider.base import BaseProvider
-from cq.data.provider.provider_manager import register_provider, register_table
+from cq.data.provider.provider_manager import ProviderManager, register_provider, register_table
 from cq.data.provider.data_cleaner import DataCleaner
 from cq.data.utils.time_utils import ts_to_str
 
@@ -138,12 +138,11 @@ class StockDBProvider(BaseProvider):
         if table_id not in self.get_supported_tables():
             raise ValueError(f"Table '{table_id}' is not supported by StockDBProvider.")
 
-        if table_id in (
-            "ashare.concept.stockdb",
-            "ashare.industry.stockdb",
-            "ashare.adj_factor.stockdb",
-            "aetf.adj_factor.stockdb",
-        ):
+        attrs = ProviderManager.get_table_attrs(table_id)
+        market = attrs.get("market")
+        domain = attrs.get("domain")
+
+        if domain in ("concept", "industry", "adj_factor"):
             return ["_ALL_"]
 
         self._ensure_connected()
@@ -152,7 +151,7 @@ class StockDBProvider(BaseProvider):
             desc="获取股票代码清单",
         ) or {}
 
-        if table_id.startswith("ashare.kline"):
+        if domain == "kline" and market == "ashare":
             symbols_set: Set[str] = set()
             for k in ("0", "3", "6", "9"):
                 if k in code_dict and isinstance(code_dict[k], list):
@@ -177,7 +176,7 @@ class StockDBProvider(BaseProvider):
             logger.info(f"Discovered {len(all_symbols)} symbols for Universe 'ashare' (Stocks) from StockDB")
             return all_symbols
 
-        elif table_id.startswith("aetf.kline"):
+        elif domain == "kline" and market == "aetf":
             symbols_set: Set[str] = set()
             for k in ("1", "5"):
                 if k in code_dict and isinstance(code_dict[k], list):
@@ -218,15 +217,19 @@ class StockDBProvider(BaseProvider):
         if not end_date:
             end_date = datetime.now().strftime("%Y-%m-%d")
 
-        if "kline.1m" in table_id:
+        attrs = ProviderManager.get_table_attrs(table_id)
+        domain = attrs.get("domain")
+        freq = attrs.get("freq")
+
+        if domain == "kline" and freq == "1m":
             return self._fetch_kline_1m(table_id, symbol, start_date, end_date)
-        elif "kline.1d" in table_id:
+        elif domain == "kline" and freq == "1d":
             return self._fetch_kline_1d(table_id, symbol, start_date, end_date)
-        elif "adj_factor" in table_id:
+        elif domain == "adj_factor":
             return self._fetch_adj_factor(table_id, symbol, start_date, end_date)
-        elif "concept" in table_id:
+        elif domain == "concept":
             return self._fetch_concept(table_id, symbol)
-        elif "industry" in table_id:
+        elif domain == "industry":
             return self._fetch_industry(table_id, symbol)
         else:
             raise NotImplementedError(f"Unsupported table category for StockDB: {table_id}")
@@ -385,7 +388,7 @@ class StockDBProvider(BaseProvider):
         - ashare.adj_factor.stockdb: 提取股票除权除息因子 (0/3/6/9/8/4)
         - aetf.adj_factor.stockdb: 提取场内基金/ETF 拆分分红因子 (1/5)
         """
-        is_aetf = table_id.startswith("aetf")
+        is_aetf = ProviderManager.get_table_attrs(table_id).get("market") == "aetf"
         raw_target_code = strip_symbol_prefix(symbol) if symbol != "_ALL_" else None
 
         raw_fq = self._safe_query(

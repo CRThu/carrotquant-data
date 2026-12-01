@@ -25,7 +25,7 @@ import polars as pl
 from loguru import logger
 
 from cq.data.provider.base import BaseProvider
-from cq.data.provider.provider_manager import register_provider, register_table
+from cq.data.provider.provider_manager import ProviderManager, register_provider, register_table
 from cq.data.provider.data_cleaner import DataCleaner
 from cq.data.provider.tdx_utils import (
     discover_tdx_symbols_from_local,
@@ -70,7 +70,7 @@ class TDXProvider(BaseProvider):
     def get_all_symbols(self, table_id: str) -> list[str]:
         if table_id not in self.get_supported_tables():
             raise ValueError(f"Table '{table_id}' is not supported by TDXProvider.")
-        prefix = table_id.split('.')[0]
+        prefix = ProviderManager.get_table_attrs(table_id).get("market", "")
 
         if self._mode == "online":
             return self._get_all_symbols_online(prefix)
@@ -109,7 +109,12 @@ class TDXProvider(BaseProvider):
         try:
             from cq.data.provider.baostock_provider import BaostockProvider
             bp = BaostockProvider()
-            bs_symbols = bp.get_all_symbols(f"{prefix}.kline.1d.raw.baostock")
+            bs_table_id = ProviderManager.resolve_table_id(
+                source="baostock", market=prefix, domain="kline", freq="1d", adj="raw"
+            )
+            if not bs_table_id:
+                return []
+            bs_symbols = bp.get_all_symbols(bs_table_id)
             return [s for s in bs_symbols if s.startswith("bj.")]
         except Exception as e:
             logger.warning(f"[TDX] 无法通过 Baostock 基础库拉取北交所 {prefix} 代码列表 (将自动跳过 BJ 市场): {e}")
@@ -155,17 +160,27 @@ class TDXProvider(BaseProvider):
         if not end_date:
             end_date = datetime.now().strftime("%Y-%m-%d")
 
-        parts = table_id.split('.')
-        freq = parts[2] if len(parts) > 2 else '1d'
+        attrs = ProviderManager.get_table_attrs(table_id)
+        freq = attrs.get("freq", "1d")
 
         if self._mode == "online":
-            return self._fetch_online(table_id, symbol, freq, start_date, end_date)
+            is_index = attrs.get("market") == "aindex"
+            return self._fetch_online(table_id, symbol, freq, start_date, end_date, is_index=is_index)
         return self._fetch_local(table_id, symbol, freq, start_date, end_date)
 
     def _fetch_online(
-        self, table_id: str, symbol: str, freq: str, start_date: str, end_date: str
+        self,
+        table_id: str,
+        symbol: str,
+        freq: str,
+        start_date: str,
+        end_date: str,
+        is_index: Optional[bool] = None,
     ) -> pl.DataFrame:
-        df = fetch_bars_online(symbol, freq=freq, start_date=start_date, end_date=end_date, table_id=table_id)
+        df = fetch_bars_online(
+            symbol, freq=freq, start_date=start_date, end_date=end_date,
+            table_id=table_id, is_index=is_index,
+        )
         if df.is_empty():
             return _empty_kline_df()
         is_minute = freq in ("5m", "1m")

@@ -173,7 +173,7 @@ def test_mounts_readonly_and_provider_null_sync_guard(tmp_path, monkeypatch):
     pl.DataFrame({"symbol": ["sh.600000"], "timestamp": [1704096000000], "v": [1.0]}).write_parquet(
         unknown_dir / "data.parquet"
     )
-    MetadataManager.generate(unknown_dir, category="timeseries", provider="unknown_src_xyz")
+    MetadataManager.generate(unknown_dir, category="timeseries", table_id="unknown.table", provider="unknown_src_xyz")
     SyncManager(data_dir=str(tmp_path / "other")).sync("unknown.table", formats=["parquet"])
 
     mismatch_dir = tmp_path / "other" / "custom.mismatch.parquet"
@@ -181,7 +181,7 @@ def test_mounts_readonly_and_provider_null_sync_guard(tmp_path, monkeypatch):
     pl.DataFrame({"symbol": ["sh.600000"], "timestamp": [1704096000000], "v": [1.0]}).write_parquet(
         mismatch_dir / "data.parquet"
     )
-    MetadataManager.generate(mismatch_dir, category="timeseries", provider="baostock")
+    MetadataManager.generate(mismatch_dir, category="timeseries", table_id="custom.mismatch", provider="baostock")
     SyncManager(data_dir=str(tmp_path / "other")).sync("custom.mismatch", formats=["parquet"])
 
     # 5. 验证主库与 mounts 存在同名表时优先采用主库数据

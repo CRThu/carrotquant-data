@@ -41,6 +41,7 @@ from cq.data.entrypoints.python_api import (
 )
 from cq.data.entrypoints import accessors
 from cq.data.provider.provider_manager import ProviderManager
+from cq.data.service.metadata_reader import MetadataReader
 from cq.data.provider.tdx_downloader import download_and_extract
 from cq.data.provider.tdx_utils import discover_tdx_symbols_from_local
 from cq.data.service.metadata_manager import MetadataManager
@@ -139,6 +140,7 @@ class TableWriteRequest(BaseModel):
     formats: List[str] = ["parquet"]
     mode: str = "append"
     sort_keys: Optional[List[str]] = None
+    attrs: Optional[Dict[str, Any]] = None
 
 
 
@@ -261,22 +263,18 @@ def api_list_tables_detailed():
         def table_sort_key(tid: str):
             if tid in known_order:
                 return (0, known_order[tid])
-            src = tid.split(".")[-1] if "." in tid else "unknown"
+            spec = ProviderManager.get_table_spec(tid)
+            src = spec.source if spec is not None else "custom"
             return (1, source_priority.get(src, 99), tid)
 
         for table_id in sorted(all_table_ids, key=table_sort_key):
-            base_info = known_map.get(table_id, {
-                "table_id": table_id,
-                "name": table_id,
-                "category": "timeseries" if "kline" in table_id else "events",
-                "source": table_id.split(".")[-1] if "." in table_id else "unknown",
-                "description": f"自定义本地数据表 ({table_id})"
-            })
-
             formats_info = {}
+            first_meta: Optional[Dict[str, Any]] = None
             for fmt in ["parquet", "csv"]:
                 root_dir = resolve_table_root(settings.data_dir, mount_dirs, table_id, fmt)
                 meta = load_metadata(root_dir, table_id, fmt)
+                if meta and first_meta is None:
+                    first_meta = meta
                 if meta and "statistics" in meta:
                     stats = meta["statistics"]
                     formats_info[fmt] = {
@@ -296,6 +294,18 @@ def api_list_tables_detailed():
                         "total_rows": 0,
                         "symbol_count": 0,
                     }
+
+            base_info = known_map.get(table_id)
+            if base_info is None:
+                disk_category = (first_meta or {}).get("category") or "events"
+                disk_provider = (first_meta or {}).get("provider")
+                base_info = {
+                    "table_id": table_id,
+                    "name": table_id,
+                    "category": disk_category,
+                    "source": disk_provider if disk_provider else "custom",
+                    "description": f"自定义本地数据表 ({table_id})",
+                }
 
             table_entry = {
                 **base_info,
@@ -531,6 +541,11 @@ def api_dynamic_market_data(
                     sig = inspect.signature(tbl_accessor.get)
 
                 has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+                if cat_name == "kline" and not has_var_kw and "adj" not in sig.parameters and adj != "raw":
+                    raise ValueError(
+                        f"Market '{mkt_name}' kline does not support adjustment mode '{adj}'."
+                    )
+
                 if has_var_kw:
                     call_args = candidate_args
                 else:
@@ -539,12 +554,11 @@ def api_dynamic_market_data(
 
                 eff_source = source or tbl_accessor.source
                 if cat_name == "kline":
-                    eff_adj = adj if ("adj" in sig.parameters) else "raw"
                     try:
                         resolved_table_id = tbl_accessor._resolve_table_by_attrs(
                             source=eff_source,
                             freq=freq,
-                            adj=eff_adj,
+                            adj=adj,
                         )
                     except ValueError:
                         # 动态复权场景下若无静态 adj 表，记录实际读取的 raw 表 ID
@@ -556,31 +570,42 @@ def api_dynamic_market_data(
                 else:
                     resolved_table_id = tbl_accessor._resolve_table_by_attrs(source=eff_source)
 
-        # 2. 若未命中访问器，在本地物理存储的 list_tables() 中进行检索与动态路由 (支持外部导入表)
+        # 2. 若未命中访问器，基于 metadata.json['attrs'] 检索本地物理表 (支持外部导入表，零 table_id 硬编码)
         if df is None:
-            tables = list_tables(format=format)
-            prefix = f"{mkt_name}.{cat_name}"
-            candidates = [t["table_id"] for t in tables if t["table_id"].startswith(prefix)]
+            mr = MetadataReader()
+            candidates = mr.find_tables(format=format, market=mkt_name, domain=cat_name)
 
             if not candidates:
                 raise HTTPException(
                     status_code=404,
-                    detail=f"Resource not found: no table matching market='{mkt_name}', category='{cat_name}'"
+                    detail=f"Resource not found: no table matching market='{mkt_name}', domain='{cat_name}'"
                 )
 
             filtered = candidates
             if source:
-                source_filtered = [c for c in filtered if c.endswith(f".{source}")]
-                if source_filtered:
-                    filtered = source_filtered
+                mount_dirs = [Path(m) for m in settings.mounts]
+                source_matched = []
+                for tid in filtered:
+                    t_attrs = mr.get_attrs(tid, format=format)
+                    if t_attrs.get("source") == source:
+                        source_matched.append(tid)
+                        continue
+                    for fmt_cand in (["parquet", "csv"] if format == "auto" else [format.lower()]):
+                        root_dir = resolve_table_root(settings.data_dir, mount_dirs, tid, fmt_cand)
+                        meta = load_metadata(root_dir, tid, fmt_cand)
+                        if meta and meta.get("provider") == source:
+                            source_matched.append(tid)
+                            break
+                if source_matched:
+                    filtered = source_matched
 
             if cat_name == "kline" and len(filtered) > 1:
-                freq_filtered = [c for c in filtered if f".{freq}." in c or c.endswith(f".{freq}")]
-                if freq_filtered:
-                    filtered = freq_filtered
-                adj_filtered = [c for c in filtered if f".{adj}." in c]
-                if adj_filtered:
-                    filtered = adj_filtered
+                freq_matched = [tid for tid in filtered if mr.get_attrs(tid, format=format).get("freq") == freq]
+                if freq_matched:
+                    filtered = freq_matched
+                adj_matched = [tid for tid in filtered if mr.get_attrs(tid, format=format).get("adj") == adj]
+                if adj_matched:
+                    filtered = adj_matched
 
             resolved_table_id = filtered[0]
             df = read(
@@ -643,7 +668,8 @@ def api_write_data(request: TableWriteRequest):
             category=request.category,
             formats=request.formats,
             mode=request.mode,
-            sort_keys=request.sort_keys
+            sort_keys=request.sort_keys,
+            attrs=request.attrs,
         )
         return {
             "status": "success",

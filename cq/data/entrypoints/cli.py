@@ -10,7 +10,7 @@ import threading
 import webbrowser
 import typer
 import uvicorn
-from typing import List, Optional
+from typing import Dict, List, Optional
 from pathlib import Path
 
 import polars as pl
@@ -248,16 +248,38 @@ def metadata_generate_cmd(
     category: str = typer.Option(..., "--category", "-c", help="显式指定表类别 ('timeseries' | 'events' | 'fields')"),
     table_id: Optional[str] = typer.Option(None, "--table-id", "-t", help="表 ID (默认从目录名推导)"),
     provider: Optional[str] = typer.Option(None, "--provider", "-p", help="数据源驱动标识 (默认 null 表示静态/外部表)"),
+    market: Optional[str] = typer.Option(None, "--market", help="数据集所属市场维度属性 (如 ashare, aetf, us, crypto)"),
+    domain: Optional[str] = typer.Option(None, "--domain", help="数据集所属业务域属性 (如 kline, adj_factor, concept)"),
+    freq: Optional[str] = typer.Option(None, "--freq", help="K线频率维度属性 (如 1d, 5m, 1m)"),
+    adj: Optional[str] = typer.Option(None, "--adj", help="复权维度属性 (如 raw, adj)"),
+    attr: Optional[List[str]] = typer.Option(None, "--attr", help="额外自定义属性键值对 (格式 key=value，可多次传入)"),
 ):
     """
     为外部或本地已落盘的数据表目录显式生成 metadata.json。
     """
+    attrs: Dict[str, str] = {}
+    for k, v in (("market", market), ("domain", domain), ("freq", freq), ("adj", adj)):
+        if v is not None and v.strip():
+            attrs[k] = v.strip()
+    if attr:
+        for item in attr:
+            if "=" not in item:
+                typer.echo(f"[!] 错误: --attr 格式必须为 key=value，收到: {item!r}", err=True)
+                raise typer.Exit(code=1)
+            k, v = item.split("=", 1)
+            k, v = k.strip(), v.strip()
+            if not k or not v:
+                typer.echo(f"[!] 错误: --attr 键和值不能为空，收到: {item!r}", err=True)
+                raise typer.Exit(code=1)
+            attrs[k] = v
+
     try:
         meta = MetadataManager.generate(
             table_dir,
             category=category,
             table_id=table_id,
             provider=provider,
+            attrs=attrs or None,
         )
     except (ValueError, FileNotFoundError) as exc:
         typer.echo(f"[!] 错误: {exc}", err=True)

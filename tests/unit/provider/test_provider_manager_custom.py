@@ -44,20 +44,26 @@ class MockCustomProvider(BaseProvider):
 def test_register_provider_class():
     """测试通过类注册自定义 Provider"""
     pm = ProviderManager()
-    res = register_provider("my_source", MockCustomProvider)
+    res = register_provider("my_source", MockCustomProvider, tables=["custom.kline.1d.my_source"])
     assert res is MockCustomProvider
-    
+
     provider = pm.get_provider("custom.kline.1d.my_source", api_key="test_123")
     assert isinstance(provider, MockCustomProvider)
     assert provider.api_key == "test_123"
     assert provider.get_all_symbols("custom.kline.1d.my_source") == ["custom.001", "custom.002"]
+
+    # 未注册表且未显式传 source 时应显式报错（禁止按末尾字段兜底）
+    with pytest.raises(ValueError, match="not registered"):
+        pm.get_provider("unregistered.kline.1d.my_source")
+    # 显式传 source 可绕过表注册直接路由
+    assert isinstance(pm.get_provider("unregistered.table", source="my_source"), MockCustomProvider)
 
 
 def test_register_provider_decorator_positional():
     """测试通过位置参数类装饰器注册自定义 Provider"""
     pm = ProviderManager()
 
-    @register_provider("decor_pos_source")
+    @register_provider("decor_pos_source", tables=["custom.kline.1d.decor_pos_source"])
     class DecoratedPosProvider(BaseProvider):
         def fetch(self, table_id: str, symbol: str, start_time: int = None, end_time: int = None) -> pl.DataFrame:
             return pl.DataFrame({"symbol": [symbol], "timestamp": [1704067200000], "close": [10.5]})
@@ -86,7 +92,7 @@ def test_register_provider_decorator_keyword():
     """测试通过关键字参数类装饰器注册自定义 Provider"""
     pm = ProviderManager()
 
-    @register_provider(source="decor_kw_source")
+    @register_provider(source="decor_kw_source", tables=["custom.kline.1d.decor_kw_source"])
     class DecoratedKwProvider(BaseProvider):
         def fetch(self, table_id: str, symbol: str, start_time: int = None, end_time: int = None) -> pl.DataFrame:
             return pl.DataFrame()
@@ -112,7 +118,7 @@ def test_register_provider_instance():
     """测试通过实例注册自定义 Provider"""
     pm = ProviderManager()
     instance = MockCustomProvider(api_key="instance_key")
-    res = ProviderManager.register_provider("my_source_inst", instance)
+    res = ProviderManager.register_provider("my_source_inst", instance, tables=["custom.kline.1d.my_source_inst"])
     assert res is instance
     
     provider = pm.get_provider("custom.kline.1d.my_source_inst")
@@ -171,7 +177,11 @@ def test_custom_event_provider_sync_and_read(tmp_path):
     settings.data_dir = str(tmp_path)
 
     try:
-        register_provider("my_event_src", MockCustomEventProvider)
+        register_provider(
+            "my_event_src",
+            MockCustomEventProvider,
+            tables=[{"table": "custom.dragon_tiger.my_event_src", "category": "events"}],
+        )
         
         # 1. 触发同步
         sync(

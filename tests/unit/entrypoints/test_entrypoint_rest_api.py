@@ -371,14 +371,14 @@ def test_dynamic_market_data_built_in_concept_with_board_code():
 
 
 def test_dynamic_market_data_custom_imported_table():
-    """测试通用动态路由未命中内置访问器时，自动模糊匹配外部导入表"""
-    mock_tables = [{"table_id": "crypto.kline.1d.raw.binance", "category": "timeseries"}]
+    """测试通用动态路由未命中内置访问器时，纯基于 metadata.json['attrs'] 匹配外部导入表"""
     mock_df = pl.DataFrame({
         "timestamp": [1704067200000],
         "symbol": ["BTC.USDT"],
         "close": [42500.0]
     })
-    with patch("cq.data.entrypoints.rest_api.list_tables", return_value=mock_tables), \
+    with patch("cq.data.entrypoints.rest_api.MetadataReader.find_tables", return_value=["crypto_custom_alias"]), \
+         patch("cq.data.entrypoints.rest_api.MetadataReader.get_attrs", return_value={"market": "crypto", "domain": "kline", "source": "binance", "freq": "1d", "adj": "raw"}), \
          patch("cq.data.entrypoints.rest_api.read", return_value=mock_df):
         response = client.get(
             "/api/v1/data/crypto/kline",
@@ -388,42 +388,27 @@ def test_dynamic_market_data_custom_imported_table():
         data = response.json()
         assert data["market"] == "crypto"
         assert data["category"] == "kline"
-        assert data["resolved_table_id"] == "crypto.kline.1d.raw.binance"
+        assert data["resolved_table_id"] == "crypto_custom_alias"
         assert data["total"] == 1
         assert data["columns"] == ["timestamp", "symbol", "close"]
 
 
 def test_dynamic_market_data_not_found_raises_404():
     """测试通用动态路由请求不存在的表时抛出 404"""
-    with patch("cq.data.entrypoints.rest_api.list_tables", return_value=[]):
+    with patch("cq.data.entrypoints.rest_api.MetadataReader.find_tables", return_value=[]):
         response = client.get("/api/v1/data/nonexistent/category")
         assert response.status_code == 404
         assert "Resource not found" in response.json()["detail"]
 
 
-def test_dynamic_market_data_aindex_kline_handles_adj_safely():
-    """测试请求 aindex/kline 即使传入 adj=adj 也安全解析为 raw 且调用 AIndexKline.get()"""
-    mock_df = pl.DataFrame({
-        "timestamp": [1704067200000],
-        "symbol": ["sh.000001"],
-        "close": [3000.0]
-    })
-    import cq.data
-    with patch.object(cq.data.aindex.kline, "get", return_value=mock_df) as mock_get:
-        response = client.get(
-            "/api/v1/data/aindex/kline",
-            params={"symbols": "sh.000001", "adj": "adj"}
-        )
-        assert response.status_code == 200
-        data = response.json()
-        assert data["market"] == "aindex"
-        assert data["category"] == "kline"
-        # 确认 resolved_table_id 为 raw，不会产生虚假的 .adj.
-        assert data["resolved_table_id"] == "aindex.kline.1d.raw.baostock"
-        # 确认传给 AIndexKline.get 的参数中不包含 adj
-        mock_get.assert_called_once()
-        call_kwargs = mock_get.call_args[1]
-        assert "adj" not in call_kwargs
+def test_dynamic_market_data_aindex_kline_rejects_adj_explicitly():
+    """测试请求 aindex/kline 显式传入 adj=adj 时返回 400，拒绝静默降级为 raw"""
+    response = client.get(
+        "/api/v1/data/aindex/kline",
+        params={"symbols": "sh.000001", "adj": "adj"}
+    )
+    assert response.status_code == 400
+    assert "does not support adjustment mode" in response.json()["detail"]
 
 
 def test_rest_api_health_endpoint():

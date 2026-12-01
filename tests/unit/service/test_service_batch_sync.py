@@ -143,8 +143,9 @@ def test_sync_manager_real_parquet_staging_flow(tmp_path):
         "close": [10.0]
     })
 
-    with patch.object(sm.provider_mgr, "get_provider", return_value=mock_provider):
-        # 4 只股票，batch_size=2，分成 2 批处理，缺省 partition (自动推导为 month)
+    with patch.object(sm.provider_mgr, "get_provider", return_value=mock_provider), \
+         patch("cq.data.service.sync_manager.ProviderManager.get_table_attrs", return_value={"freq": "1m"}):
+        # 4 只股票，batch_size=2，分成 2 批处理，缺省 partition (基于 attrs.freq='1m' 自动推导为 month)
         sm.sync(table_id, formats=["parquet"], batch_size=2)
 
     # 验证 1m 缺省落地为月度 Hive 分区
@@ -212,6 +213,8 @@ def test_sync_manager_partition_and_batch_inference():
          patch("cq.data.service.sync_manager.StorageFactory") as MockStorageFactory:
 
         sm = SyncManager()
+        MockProvMgr.get_table_attrs.side_effect = lambda tid: {"freq": "1m"} if tid == "ashare.kline.1m.raw.stockdb" else {"freq": "1d"}
+        MockProvMgr.get_table_spec.return_value = None
 
         # 模拟 Provider
         provider = MagicMock()

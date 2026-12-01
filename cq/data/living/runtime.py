@@ -526,8 +526,15 @@ class LivingRuntime:
         self._calendars: Dict[str, TradeCalendarService] = {}
         self._symbol_pools: Dict[str, SymbolPoolService] = {}
         self._stream_storages: Dict[str, StreamStorage] = {}
+        scheduled_attrs = {
+            cfg.table: dict(cfg.attrs)
+            for cfg in (*config.events, *config.fields)
+            if cfg.attrs
+        }
         self._scheduled_storage: Optional[ScheduledStorage] = (
-            ScheduledStorage(self._storage_dir) if self._storage_enabled else None
+            ScheduledStorage(self._storage_dir, table_attrs=scheduled_attrs or None)
+            if self._storage_enabled
+            else None
         )
         self.runners: Dict[str, StreamRunner] = {}
         self.scheduled_runners: Dict[str, ScheduledTableRunner] = {}
@@ -558,6 +565,7 @@ class LivingRuntime:
                     stream.table,
                     self._storage_dir,
                     timezone=tz_name,
+                    attrs=dict(stream.attrs) if stream.attrs else None,
                 )
                 self._stream_storages[stream.table] = stream_storage
             runner = StreamRunner(

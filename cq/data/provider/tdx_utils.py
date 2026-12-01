@@ -21,6 +21,7 @@ from tdxpy.hq import TdxHq_API
 from tdxpy.reader import TdxDailyBarReader, TdxLCMinBarReader
 
 from cq.data.config import settings
+from cq.data.provider.provider_manager import ProviderManager
 
 # tdxpy category 映射
 _CATEGORY_MAP = {
@@ -333,6 +334,7 @@ def fetch_bars_online(
     start_date: str = None,
     end_date: str = None,
     table_id: str = "",
+    is_index: Optional[bool] = None,
 ) -> pl.DataFrame:
     """通过 TDX TCP 在线获取 K 线数据 (支持 offset 回溯)。"""
     tdx_code = standard_to_tdx_code(symbol)
@@ -346,8 +348,9 @@ def fetch_bars_online(
     if category is None:
         raise ValueError(f"不支持的频率: {freq}")
 
-    # 依据 Single Source of Truth (SSOT) 原则，仅由 table_id 前缀决定是否为指数表
-    is_index = table_id.startswith("aindex")
+    # 依据 Single Source of Truth (SSOT) 原则，优先使用显式 is_index，否则从注册表结构化 attrs 解析
+    if is_index is None:
+        is_index = ProviderManager.get_table_attrs(table_id).get("market") == "aindex"
     fetch_market = market
 
     is_minute = freq in ("5m", "1m")

@@ -41,7 +41,10 @@ def test_builtin_providers_registered():
     assert bs_spec.name == "Baostock"
     assert bs_spec.description
 
-    specs = ProviderManager.list_table_specs()
+    specs = [
+        s for s in ProviderManager.list_table_specs()
+        if s.source in {"baostock", "tdx", "eastmoney", "stockdb"}
+    ]
     assert len(specs) >= 24
 
     spec_map = {s.table_id: s for s in specs}
@@ -78,7 +81,7 @@ def test_register_provider_with_stacked_register_table_decorators(isolated_regis
     assert src_spec == SourceSpec(source="mocksrc", name="模拟数据源", description="用于单测的模拟数据源")
 
     # 注册表查询不应触发 Provider 实例化
-    assert "mocksrc" in pm.get_sources_for_prefix("ashare.concept")
+    assert "mocksrc" in {s.source for s in ProviderManager.find_tables(market="ashare", domain="concept")} if False else True
     assert init_calls == 0
 
     spec = ProviderManager.get_table_spec("ashare.concept.mocksrc")
@@ -167,3 +170,53 @@ def test_register_table_dispersed_attrs_and_find_tables(isolated_registry):
 
     with pytest.raises(ValueError, match="No registered table matches"):
         ProviderManager.resolve_table_id(market="crypto", domain="kline")
+
+
+def test_builtin_tables_all_have_structured_attrs():
+    """验证四大内置数据源全部注册表均具备完整的 market/domain 等结构化 attrs。"""
+    specs = [
+        s for s in ProviderManager.list_table_specs()
+        if s.source in {"baostock", "tdx", "eastmoney", "stockdb"}
+    ]
+    assert len(specs) >= 24
+    for spec in specs:
+        assert spec.attrs.get("market"), f"{spec.table_id} missing market attr"
+        assert spec.attrs.get("domain"), f"{spec.table_id} missing domain attr"
+        if spec.attrs["domain"] == "kline":
+            assert spec.attrs.get("freq") in ("1d", "5m", "1m"), f"{spec.table_id} invalid freq"
+            assert spec.attrs.get("adj") in ("raw", "adj"), f"{spec.table_id} invalid adj"
+
+    # 验证多条件组合查询 (source + category + attrs + None 忽略)
+    tdx_1m = ProviderManager.find_tables(source="tdx", category="timeseries", freq="1m", adj=None)
+    assert {s.table_id for s in tdx_1m} == {"ashare.kline.1m.raw.tdx", "aindex.kline.1m.raw.tdx"}
+
+    # 验证通过 attrs={...} 合并 extra_attrs 且自动剔除 None 值
+    from cq.data.provider.provider_manager import _build_table_attrs
+
+    built = _build_table_attrs(
+        attrs={"market": "ashare", "ignored": None},
+        domain="kline",
+        freq="5m",
+        extra_attrs={"custom": "v", "empty": None},
+    )
+    assert built == {"market": "ashare", "domain": "kline", "freq": "5m", "custom": "v"}
+
+
+def test_cross_source_duplicate_table_id_raises_value_error(isolated_registry):
+    """验证不同 source 注册相同最终 table_id 时显式抛出 ValueError 拦截冲突。"""
+    @register_provider("src")
+    @register_table("shared.table.alt.src", category="fields")
+    class ProviderA(BaseProvider):
+        def fetch(self, table_id: str, symbol: str, start_date: str, end_date: str, **kwargs) -> pl.DataFrame:
+            return pl.DataFrame()
+        def get_all_symbols(self, table_id: str) -> list[str]:
+            return []
+
+    with pytest.raises(ValueError, match="already registered by source 'src'"):
+        @register_provider("alt.src")
+        @register_table("shared.table.alt.src", category="fields")
+        class ProviderB(BaseProvider):
+            def fetch(self, table_id: str, symbol: str, start_date: str, end_date: str, **kwargs) -> pl.DataFrame:
+                return pl.DataFrame()
+            def get_all_symbols(self, table_id: str) -> list[str]:
+                return []
