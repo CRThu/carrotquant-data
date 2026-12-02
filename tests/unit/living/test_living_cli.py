@@ -6,6 +6,7 @@ Living CLI 子命令 (cqdata living status / run) 参数解析、路径重定向
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, Dict
 from unittest.mock import patch
@@ -70,8 +71,10 @@ def test_living_cli_requires_explicit_config_without_implicit_fallback(tmp_path:
     (cfg_dir / "living.yaml").write_text("living:\n  streams: []\n", encoding="utf-8")
 
     runner = CliRunner()
+    ansi_re = re.compile(r"\x1b\[[0-9;]*m")
     for subcmd in ("status", "probe", "run"):
         res = runner.invoke(app, ["living", subcmd])
         assert res.exit_code != 0
-        assert "--config" in res.output
-        assert "CQDATA_CONFIG" in res.output
+        plain_output = ansi_re.sub("", res.output)
+        assert "--config" in plain_output
+        assert "CQDATA_CONFIG" in plain_output

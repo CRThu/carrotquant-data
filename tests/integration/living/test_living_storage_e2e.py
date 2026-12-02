@@ -141,6 +141,7 @@ class _LocalTableSource(BaseTableSource):
 async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monkeypatch):
     """端到端验证 Living 采集/WS广播/微批归档/崩溃自愈与离线 SDK/REST/CLI 互通。"""
     import cq.data.living.runtime as runtime_mod
+    import cq.data.living.scheduler as scheduler_mod
 
     class _FrozenIntradayDatetime(datetime):
         @classmethod
@@ -148,6 +149,7 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
             return datetime(2026, 11, 27, 14, 59, 30, tzinfo=tz)
 
     monkeypatch.setattr(runtime_mod, "datetime", _FrozenIntradayDatetime)
+    monkeypatch.setattr(scheduler_mod, "datetime", _FrozenIntradayDatetime)
     ts_active = int(datetime(2026, 11, 27, 14, 59, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
     ts_suspended = int(datetime(2026, 11, 25, 15, 0, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
 
@@ -160,7 +162,7 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
                 table="ashare.snapshot",
                 calendar="cn_stock",
                 interval="40ms",
-                flush=FlushConfig(chunk="1s", archive="15:05"),
+                flush=FlushConfig(chunk="150ms", archive="15:05"),
                 sources=[ProviderConfig(name="tencent")],
             )
         ],

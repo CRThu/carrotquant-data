@@ -9,7 +9,6 @@ ParquetStorage 内部物理分片写入与流式收敛算子（不作为公共�
 
 from __future__ import annotations
 
-import gc
 import os
 import shutil
 import time
@@ -211,7 +210,6 @@ def compact_ts_partition(
         staging_scans.append(pl.scan_parquet(target_path).select("symbol"))
     all_symbols = pl.concat(staging_scans).unique().collect()["symbol"].sort().to_list()
     del staging_scans
-    gc.collect()
 
     chunk_size = 100
     total_chunks = (len(all_symbols) + chunk_size - 1) // chunk_size
@@ -276,14 +274,11 @@ def compact_ts_partition(
             del new_chunks, new_chunk, sources, merged_chunk
             if has_old:
                 del old_chunk, clean_old_chunk
-            gc.collect()
 
         logger.info(f"[*] [收敛落盘] {table_id} {stage_name} 所有分桶 ({total_chunks}/{total_chunks}) 处理完毕，正在流式合成最终大表...")
         if chunk_files:
             sink_fn(pl.concat([pl.scan_parquet(cf) for cf in chunk_files]), tmp_path)
         else:
             pl.DataFrame(schema=base_schema).write_parquet(tmp_path)
-        gc.collect()
     finally:
         shutil.rmtree(chunk_dir, ignore_errors=True)
-        gc.collect()

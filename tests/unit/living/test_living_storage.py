@@ -689,6 +689,7 @@ async def test_stream_runner_run_loop_chunk_session_exit_archive_and_graceful_st
     """真实启动 StreamRunner.run() / LivingRuntime.start()/stop()，校验定时刷盘、休市刷盘、停牌股归档与优雅停机。"""
     import asyncio
     import cq.data.living.runtime as runtime_mod
+    import cq.data.living.scheduler as scheduler_mod
 
     class _FrozenIntradayDatetime(datetime):
         @classmethod
@@ -696,6 +697,7 @@ async def test_stream_runner_run_loop_chunk_session_exit_archive_and_graceful_st
             return datetime(2026, 11, 27, 14, 59, 30, tzinfo=tz)
 
     monkeypatch.setattr(runtime_mod, "datetime", _FrozenIntradayDatetime)
+    monkeypatch.setattr(scheduler_mod, "datetime", _FrozenIntradayDatetime)
 
     ts_prev = int(datetime(2026, 11, 20, 14, 59, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
     ts_base = int(datetime(2026, 11, 27, 14, 59, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
@@ -726,7 +728,7 @@ async def test_stream_runner_run_loop_chunk_session_exit_archive_and_graceful_st
                 table="ashare.snapshot",
                 calendar="cn_stock",
                 interval="30ms",
-                flush=FlushConfig(chunk="1s", archive="15:05"),
+                flush=FlushConfig(chunk="150ms", archive="15:05"),
                 sources=[ProviderConfig(name="tencent")],
             )
         ],

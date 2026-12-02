@@ -1,4 +1,3 @@
-import gc
 import os
 import shutil
 import threading
@@ -248,7 +247,6 @@ class ParquetStorage(StorageManager):
                         sink_fn=self._sink_parquet,
                     )
                     os.replace(tmp_path, target_path)
-                    gc.collect()
                 shutil.rmtree(flat_staging, ignore_errors=True)
 
             # 2. 各级 Hive 分区暂存目录 (year=YYYY / year=YYYY/month=MM / year=YYYY/month=MM/day=DD)
@@ -314,7 +312,6 @@ class ParquetStorage(StorageManager):
 
                 os.replace(tmp_path, target_path)
                 shutil.rmtree(stage_dir, ignore_errors=True)
-                gc.collect()
                 logger.info(f"[+] [收敛落盘] 完成 {table_id} {stage_name} 合并落盘, 耗时: {time.time() - t_start:.2f}s")
 
     def cleanup(self, table_id: str):

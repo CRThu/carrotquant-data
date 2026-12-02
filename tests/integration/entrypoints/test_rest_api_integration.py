@@ -158,41 +158,41 @@ def test_rest_api_logs_stream_headers():
         assert kwargs.get("headers", {}).get("X-Accel-Buffering") == "no"
 
 
-def test_rest_api_dynamic_routes_matrix_with_real_storage(temp_data_dir, monkeypatch):
+def _sample_df(symbol: str, dt: str, ts: int, open_p: float, close_p: float, volume: float) -> pl.DataFrame:
+    return pl.DataFrame({
+        "symbol": [symbol],
+        "datetime": [dt],
+        "timestamp": [ts],
+        "open": [open_p],
+        "close": [close_p],
+        "volume": [volume],
+    })
+
+
+def _assert_route_cases(cases: list[tuple[str, str, float]]) -> None:
+    for url, expected_table, expected_close in cases:
+        resp = client.get(url)
+        assert resp.status_code == 200, f"{url} -> {resp.text}"
+        body = resp.json()
+        assert body["resolved_table_id"] == expected_table
+        assert body["count"] == 1
+        close_idx = body["columns"].index("close")
+        assert body["data"][0][close_idx] == pytest.approx(expected_close)
+
+
+def test_rest_api_dynamic_routes_ashare(temp_data_dir, monkeypatch):
     """
-    真实物理存储端到端验证 REST /api/v1/data/{market}/{category}：
-    覆盖 ashare/aetf/aindex × 1d/5m/1m × raw/adj(静态+动态) × parquet/csv × 事件/属性表。
+    真实物理存储端到端验证 REST /api/v1/data/ashare/kline：
+    覆盖 1d/5m/1m × raw/adj(静态+动态) × parquet/csv。
     """
     from cq.data.service.data_writer import DataWriter
 
     monkeypatch.setattr("cq.data.config.settings.data_dir", str(temp_data_dir))
     writer = DataWriter(data_dir=temp_data_dir)
 
-    # 1. 准备 A 股 1d/5m/1m raw、1d static adj 与复权因子 (parquet + csv)
-    df_ashare_1d = pl.DataFrame({
-        "symbol": ["sh.600000"],
-        "datetime": ["2024-06-05T15:00:00.000+08:00"],
-        "timestamp": [1717570800000],
-        "open": [10.0],
-        "close": [10.4],
-        "volume": [1000.0],
-    })
-    df_ashare_5m = pl.DataFrame({
-        "symbol": ["sh.600000"],
-        "datetime": ["2024-06-05T09:35:00.000+08:00"],
-        "timestamp": [1717551300000],
-        "open": [10.0],
-        "close": [10.2],
-        "volume": [500.0],
-    })
-    df_ashare_1m = pl.DataFrame({
-        "symbol": ["sh.600000"],
-        "datetime": ["2024-06-05T09:31:00.000+08:00"],
-        "timestamp": [1717551060000],
-        "open": [10.1],
-        "close": [10.5],
-        "volume": [200.0],
-    })
+    df_ashare_1d = _sample_df("sh.600000", "2024-06-05T15:00:00.000+08:00", 1717570800000, 10.0, 10.4, 1000.0)
+    df_ashare_5m = _sample_df("sh.600000", "2024-06-05T09:35:00.000+08:00", 1717551300000, 10.0, 10.2, 500.0)
+    df_ashare_1m = _sample_df("sh.600000", "2024-06-05T09:31:00.000+08:00", 1717551060000, 10.1, 10.5, 200.0)
     df_ashare_factor = pl.DataFrame({
         "symbol": ["sh.600000"],
         "datetime": ["2024-06-05T15:00:00.000+08:00"],
@@ -213,23 +213,29 @@ def test_rest_api_dynamic_routes_matrix_with_real_storage(temp_data_dir, monkeyp
         mode="overwrite",
     )
 
-    # 2. 准备 AETF 1d/1m 与因子、AIndex 1d/1m
-    df_etf_1d = pl.DataFrame({
-        "symbol": ["sh.510300"],
-        "datetime": ["2024-06-05T15:00:00.000+08:00"],
-        "timestamp": [1717570800000],
-        "open": [3.5],
-        "close": [3.6],
-        "volume": [8000.0],
-    })
-    df_etf_1m = pl.DataFrame({
-        "symbol": ["sh.510300"],
-        "datetime": ["2024-06-05T09:31:00.000+08:00"],
-        "timestamp": [1717551060000],
-        "open": [3.5],
-        "close": [3.6],
-        "volume": [1000.0],
-    })
+    _assert_route_cases([
+        ("/api/v1/data/ashare/kline?freq=1d&adj=raw&source=baostock&symbols=sh.600000", "ashare.kline.1d.raw.baostock", 10.4),
+        ("/api/v1/data/ashare/kline?freq=1d&adj=adj&source=baostock&symbols=sh.600000", "ashare.kline.1d.adj.baostock", 88.0),
+        ("/api/v1/data/ashare/kline?freq=1d&adj=adj&source=tdx&symbols=sh.600000", "ashare.kline.1d.raw.tdx", 10.4 * 1.5),
+        ("/api/v1/data/ashare/kline?freq=5m&adj=adj&source=tdx&symbols=sh.600000", "ashare.kline.5m.raw.tdx", 10.2 * 1.5),
+        ("/api/v1/data/ashare/kline?freq=1m&adj=adj&source=tdx&symbols=sh.600000", "ashare.kline.1m.raw.tdx", 10.5 * 1.5),
+        ("/api/v1/data/ashare/kline?freq=1d&adj=adj&source=tdx&format=csv&symbols=sh.600000", "ashare.kline.1d.raw.tdx", 10.4 * 1.5),
+    ])
+
+
+def test_rest_api_dynamic_routes_etf_index_and_custom_attrs(temp_data_dir, monkeypatch):
+    """
+    真实物理存储端到端验证 REST /api/v1/data/{market}/kline：
+    覆盖 aetf 1d/1m 动态复权、aindex 1d/1m 及 adj=adj 拦截、自定义 attrs 外部表路由。
+    """
+    from cq.data.service.data_writer import DataWriter
+    from cq.data.service.metadata_manager import MetadataManager
+
+    monkeypatch.setattr("cq.data.config.settings.data_dir", str(temp_data_dir))
+    writer = DataWriter(data_dir=temp_data_dir)
+
+    df_etf_1d = _sample_df("sh.510300", "2024-06-05T15:00:00.000+08:00", 1717570800000, 3.5, 3.6, 8000.0)
+    df_etf_1m = _sample_df("sh.510300", "2024-06-05T09:31:00.000+08:00", 1717551060000, 3.5, 3.6, 1000.0)
     df_etf_factor = pl.DataFrame({
         "symbol": ["sh.510300"],
         "datetime": ["2024-06-05T15:00:00.000+08:00"],
@@ -242,20 +248,109 @@ def test_rest_api_dynamic_routes_matrix_with_real_storage(temp_data_dir, monkeyp
 
     writer.write(
         "aindex.kline.1d.raw.baostock",
-        df_ashare_1d.with_columns(pl.lit("sh.000001").alias("symbol"), pl.lit(3100.0).alias("close")),
+        _sample_df("sh.000001", "2024-06-05T15:00:00.000+08:00", 1717570800000, 3090.0, 3100.0, 1000.0),
         category="timeseries",
         formats=["parquet"],
         mode="overwrite",
     )
     writer.write(
         "aindex.kline.1m.raw.tdx",
-        df_ashare_1m.with_columns(pl.lit("sh.000001").alias("symbol"), pl.lit(3105.0).alias("close")),
+        _sample_df("sh.000001", "2024-06-05T09:31:00.000+08:00", 1717551060000, 3100.0, 3105.0, 200.0),
         category="timeseries",
         formats=["parquet"],
         mode="overwrite",
     )
 
-    # 3. 准备概念/行业/龙虎榜/机构交易表
+    _assert_route_cases([
+        ("/api/v1/data/aetf/kline?freq=1d&adj=raw&symbols=sh.510300", "aetf.kline.1d.raw.stockdb", 3.6),
+        ("/api/v1/data/aetf/kline?freq=1d&adj=adj&symbols=sh.510300", "aetf.kline.1d.raw.stockdb", 3.6 * 1.2),
+        ("/api/v1/data/aetf/kline?freq=1m&adj=adj&symbols=sh.510300", "aetf.kline.1m.raw.stockdb", 3.6 * 1.2),
+        ("/api/v1/data/aindex/kline?freq=1d&symbols=sh.000001", "aindex.kline.1d.raw.baostock", 3100.0),
+        ("/api/v1/data/aindex/kline?freq=1m&source=tdx&symbols=sh.000001", "aindex.kline.1m.raw.tdx", 3105.0),
+    ])
+
+    # 验证 aindex/kline 显式传 adj=adj 时返回 400，拒绝静默降级
+    resp_idx_adj = client.get("/api/v1/data/aindex/kline?freq=1d&adj=adj&symbols=sh.000001")
+    assert resp_idx_adj.status_code == 400
+
+    # 验证通过 POST /api/v1/write 写入带 attrs 的外部表（表名不含前缀）纯靠 attrs 命中动态路由
+    resp_write = client.post(
+        "/api/v1/write",
+        json={
+            "table_id": "my_custom_crypto_alias",
+            "category": "timeseries",
+            "formats": ["parquet"],
+            "attrs": {"market": "crypto", "domain": "kline", "freq": "1d", "adj": "raw", "source": "binance"},
+            "data": [{"symbol": "BTC.USDT", "timestamp": 1717570800000, "close": 68000.0}],
+        },
+    )
+    assert resp_write.status_code == 200
+    resp_crypto = client.get("/api/v1/data/crypto/kline?source=binance&symbols=BTC.USDT")
+    assert resp_crypto.status_code == 200
+    assert resp_crypto.json()["resolved_table_id"] == "my_custom_crypto_alias"
+    assert resp_crypto.json()["count"] == 1
+
+    # 同 market/domain 下存在多张外部表 (不同 freq/adj 及 provider) 时按 attrs 与 provider 精确收敛
+    writer.write(
+        "crypto_5m_adj_okx",
+        pl.DataFrame({
+            "symbol": ["BTC.USDT"],
+            "datetime": ["2024-06-05T09:35:00.000+08:00"],
+            "timestamp": [1717551300000],
+            "close": [68500.0],
+        }),
+        category="timeseries",
+        formats=["parquet"],
+        mode="overwrite",
+        attrs={"market": "crypto", "domain": "kline", "freq": "5m", "adj": "adj"},
+    )
+    MetadataManager.generate(
+        temp_data_dir / "crypto_5m_adj_okx.parquet",
+        category="timeseries",
+        table_id="crypto_5m_adj_okx",
+        provider="okx",
+        attrs={"market": "crypto", "domain": "kline", "freq": "5m", "adj": "adj"},
+    )
+    resp_okx = client.get("/api/v1/data/crypto/kline?source=okx&freq=5m&adj=adj&symbols=BTC.USDT")
+    assert resp_okx.status_code == 200
+    assert resp_okx.json()["resolved_table_id"] == "crypto_5m_adj_okx"
+    assert resp_okx.json()["data"][0][resp_okx.json()["columns"].index("close")] == pytest.approx(68500.0)
+
+
+def test_rest_api_dynamic_routes_events_and_fields(temp_data_dir, monkeypatch):
+    """
+    真实物理存储端到端验证 REST 事件/属性表动态路由：
+    覆盖 concept / industry / adj_factor / dragon_tiger / inst_trade。
+    """
+    from cq.data.service.data_writer import DataWriter
+
+    monkeypatch.setattr("cq.data.config.settings.data_dir", str(temp_data_dir))
+    writer = DataWriter(data_dir=temp_data_dir)
+
+    writer.write(
+        "ashare.adj_factor.baostock",
+        pl.DataFrame({
+            "symbol": ["sh.600000"],
+            "datetime": ["2024-06-05T15:00:00.000+08:00"],
+            "timestamp": [1717570800000],
+            "back_adj_factor": [1.5],
+        }),
+        category="events",
+        formats=["parquet"],
+        mode="overwrite",
+    )
+    writer.write(
+        "aetf.adj_factor.stockdb",
+        pl.DataFrame({
+            "symbol": ["sh.510300"],
+            "datetime": ["2024-06-05T15:00:00.000+08:00"],
+            "timestamp": [1717570800000],
+            "back_adj_factor": [1.2],
+        }),
+        category="events",
+        formats=["parquet"],
+        mode="overwrite",
+    )
     writer.write(
         "ashare.concept.eastmoney",
         pl.DataFrame({
@@ -303,85 +398,8 @@ def test_rest_api_dynamic_routes_matrix_with_real_storage(temp_data_dir, monkeyp
         mode="overwrite",
     )
 
-    # 4. 逐一验证 REST 真实切片、复权与表路由
-    cases = [
-        ("/api/v1/data/ashare/kline?freq=1d&adj=raw&source=baostock&symbols=sh.600000", "ashare.kline.1d.raw.baostock", 10.4),
-        ("/api/v1/data/ashare/kline?freq=1d&adj=adj&source=baostock&symbols=sh.600000", "ashare.kline.1d.adj.baostock", 88.0),
-        ("/api/v1/data/ashare/kline?freq=1d&adj=adj&source=tdx&symbols=sh.600000", "ashare.kline.1d.raw.tdx", 10.4 * 1.5),
-        ("/api/v1/data/ashare/kline?freq=5m&adj=adj&source=tdx&symbols=sh.600000", "ashare.kline.5m.raw.tdx", 10.2 * 1.5),
-        ("/api/v1/data/ashare/kline?freq=1m&adj=adj&source=tdx&symbols=sh.600000", "ashare.kline.1m.raw.tdx", 10.5 * 1.5),
-        ("/api/v1/data/ashare/kline?freq=1d&adj=adj&source=tdx&format=csv&symbols=sh.600000", "ashare.kline.1d.raw.tdx", 10.4 * 1.5),
-        ("/api/v1/data/aetf/kline?freq=1d&adj=raw&symbols=sh.510300", "aetf.kline.1d.raw.stockdb", 3.6),
-        ("/api/v1/data/aetf/kline?freq=1d&adj=adj&symbols=sh.510300", "aetf.kline.1d.raw.stockdb", 3.6 * 1.2),
-        ("/api/v1/data/aetf/kline?freq=1m&adj=adj&symbols=sh.510300", "aetf.kline.1m.raw.stockdb", 3.6 * 1.2),
-        ("/api/v1/data/aindex/kline?freq=1d&symbols=sh.000001", "aindex.kline.1d.raw.baostock", 3100.0),
-        ("/api/v1/data/aindex/kline?freq=1m&source=tdx&symbols=sh.000001", "aindex.kline.1m.raw.tdx", 3105.0),
-    ]
-    for url, expected_table, expected_close in cases:
-        resp = client.get(url)
-        assert resp.status_code == 200, f"{url} -> {resp.text}"
-        body = resp.json()
-        assert body["resolved_table_id"] == expected_table
-        assert body["count"] == 1
-        close_idx = body["columns"].index("close")
-        assert body["data"][0][close_idx] == pytest.approx(expected_close)
-
-    # 验证 aindex/kline 显式传 adj=adj 时返回 400，拒绝静默降级
-    resp_idx_adj = client.get("/api/v1/data/aindex/kline?freq=1d&adj=adj&symbols=sh.000001")
-    assert resp_idx_adj.status_code == 400
-
-    # 验证通过 POST /api/v1/write 写入带 attrs 的外部表（表名不含前缀）纯靠 attrs 命中动态路由
-    resp_write = client.post(
-        "/api/v1/write",
-        json={
-            "table_id": "my_custom_crypto_alias",
-            "category": "timeseries",
-            "formats": ["parquet"],
-            "attrs": {"market": "crypto", "domain": "kline", "freq": "1d", "adj": "raw", "source": "binance"},
-            "data": [{"symbol": "BTC.USDT", "timestamp": 1717570800000, "close": 68000.0}],
-        },
-    )
-    assert resp_write.status_code == 200
-    resp_crypto = client.get("/api/v1/data/crypto/kline?source=binance&symbols=BTC.USDT")
-    assert resp_crypto.status_code == 200
-    assert resp_crypto.json()["resolved_table_id"] == "my_custom_crypto_alias"
-    assert resp_crypto.json()["count"] == 1
-
-    # 同 market/domain 下存在多张外部表 (不同 freq/adj 及 provider) 时按 attrs 与 provider 精确收敛
-    writer.write(
-        "crypto_5m_adj_okx",
-        pl.DataFrame({
-            "symbol": ["BTC.USDT"],
-            "datetime": ["2024-06-05T09:35:00.000+08:00"],
-            "timestamp": [1717551300000],
-            "close": [68500.0],
-        }),
-        category="timeseries",
-        formats=["parquet"],
-        mode="overwrite",
-        attrs={"market": "crypto", "domain": "kline", "freq": "5m", "adj": "adj"},
-    )
-    # 模拟仅通过 metadata.json['provider'] 标识来源的外部表
-    from cq.data.service.metadata_manager import MetadataManager
-    MetadataManager.generate(
-        temp_data_dir / "crypto_5m_adj_okx.parquet",
-        category="timeseries",
-        table_id="crypto_5m_adj_okx",
-        provider="okx",
-        attrs={"market": "crypto", "domain": "kline", "freq": "5m", "adj": "adj"},
-    )
-    resp_okx = client.get("/api/v1/data/crypto/kline?source=okx&freq=5m&adj=adj&symbols=BTC.USDT")
-    assert resp_okx.status_code == 200
-    assert resp_okx.json()["resolved_table_id"] == "crypto_5m_adj_okx"
-    assert resp_okx.json()["data"][0][resp_okx.json()["columns"].index("close")] == pytest.approx(68500.0)
-
-    # 验证事件/属性表真实路由
-    resp_concept = client.get("/api/v1/data/ashare/concept?board_code=BK0612")
-    assert resp_concept.status_code == 200
-    assert resp_concept.json()["resolved_table_id"] == "ashare.concept.eastmoney"
-    assert resp_concept.json()["count"] == 1
-
     for url, expected_table in [
+        ("/api/v1/data/ashare/concept?board_code=BK0612", "ashare.concept.eastmoney"),
         ("/api/v1/data/ashare/industry?board_code=BK0475", "ashare.industry.eastmoney"),
         ("/api/v1/data/ashare/adj_factor?symbols=sh.600000", "ashare.adj_factor.baostock"),
         ("/api/v1/data/aetf/adj_factor?symbols=sh.510300", "aetf.adj_factor.stockdb"),
