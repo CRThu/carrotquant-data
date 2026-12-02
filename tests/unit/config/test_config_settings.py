@@ -12,7 +12,7 @@ from cq.data.service.sync_manager import SyncManager
 
 def test_settings_default_fallback(monkeypatch):
     """测试无任何配置或环境变量时全自动回退至默认 'data/offline' 与 'logs/offline'"""
-    monkeypatch.delenv("CQDATA_OFFLINE_CONFIG", raising=False)
+    monkeypatch.delenv("CQDATA_CONFIG", raising=False)
     s = Settings()
     assert s.data_dir == "data/offline"
     assert s.log_dir == "logs/offline"
@@ -22,7 +22,7 @@ def test_settings_default_fallback(monkeypatch):
 
 
 def test_settings_yaml_env_interpolation_and_root(tmp_path, monkeypatch):
-    """测试通过 CQDATA_OFFLINE_CONFIG 加载结构化 YAML、${VAR:-default} 插值与 root 路径归一化"""
+    """测试通过 CQDATA_CONFIG 加载结构化 YAML、${VAR:-default} 插值与 root 路径归一化"""
     root_dir = tmp_path / "quant_root"
     custom_yaml = tmp_path / "offline.yaml"
     custom_yaml.write_text(
@@ -44,7 +44,7 @@ offline:
         encoding="utf-8",
     )
 
-    monkeypatch.setenv("CQDATA_OFFLINE_CONFIG", str(custom_yaml))
+    monkeypatch.setenv("CQDATA_CONFIG", str(custom_yaml))
     monkeypatch.setenv("TEST_EM_PROXY", "http://127.0.0.1:7890")
     s = Settings()
 
@@ -72,7 +72,7 @@ offline:
     )
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("TEST_DOTENV_DIR", raising=False)
-    monkeypatch.setenv("CQDATA_OFFLINE_CONFIG", str(cfg))
+    monkeypatch.setenv("CQDATA_CONFIG", str(cfg))
 
     s = Settings()
     assert s.data_dir == "/from/dotenv/offline"
@@ -193,3 +193,65 @@ def test_mounts_readonly_and_provider_null_sync_guard(tmp_path, monkeypatch):
     )
     df_primary = DataReader().read_series("external.alpha.factor")
     assert df_primary["score"][0] == pytest.approx(0.12)
+
+
+def test_unified_config_shared_root_and_child_override(tmp_path, monkeypatch):
+    """验证统一 cqdata.yaml 顶层 root 由 offline 与 living 共同继承，且子段显式 root 可局部覆写。"""
+    from cq.data.living.config import load_living_config
+
+    shared_root = tmp_path / "quant_prod"
+    living_override_root = tmp_path / "living_custom"
+    unified_yaml = tmp_path / "cqdata.yaml"
+    unified_yaml.write_text(
+        f"""
+root: "{shared_root.as_posix()}"
+
+offline:
+  storage:
+    dir: "data/offline"
+  mounts:
+    - "data/living"
+  log:
+    dir: "logs/offline"
+
+living:
+  storage:
+    enabled: true
+    dir: "data/living"
+  log:
+    dir: "logs/living"
+  streams: []
+""",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("CQDATA_CONFIG", str(unified_yaml))
+    s = Settings()
+    lc = load_living_config(unified_yaml)
+
+    assert Path(s.data_dir) == shared_root / "data/offline"
+    assert [Path(m) for m in s.mounts] == [shared_root / "data/living"]
+    assert Path(s.log_dir) == shared_root / "logs/offline"
+    assert Path(lc.storage.dir) == shared_root / "data/living"
+    assert Path(lc.log.dir) == shared_root / "logs/living"
+
+    # 子段显式 root 优先于顶层 root
+    override_yaml = tmp_path / "cqdata_override.yaml"
+    override_yaml.write_text(
+        f"""
+root: "{shared_root.as_posix()}"
+
+offline:
+  storage:
+    dir: "data/offline"
+
+living:
+  root: "{living_override_root.as_posix()}"
+  storage:
+    dir: "data/living"
+  streams: []
+""",
+        encoding="utf-8",
+    )
+    lc_override = load_living_config(override_yaml)
+    assert Path(lc_override.storage.dir) == living_override_root / "data/living"

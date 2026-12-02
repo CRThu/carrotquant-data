@@ -31,10 +31,7 @@ def isolated_settings(tmp_path):
 
 
 def test_sync_cmd_routes_args_and_tdx_kwargs(isolated_settings):
-    """验证 sync 命令解析多表、多格式、日志配置与 TDX local 模式参数。"""
-    tmp_dir = isolated_settings / "out"
-    log_dir = isolated_settings / "logs"
-
+    """验证 sync 命令核心任务参数解析与转发。"""
     with (
         patch("cq.data.entrypoints.cli.setup_logger") as mock_logger,
         patch("cq.data.entrypoints.cli.api_sync") as mock_sync,
@@ -51,21 +48,13 @@ def test_sync_cmd_routes_args_and_tdx_kwargs(isolated_settings):
                 "--batch", "50",
                 "--limit", "10",
                 "--partition", "month",
-                "--output", str(tmp_dir),
-                "--log-dir", str(log_dir),
-                "--log-level", "debug",
-                "--local",
-                "--tdx-vipdoc", r"D:\tdx\vipdoc",
             ],
         )
 
     assert result.exit_code == 0
-    assert settings.data_dir == str(tmp_dir)
-    assert settings.log_dir == str(log_dir)
-    assert settings.log_level == "DEBUG"
     mock_logger.assert_called_once_with(
-        log_level="DEBUG",
-        log_dir=str(log_dir),
+        log_level=settings.log_level,
+        log_dir=settings.log_dir,
         log_file_prefix="cli_sync",
     )
     mock_sync.assert_called_once_with(
@@ -77,7 +66,7 @@ def test_sync_cmd_routes_args_and_tdx_kwargs(isolated_settings):
         batch_size=50,
         symbol_limit=10,
         partition="month",
-        provider_kwargs={"mode": "local", "vipdoc_dir": r"D:\tdx\vipdoc"},
+        provider_kwargs={},
     )
 
 
@@ -97,12 +86,29 @@ def test_sync_cmd_non_tdx_has_empty_provider_kwargs(isolated_settings):
     assert mock_sync.call_args.kwargs["provider_kwargs"] == {}
 
 
+def test_sync_cmd_accepts_explicit_config(isolated_settings):
+    """验证 sync 命令通过 --config/-c 显式加载配置。"""
+    cfg_path = isolated_settings / "offline.yaml"
+    cfg_path.write_text("data_dir: ./data\n", encoding="utf-8")
+
+    with (
+        patch.object(settings, "configure") as mock_configure,
+        patch("cq.data.entrypoints.cli.setup_logger"),
+        patch("cq.data.entrypoints.cli.api_sync"),
+    ):
+        result = runner.invoke(
+            app,
+            ["sync", "-t", "ashare.kline.1d.raw.baostock", "-c", str(cfg_path)],
+        )
+
+    assert result.exit_code == 0, result.output
+    mock_configure.assert_called_once_with(str(cfg_path))
+
+
 def test_server_cmd_configures_and_starts_uvicorn_with_browser(isolated_settings):
     """验证 server 命令的 --config/--open/--host/--port 行为。"""
     cfg_path = isolated_settings / "offline.yaml"
     cfg_path.write_text("data_dir: ./data\n", encoding="utf-8")
-    data_dir = isolated_settings / "srv_data"
-    log_dir = isolated_settings / "srv_logs"
 
     timer_mock = MagicMock()
     with (
@@ -120,19 +126,14 @@ def test_server_cmd_configures_and_starts_uvicorn_with_browser(isolated_settings
                 "--reload",
                 "--open",
                 "--config", str(cfg_path),
-                "--data-dir", str(data_dir),
-                "--log-dir", str(log_dir),
-                "--log-level", "warning",
             ],
         )
 
     assert result.exit_code == 0
     mock_configure.assert_called_once_with(str(cfg_path))
-    assert settings.data_dir == str(data_dir)
-    assert settings.log_level == "WARNING"
     mock_logger.assert_called_once_with(
-        log_level="WARNING",
-        log_dir=str(log_dir),
+        log_level=settings.log_level,
+        log_dir=settings.log_dir,
         log_file_prefix="server",
     )
     mock_timer.assert_called_once()

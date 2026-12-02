@@ -1,6 +1,6 @@
 # CarrotQuant.Data Web 极速金融终端使用指南
 
-> **导航**：[Wiki 首页](README.md) | [CLI 与配置指南](cli_and_config_guide.md) | [Python SDK 指南](python_sdk_guide.md) | [REST API 接口指南](rest_api_guide.md) | [Living 实时行情与 WS 协议](living.md) | [数据字典与 Schema 规范](schema_reference.md) | **Web 终端指南**
+> **导航**：[Wiki 首页](README.md) | [Config 配置规范](config.md) | [CLI 命令行指南](cli.md) | [Python SDK 指南](sdk.md) | [REST API 指南](rest_api.md) | [Schema 与数据结构](schema.md) | **Web 终端指南** | [Living 实时服务](living.md)
 
 本文档为开发人员与量化研究员提供 `CarrotQuant.Data` 极速 React Web 终端 (`web/`) 的安装、配置、功能模块与集成指南。
 

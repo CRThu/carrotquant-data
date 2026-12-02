@@ -12,7 +12,7 @@ from typing import Optional
 import typer
 
 from cq.data.config import settings
-from cq.data.living.config.models import LivingConfig, ServerConfig, StorageConfig, load_living_config
+from cq.data.living.config.models import LivingConfig, load_living_config
 from cq.data.living.provider import LivingProviderRegistry, ProbeResult
 from cq.data.living.runtime import LivingRuntime
 from cq.data.living.server import LivingWSServer
@@ -25,13 +25,16 @@ living_app = typer.Typer(
 
 
 def _resolve_living_config_path(config: Optional[str]) -> str:
-    """解析 Living 配置文件路径：显式 --config > 环境变量 CQDATA_LIVING_CONFIG > 默认 config/living.yaml。"""
+    """解析 Living 配置文件路径：显式 --config > 环境变量 CQDATA_CONFIG（禁止隐式回退默认路径）。"""
     if config is not None and config.strip():
         return config.strip()
-    env_cfg = os.getenv("CQDATA_LIVING_CONFIG")
+    env_cfg = os.getenv("CQDATA_CONFIG")
     if env_cfg and env_cfg.strip():
         return env_cfg.strip()
-    return "config/living.yaml"
+    raise typer.BadParameter(
+        "未指定 Living 配置文件，请通过 --config / -c 或环境变量 CQDATA_CONFIG 显式指定",
+        param_hint="--config",
+    )
 
 
 async def _serve_living(
@@ -94,39 +97,21 @@ async def _probe_streams(
 
 @living_app.command(name="run")
 def run_cmd(
-    config: Optional[str] = typer.Option(None, "--config", "-c", help="配置文件路径 (YAML/JSON；未指定时读 CQDATA_LIVING_CONFIG 或 config/living.yaml)"),
-    root: Optional[str] = typer.Option(None, "--root", "-r", help="运行时基准根目录 (重定向所有相对数据/缓存/日志路径)"),
+    config: Optional[str] = typer.Option(None, "--config", "-c", help="配置文件路径 (YAML/JSON；未指定时读环境变量 CQDATA_CONFIG)"),
     stream: Optional[str] = typer.Option(None, "--stream", "-s", help="指定运行的数据流表名或别名 (默认启动所有流)"),
-    ws: Optional[str] = typer.Option(None, "--ws", help="覆盖 WebSocket 监听地址 (如 ws://0.0.0.0:8765/ws)"),
-    token: Optional[str] = typer.Option(None, "--token", help="覆盖 WebSocket 鉴权令牌"),
-    log_dir: Optional[str] = typer.Option(None, "--log-dir", help="日志持久化落盘目录"),
-    log_level: Optional[str] = typer.Option(None, "--log-level", help="日志输出级别 (INFO/DEBUG/WARNING/ERROR)"),
-    data_dir: Optional[str] = typer.Option(None, "--data-dir", help="数据持久化根目录 (覆盖 living.storage.dir)"),
-    no_storage: bool = typer.Option(False, "--no-storage", help="禁用实时行情与定时表 Parquet 持久化落盘"),
 ):
     """
     前台启动 Living 实时行情采集与 WebSocket 广播守护进程
     """
     resolved_config = _resolve_living_config_path(config)
-    clean_data_dir = data_dir.strip() if data_dir is not None and data_dir.strip() else None
-    cfg = load_living_config(resolved_config, root=root, storage_dir=clean_data_dir)
-    resolved_log_dir = log_dir or cfg.log.dir or settings.log_dir
-    resolved_log_level = (log_level or cfg.log.level or settings.log_level).upper()
-    resolved_storage_enabled = False if no_storage else cfg.storage.enabled
-    resolved_data_dir = cfg.storage.dir or clean_data_dir or settings.data_dir
+    cfg = load_living_config(resolved_config)
+    resolved_log_dir = cfg.log.dir or settings.log_dir
+    resolved_log_level = (cfg.log.level or settings.log_level).upper()
+    resolved_storage_enabled = cfg.storage.enabled
+    resolved_data_dir = cfg.storage.dir or settings.data_dir
     settings.log_dir = resolved_log_dir
     settings.log_level = resolved_log_level
     setup_logger(log_level=resolved_log_level, log_dir=resolved_log_dir, log_file_prefix="living")
-    if ws is not None or token is not None:
-        cfg.server = ServerConfig(
-            ws=ws if ws is not None else cfg.server.ws,
-            token=token if token is not None else cfg.server.token,
-        )
-    if no_storage:
-        cfg.storage = StorageConfig(
-            enabled=resolved_storage_enabled,
-            dir=cfg.storage.dir,
-        )
 
     active_streams = [s for s in cfg.streams if stream is None or s.table == stream or s.name == stream]
     active_events = [e for e in cfg.events if stream is None or e.table == stream or e.name == stream]
@@ -171,14 +156,13 @@ def run_cmd(
 
 @living_app.command(name="probe")
 def probe_cmd(
-    config: Optional[str] = typer.Option(None, "--config", "-c", help="配置文件路径 (未指定时读 CQDATA_LIVING_CONFIG 或 config/living.yaml)"),
-    root: Optional[str] = typer.Option(None, "--root", "-r", help="运行时基准根目录"),
+    config: Optional[str] = typer.Option(None, "--config", "-c", help="配置文件路径 (未指定时读环境变量 CQDATA_CONFIG)"),
     stream: Optional[str] = typer.Option(None, "--stream", "-s", help="指定测试的数据流表名或别名"),
 ):
     """
     执行各数据源的网络连通性、单包响应延迟与数据格式健康检查
     """
-    cfg = load_living_config(_resolve_living_config_path(config), root=root)
+    cfg = load_living_config(_resolve_living_config_path(config))
     typer.secho("[*] 启动数据源探针健康检测...", fg=typer.colors.CYAN)
     all_ok = asyncio.run(_probe_streams(cfg, stream_filter=stream))
     if not all_ok:
@@ -187,13 +171,12 @@ def probe_cmd(
 
 @living_app.command(name="status")
 def status_cmd(
-    config: Optional[str] = typer.Option(None, "--config", "-c", help="配置文件路径 (未指定时读 CQDATA_LIVING_CONFIG 或 config/living.yaml)"),
-    root: Optional[str] = typer.Option(None, "--root", "-r", help="运行时基准根目录"),
+    config: Optional[str] = typer.Option(None, "--config", "-c", help="配置文件路径 (未指定时读环境变量 CQDATA_CONFIG)"),
 ):
     """
     查询 Living 守护服务当前运行状态与统计指标
     """
-    cfg = load_living_config(_resolve_living_config_path(config), root=root)
+    cfg = load_living_config(_resolve_living_config_path(config))
     typer.echo(f"Living 服务配置地址: {cfg.server.ws}")
     typer.echo(f"已定义数据流数: {len(cfg.streams)}")
     typer.echo(f"已定义事件表数: {len(cfg.events)}")

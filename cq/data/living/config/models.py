@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from cq.data.config.loader import load_yaml_with_env, rebase_path
+from cq.data.config.loader import load_yaml_with_env, rebase_path, unwrap_config_section
 from cq.data.living.utils import parse_update_at
 
 
@@ -569,10 +569,10 @@ def load_living_config(
 ) -> LivingConfig:
     """
     从 YAML 或 JSON 文件加载并校验 LivingConfig（支持 ${VAR:-default} 环境变量插值）。
-    root 优先级：显式参数 root > YAML living.root > '.' (cwd)。
+    root 优先级：显式参数 root > YAML living.root > YAML 顶层 root > '.' (cwd)。
     """
     raw_dict = load_yaml_with_env(config_path, load_local_dotenv=True)
-    root_data = dict(raw_dict.get("living", raw_dict))
+    root_data = unwrap_config_section(raw_dict, "living")
     if root is not None and root.strip():
         root_data["root"] = root.strip()
     if storage_dir is not None and storage_dir.strip():

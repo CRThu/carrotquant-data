@@ -1,9 +1,20 @@
 # ==============================================================================
-# CarrotQuant Living 实时数据守护进程配置文件 (SSOT)
+# CarrotQuant Data 统一配置文件模板 (SSOT)
 # ==============================================================================
-living:
-  root: "."
+root: "."
 
+offline:
+  storage:
+    dir: "data/offline"
+
+  mounts:
+    - "data/living"
+
+  log:
+    dir: "logs/offline"
+    level: "INFO"
+
+living:
   # WebSocket 实时服务配置 (CarrotQuant Realtime Protocol v1 - Pure WS)
   server:
     ws: "ws://127.0.0.1:8765/ws"
@@ -228,3 +239,4 @@ living:
       # retry_interval: "15m"
       sources:
         - eastmoney
+

@@ -155,7 +155,7 @@ async def test_live_trade_calendar_priority_fallback(tmp_path):
 
 def test_cli_living_probe_network(config_dir):
     """真实公网连通性验证：执行 cqdata living probe 检测所有配置数据源。"""
-    yaml_path = config_dir / "living.yaml"
+    yaml_path = config_dir / "cqdata.yaml"
     result_probe = CliRunner().invoke(app, ["living", "probe", "--config", str(yaml_path)])
     assert result_probe.exit_code == 0
     assert "启动数据源探针健康检测" in result_probe.output

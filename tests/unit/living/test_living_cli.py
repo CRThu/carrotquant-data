@@ -15,36 +15,13 @@ from typer.testing import CliRunner
 from cq.data.entrypoints.cli import app
 
 
-def test_living_status_and_no_storage_keeps_none_dir(tmp_path: Path):
-    """验证 cqdata living status 与 --no-storage 参数边界。"""
-    yaml_path = tmp_path / "living.yaml"
-    yaml_path.write_text(
-        "living:\n  storage:\n    enabled: true\n  streams: []\n",
-        encoding="utf-8",
-    )
-
-    runner = CliRunner()
-    status_res = runner.invoke(app, ["living", "status", "-c", str(yaml_path)])
-    assert status_res.exit_code == 0, status_res.output
-    assert "Living 服务配置地址" in status_res.output
-
-    captured: Dict[str, Any] = {}
-
-    async def fake_serve(cfg, *, stream_filter=None):
-        captured["enabled"] = cfg.storage.enabled
-        captured["dir"] = cfg.storage.dir
-
-    with patch("cq.data.living.cli._serve_living", side_effect=fake_serve):
-        res = runner.invoke(app, ["living", "run", "-c", str(yaml_path), "--no-storage", "--data-dir", "   "])
-        assert res.exit_code == 0, res.output
-        assert captured == {"enabled": False, "dir": None}
-
-
-def test_cli_living_run_storage_and_root_overrides(tmp_path: Path):
-    """验证 cqdata living run 的 --data-dir、--no-storage 与 --root 联合参数覆写及缓存路径重算。"""
-    yaml_path = tmp_path / "living.yaml"
+def test_living_status_and_run_from_yaml(tmp_path: Path, monkeypatch):
+    """验证 cqdata living status 与 run 直接从 YAML 加载配置并启动。"""
+    monkeypatch.chdir(tmp_path)
+    yaml_path = tmp_path / "cqdata.yaml"
     yaml_path.write_text(
         (
+            "root: \".\"\n"
             "living:\n"
             "  storage:\n"
             "    enabled: true\n"
@@ -60,6 +37,11 @@ def test_cli_living_run_storage_and_root_overrides(tmp_path: Path):
         encoding="utf-8",
     )
 
+    runner = CliRunner()
+    status_res = runner.invoke(app, ["living", "status", "-c", str(yaml_path)])
+    assert status_res.exit_code == 0, status_res.output
+    assert "Living 服务配置地址" in status_res.output
+
     captured: Dict[str, Any] = {}
 
     async def fake_serve(cfg, *, stream_filter=None):
@@ -68,30 +50,28 @@ def test_cli_living_run_storage_and_root_overrides(tmp_path: Path):
         captured["cal_file"] = cfg.calendars["cn_stock"].file
         captured["sym_file"] = cfg.symbols["cn_ashare"].file
 
-    runner = CliRunner()
     with patch("cq.data.living.cli._serve_living", side_effect=fake_serve):
-        custom_dir = tmp_path / "custom"
-        res1 = runner.invoke(app, ["living", "run", "-c", str(yaml_path), "--data-dir", str(custom_dir)])
-        assert res1.exit_code == 0, res1.output
+        res = runner.invoke(app, ["living", "run", "-c", str(yaml_path)])
+        assert res.exit_code == 0, res.output
         assert captured == {
             "enabled": True,
-            "dir": str(custom_dir),
-            "cal_file": (custom_dir / "trade_calendar.json").as_posix(),
-            "sym_file": (custom_dir / "symbols_ashare.json").as_posix(),
+            "dir": "data/living",
+            "cal_file": "data/living/trade_calendar.json",
+            "sym_file": "data/living/symbols_ashare.json",
         }
 
-        res2 = runner.invoke(app, ["living", "run", "-c", str(yaml_path), "--no-storage"])
-        assert res2.exit_code == 0, res2.output
-        assert captured["enabled"] is False
-        assert captured["dir"] == "data/living"
 
-        root_dir = tmp_path / "workspace_root"
-        res3 = runner.invoke(
-            app,
-            ["living", "run", "-c", str(yaml_path), "--root", str(root_dir), "--data-dir", "rel_custom"],
-        )
-        assert res3.exit_code == 0, res3.output
-        assert captured["enabled"] is True
-        assert Path(captured["dir"]) == root_dir / "rel_custom"
-        assert Path(captured["cal_file"]) == root_dir / "rel_custom" / "trade_calendar.json"
-        assert Path(captured["sym_file"]) == root_dir / "rel_custom" / "symbols_ashare.json"
+def test_living_cli_requires_explicit_config_without_implicit_fallback(tmp_path: Path, monkeypatch):
+    """即使当前目录存在 config/living.yaml，未显式传 -c 且未设 CQDATA_CONFIG 时也应拒绝隐式回退。"""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("CQDATA_CONFIG", raising=False)
+    cfg_dir = tmp_path / "config"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    (cfg_dir / "living.yaml").write_text("living:\n  streams: []\n", encoding="utf-8")
+
+    runner = CliRunner()
+    for subcmd in ("status", "probe", "run"):
+        res = runner.invoke(app, ["living", subcmd])
+        assert res.exit_code != 0
+        assert "--config" in res.output
+        assert "CQDATA_CONFIG" in res.output

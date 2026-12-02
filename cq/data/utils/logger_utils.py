@@ -124,7 +124,7 @@ def setup_logger(
         format="<green>{time:YYYY-MM-DD HH:mm:ss.SSS}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>"
     )
 
-    # 添加文件输出
+    # 添加文件输出（delay=True 延迟至首条日志写入时才建文件，避免切换前缀或仅初始化时产生 0 字节空文件）
     logger.add(
         str(log_path),
         rotation="100 MB",     # 日志文件非常大时才轮转
@@ -132,6 +132,7 @@ def setup_logger(
         level=log_level,
         encoding="utf-8",
         enqueue=True,          # 线程安全
+        delay=True,
         format="{time:YYYY-MM-DD HH:mm:ss.SSS} | {level: <8} | {name}:{function}:{line} - {message}"
     )
 

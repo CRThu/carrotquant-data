@@ -1,6 +1,6 @@
 # CarrotQuant.Data (cq.data) Python SDK 全量指南
 
-> **导航**：[Wiki 首页](README.md) | [CLI 与配置指南](cli_and_config_guide.md) | **Python SDK 指南** | [REST API 接口指南](rest_api_guide.md) | [Living 实时行情与 WS 协议](living.md) | [数据字典与 Schema 规范](schema_reference.md) | [Web 终端指南](web_terminal_guide.md)
+> **导航**：[Wiki 首页](README.md) | [Config 配置规范](config.md) | [CLI 命令行指南](cli.md) | **Python SDK 指南** | [REST API 指南](rest_api.md) | [Schema 与数据结构](schema.md) | [Web 终端指南](web.md) | [Living 实时服务](living.md)
 
 本文档提供 `cq.data` Python SDK 的全量 API 清单、方法签名、详细参数说明、返回值规范与常用代码示例。
 
@@ -63,7 +63,7 @@ import cq.data
 
 
 > [!TIP]
-> **数据字典与字段速查**：各数据表支持的具体字段清单、数据类型定义及各数据源（StockDB / TDX / Baostock / EastMoney）特化列对照，请参阅专门的 [数据字典与 Schema 全量规范 (Schema Reference)](schema_reference.md)。
+> **数据字典与字段速查**：各数据表支持的具体字段清单、数据类型定义及各数据源（StockDB / TDX / Baostock / EastMoney）特化列对照，请参阅专门的 [Schema 与数据结构](schema.md)。
 
 ---
 
@@ -659,15 +659,18 @@ cq.data.sync(
 显式从指定 YAML 配置文件装载全局 Settings 参数。
 
 ```python
-cq.data.configure("./config/offline.yaml")
+cq.data.configure("./config/cqdata.yaml")
 ```
 
-- **配置文件格式参考 ([config/offline.yaml](../config/offline.yaml))**:
+- **配置文件格式参考 ([config/cqdata.yaml](../config/cqdata.yaml))**:
   ```yaml
+  root: "."
+
   offline:
-    root: "."
     storage:
       dir: "data/offline"
+    mounts:
+      - "data/living"
     log:
       dir: "logs/offline"
       level: "INFO"
@@ -703,10 +706,10 @@ cq.data.settings.log_level = "DEBUG"
   - `providers` (`dict[str, dict]`): 各数据源驱动连接、限流与重试参数配置字典。
 
 - **本地 `.env` 与环境变量支持**:
-  系统初始化时仅读取 `CQDATA_OFFLINE_CONFIG` 定位配置文件，并在当前目录存在 `.env` 时加载环境变量供 YAML `${VAR:-default}` 插值使用：
+  系统初始化时仅读取 `CQDATA_CONFIG` 定位配置文件，并在当前目录存在 `.env` 时加载环境变量供 YAML `${VAR:-default}` 插值使用：
   ```bash
   # .env
-  CQDATA_OFFLINE_CONFIG=D:/Quant/config/offline.yaml
+  CQDATA_CONFIG=D:/QuantProd/config/cqdata.yaml
   ```
 
 ---

@@ -2,7 +2,7 @@
 cq/data/config/settings.py
 
 全局配置管理模块。
-统一由 CQDATA_OFFLINE_CONFIG / configure(config_path) 加载离线 YAML 配置，
+统一由 CQDATA_CONFIG / configure(config_path) 加载统一 YAML 配置中的 offline 段，
 并保留 data_dir / log_dir / log_level 等高频属性透传。
 """
 
@@ -60,7 +60,6 @@ class Settings:
         self._config = OfflineConfig()
         self._sync_attrs_from_config()
         self._load_initial_config()
-        self._refresh_logger()
 
     def _sync_attrs_from_config(self) -> None:
         """将 OfflineConfig 核心字段同步为实例属性，兼容 unittest.mock.patch 等直接属性操作。"""
@@ -86,19 +85,19 @@ class Settings:
         """
         初始化加载配置：
         1. 若当前目录存在 .env，加载至环境变量池以供 YAML ${VAR} 插值；
-        2. 若环境变量 CQDATA_OFFLINE_CONFIG 指定了存在的 YAML 文件，加载并校验。
+        2. 若环境变量 CQDATA_CONFIG 指定了存在的 YAML 文件，加载并校验。
         """
         env_file = Path(".env")
         if env_file.is_file():
             load_dotenv(dotenv_path=env_file, override=True)
 
-        config_path_env = os.getenv("CQDATA_OFFLINE_CONFIG")
+        config_path_env = os.getenv("CQDATA_CONFIG")
         if config_path_env:
             path = Path(config_path_env)
             if path.exists():
                 self.load_from_file(path)
             else:
-                logger.warning(f"[Config] CQDATA_OFFLINE_CONFIG 指向的配置文件不存在，已回退默认配置: {path}")
+                logger.warning(f"[Config] CQDATA_CONFIG 指向的配置文件不存在，已回退默认配置: {path}")
 
     def load_from_file(self, config_path: Union[str, Path]) -> "Settings":
         """显式从指定 YAML 配置文件加载离线配置并激活声明的外部插件。"""

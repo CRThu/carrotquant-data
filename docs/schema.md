@@ -1,6 +1,6 @@
 # CarrotQuant.Data 全量数据表字典与 Schema 规范
 
-> **导航**：[Wiki 首页](README.md) | [CLI 与配置指南](cli_and_config_guide.md) | [Python SDK 指南](python_sdk_guide.md) | [REST API 接口指南](rest_api_guide.md) | [Living 实时行情与 WS 协议](living.md) | **数据字典与 Schema 规范** | [Web 终端指南](web_terminal_guide.md)
+> **导航**：[Wiki 首页](README.md) | [Config 配置规范](config.md) | [CLI 命令行指南](cli.md) | [Python SDK 指南](sdk.md) | [REST API 指南](rest_api.md) | **Schema 与数据结构** | [Web 终端指南](web.md) | [Living 实时服务](living.md)
 
 本文档为 `CarrotQuant.Data` (`cqdata`) 的全局数据字典与字段权威定义。
 供 Python SDK (`cq.data.read`, `cq.data.ashare.*`, `cq.data.aetf.*`, `cq.data.aindex.*`)、RESTful API (`/api/v1/query`) 以及前端数据面板查阅字段定义、数据类型及各数据源（StockDB / TDX / Baostock / EastMoney）特化差异。

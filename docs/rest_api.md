@@ -1,11 +1,11 @@
 # CarrotQuant.Data REST API 详细接口使用指南
 
-> **导航**：[Wiki 首页](README.md) | [CLI 与配置指南](cli_and_config_guide.md) | [Python SDK 指南](python_sdk_guide.md) | **REST API 接口指南** | [Living 实时行情与 WS 协议](living.md) | [数据字典与 Schema 规范](schema_reference.md) | [Web 终端指南](web_terminal_guide.md)
+> **导航**：[Wiki 首页](README.md) | [Config 配置规范](config.md) | [CLI 命令行指南](cli.md) | [Python SDK 指南](sdk.md) | **REST API 指南** | [Schema 与数据结构](schema.md) | [Web 终端指南](web.md) | [Living 实时服务](living.md)
 
 `cqdata server`（默认监听 `0.0.0.0:8888`）提供了基于 FastAPI 的 RESTful HTTP 接口，方便 Web 前端、微服务架构与非 Python 语言客户端（如 Go, C++, Rust, Node.js, Java）快速集成金融数据同步与切片查询服务。
 
 > [!NOTE]
-> 项目内置了官方标准 React Web 前端实现（位于 `web/` 目录），基于该 REST API 提供了 TradingView 3-Pane 强同步 K 线与板块概念 0 延时穿透。详情请参阅 [React Web 终端使用指南](web_terminal_guide.md)。
+> 项目内置了官方标准 React Web 前端实现（位于 `web/` 目录），基于该 REST API 提供了 TradingView 3-Pane 强同步 K 线与板块概念 0 延时穿透。详情请参阅 [Web 终端指南](web.md)。
 
 ---
 
@@ -67,7 +67,7 @@ FastAPI 路由对于包含 Polars DataFrame 切片处理与磁盘文件 IO 的�
 
 
 > [!TIP]
-> **数据字典与字段速查**：查询接口 (`GET /api/v1/query`) 中 `columns` 过滤支持的具体字段清单、数据类型定义及各数据源（TDX / Baostock / EastMoney）特化列对照，请参阅专门的 [数据字典与 Schema 全量规范 (Schema Reference)](schema_reference.md)。
+> **数据字典与字段速查**：查询接口 (`GET /api/v1/query`) 中 `columns` 过滤支持的具体字段清单、数据类型定义及各数据源（TDX / Baostock / EastMoney）特化列对照，请参阅专门的 [Schema 与数据结构](schema.md)。
 
 ---
 
@@ -686,8 +686,8 @@ data: {"timestamp": "2026-09-05 20:00:00.123", "level": "INFO", "name": "SyncMan
       "updated_at": "2026-11-24T16:25:00+08:00"
     },
     {
-      "name": "offline.yaml",
-      "path": "D:\\Quant\\CarrotQuant.Data\\config\\offline.yaml",
+      "name": "cqdata.yaml",
+      "path": "D:\\Quant\\CarrotQuant.Data\\config\\cqdata.yaml",
       "is_dir": false,
       "size": 156,
       "updated_at": "2026-11-24T10:00:00+08:00"

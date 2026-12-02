@@ -54,31 +54,18 @@ def sync_cmd(
     batch: Optional[int] = typer.Option(None, "--batch", help="批处理聚合长度 (默认 100)"),
     limit: Optional[int] = typer.Option(None, "--limit", help="限制同步的证券数量 (常用于测试)"),
     partition: Optional[str] = typer.Option(None, "--partition", "-p", help="指定 Parquet 分区策略：'year' (按年)、'month' (按月) 或 'auto' (自动推导)"),
-    output: Optional[str] = typer.Option(None, "--output", "-o", help="自定义存储根目录"),
-    log_dir: Optional[str] = typer.Option(None, "--log-dir", help="日志持久化落盘目录 (默认从 settings 或 logs 读取)"),
-    log_level: Optional[str] = typer.Option(None, "--log-level", help="日志输出级别 (INFO/DEBUG/WARNING/ERROR)"),
-    local: bool = typer.Option(False, "--local", help="TDX 驱动专用：是否使用本地 vipdoc 模式"),
-    tdx_vipdoc: str = typer.Option(r"C:\new_tdx\vipdoc", "--tdx-vipdoc", help="TDX vipdoc 目录路径")
+    config: Optional[str] = typer.Option(None, "--config", "-c", help="加载指定 YAML 配置文件路径 (未指定时读环境变量 CQDATA_CONFIG)"),
 ):
     """
     触发全自动数据同步流程
     """
+    if config:
+        settings.configure(config)
+
     table_list = [t.strip() for t in tables.split(",") if t.strip()]
     format_list = [f.strip() for f in formats.split(",") if f.strip()]
-    
-    if log_dir:
-        settings.log_dir = log_dir
-    if log_level:
-        settings.log_level = log_level.upper()
+
     setup_logger(log_level=settings.log_level, log_dir=settings.log_dir, log_file_prefix="cli_sync")
-
-    provider_kwargs = {}
-    if any(".tdx" in t for t in table_list):
-        provider_kwargs["mode"] = "local" if local else "online"
-        provider_kwargs["vipdoc_dir"] = tdx_vipdoc
-
-    if output:
-        settings.data_dir = output
 
     api_sync(
         table_ids=table_list,
@@ -89,7 +76,7 @@ def sync_cmd(
         batch_size=batch,
         symbol_limit=limit,
         partition=partition,
-        provider_kwargs=provider_kwargs
+        provider_kwargs={},
     )
 
 
@@ -99,10 +86,7 @@ def server_cmd(
     port: int = typer.Option(8888, "--port", "-p", help="监听端口"),
     reload: bool = typer.Option(False, "--reload", help="是否开启热重载"),
     open_browser: bool = typer.Option(False, "--open", "-o", help="服务启动后自动调起系统默认浏览器访问 Web 终端"),
-    config: Optional[str] = typer.Option(None, "--config", "-c", help="加载指定 YAML 配置文件路径"),
-    data_dir: Optional[str] = typer.Option(None, "--data-dir", help="指定数据存储根目录"),
-    log_dir: Optional[str] = typer.Option(None, "--log-dir", help="指定日志存储目录"),
-    log_level: Optional[str] = typer.Option(None, "--log-level", help="指定日志记录级别")
+    config: Optional[str] = typer.Option(None, "--config", "-c", help="加载指定 YAML 配置文件路径 (未指定时读环境变量 CQDATA_CONFIG)"),
 ):
     """
     启动 FastAPI REST API HTTP 服务与 React Web 终端 (例如 cqdata server -p 8888 --open)
@@ -110,12 +94,6 @@ def server_cmd(
 
     if config:
         settings.configure(config)
-    if data_dir:
-        settings.data_dir = data_dir
-    if log_dir:
-        settings.log_dir = log_dir
-    if log_level:
-        settings.log_level = log_level.upper()
     setup_logger(log_level=settings.log_level, log_dir=settings.log_dir, log_file_prefix="server")
 
     if open_browser:
@@ -139,11 +117,14 @@ def wizard_cmd():
 
 @app.command(name="tables")
 def tables_cmd(
-    format: str = typer.Option("auto", "--format", "-f", help="指定物理存储格式 (auto, parquet, csv)")
+    format: str = typer.Option("auto", "--format", "-f", help="指定物理存储格式 (auto, parquet, csv)"),
+    config: Optional[str] = typer.Option(None, "--config", "-c", help="加载指定 YAML 配置文件路径 (未指定时读环境变量 CQDATA_CONFIG)"),
 ):
     """
     查看本地已存储的所有数据表列表
     """
+    if config:
+        settings.configure(config)
     all_tables = list_tables(format=format)
     series_tables = [t["table_id"] for t in all_tables if t["category"] == "timeseries"]
     event_tables = [t["table_id"] for t in all_tables if t["category"] == "events"]
@@ -200,11 +181,14 @@ def sources_cmd():
 @app.command(name="info")
 def info_cmd(
     table_id: str = typer.Argument(..., help="数据表 ID (如 ashare.kline.1d.raw.baostock)"),
-    format: str = typer.Option("auto", "--format", "-f", help="指定物理存储格式")
+    format: str = typer.Option("auto", "--format", "-f", help="指定物理存储格式"),
+    config: Optional[str] = typer.Option(None, "--config", "-c", help="加载指定 YAML 配置文件路径 (未指定时读环境变量 CQDATA_CONFIG)"),
 ):
     """
     查看某数据表的详细元数据与物理统计信息
     """
+    if config:
+        settings.configure(config)
     try:
         symbols = list_symbols(table_id, format=format)
         start_dt, end_dt = get_time_range(table_id, format=format)

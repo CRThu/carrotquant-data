@@ -1,0 +1,134 @@
+# CLI 命令行全量指南 (`cqdata`)
+
+> **导航**：[Wiki 首页](README.md) | [Config 配置规范](config.md) | **CLI 命令行指南** | [Python SDK 指南](sdk.md) | [REST API 指南](rest_api.md) | [Schema 与数据结构](schema.md) | [Web 终端指南](web.md) | [Living 实时服务](living.md)
+
+安装后可直接使用 `cqdata`（源码环境下 `uv run cqdata`）。环境路径、日志级别、数据源专有参数统一在 `cqdata.yaml` 中配置（详见 [Config 配置规范](config.md)），CLI 通过 `-c / --config` 或环境变量 `CQDATA_CONFIG` 显式加载。
+
+---
+
+## 1. 命令总览
+
+| 命令 | 说明 |
+| :--- | :--- |
+| `cqdata sync` | 触发离线数据增量/全量同步流水线 |
+| `cqdata server` | 启动 FastAPI REST API 服务与内置 React Web 终端 |
+| `cqdata wizard` | 启动终端交互式同步向导 |
+| `cqdata tables` | 查看本地主库与 `mounts` 中所有已存在的数据表 |
+| `cqdata sources` | 列出所有已注册数据源驱动及其支持的数据表 |
+| `cqdata info <table_id>` | 查看指定数据表的行数、代码数、时间范围与 Schema |
+| `cqdata tdx download` | 下载通达信日线 `hsjday.zip` 并解压至 `vipdoc` 目录 |
+| `cqdata metadata generate <table_dir>` | 为外部或本地已落盘的数据表目录显式生成 `metadata.json` |
+| `cqdata living run` | 前台启动 Living 实时行情采集与 WebSocket 广播服务 |
+| `cqdata living probe` | 检测 Living 配置中所有实时数据源的连通性与延迟 |
+| `cqdata living status` | 查看当前配置中 Living 流、事件表与维度表摘要 |
+
+---
+
+## 2. `cqdata sync` — 离线数据同步
+
+```bash
+cqdata sync [OPTIONS]
+```
+
+| 参数 | 短选项 | 类型 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| `--tables` | `-t` | `str` | **必填** | 需要同步的表 ID，多表用逗号分隔（如 `ashare.kline.1d.raw.baostock`） |
+| `--formats` | `-f` | `str` | `"parquet,csv"` | 落地存储格式，逗号分隔（`parquet`、`csv` 或 `parquet,csv`） |
+| `--start` | `-s` | `str` | `None` | 起始日期（`YYYY-MM-DD`） |
+| `--end` | `-e` | `str` | `None` | 结束日期（`YYYY-MM-DD`） |
+| `--force` | - | `bool` | `False` | 是否强制全量覆盖刷新水位线 |
+| `--batch` | - | `int` | `None` | 批处理聚合长度（默认 100） |
+| `--limit` | - | `int` | `None` | 限制同步的证券数量（常用于冒烟测试） |
+| `--partition` | `-p` | `str` | `None` | 指定 Parquet 分区策略：`year`、`month` 或 `auto`（增量更新时默认继承既有分区） |
+| `--config` | `-c` | `str` | `None` | 加载指定统一 YAML 配置文件路径（未指定时读环境变量 `CQDATA_CONFIG`） |
+
+```bash
+# 增量同步 Baostock A 股日线（仅输出 Parquet）
+cqdata sync -c config/cqdata.yaml -t ashare.kline.1d.raw.baostock -f parquet
+
+# 同步多张表并限制 10 只标的快速验证
+cqdata sync -c config/cqdata.yaml -t "ashare.kline.1d.raw.baostock,ashare.adj_factor.baostock" -f parquet --limit 10
+```
+
+---
+
+## 3. `cqdata server` — 启动 REST API 与 Web 终端
+
+```bash
+cqdata server [OPTIONS]
+```
+
+| 参数 | 短选项 | 类型 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| `--host` | `-h` | `str` | `"0.0.0.0"` | 监听主机地址 |
+| `--port` | `-p` | `int` | `8888` | 监听端口号 |
+| `--reload` | - | `bool` | `False` | 是否开启 Uvicorn 热重载（开发调试用） |
+| `--open` | `-o` | `bool` | `False` | 服务启动后自动打开默认浏览器访问 Web 终端 |
+| `--config` | `-c` | `str` | `None` | 加载指定统一 YAML 配置文件路径（未指定时读环境变量 `CQDATA_CONFIG`） |
+
+```bash
+cqdata server -c config/cqdata.yaml --port 8888 --open
+```
+
+---
+
+## 4. `cqdata wizard` / `tables` / `sources` / `info`
+
+| 命令 | 语法与参数 | 说明 |
+| :--- | :--- | :--- |
+| `cqdata wizard` | `cqdata wizard` | 启动终端交互式同步向导 |
+| `cqdata tables` | `cqdata tables [-f auto\|parquet\|csv] [-c <yaml>]` | 按 `timeseries`、`events`、`fields` 分类列出本地主库及 `mounts` 中的所有数据表 |
+| `cqdata sources` | `cqdata sources` | 列出所有已注册数据源（含 `plugins` 加载的自定义源）及其支持的数据表 |
+| `cqdata info` | `cqdata info <table_id> [-f auto\|parquet\|csv] [-c <yaml>]` | 查看指定表的总行数、代码数、时间跨度、Schema 与代码示例 |
+
+---
+
+## 5. `cqdata tdx download` — 通达信离线日线包下载
+
+```bash
+cqdata tdx download [--vipdoc <path>]
+```
+
+| 参数 | 短选项 | 类型 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| `--vipdoc` | `-v` | `str` | `C:\new_tdx\vipdoc` | 下载 `hsjday.zip` 并解压 `lday` 数据的目标 `vipdoc` 目录 |
+
+---
+
+## 6. `cqdata metadata generate` — 外部/本地表元数据生成
+
+为外部迁移或手工整理的 Parquet/CSV 表目录扫描物理文件并生成标准 `metadata.json`（自动推导 `format`、`schema`、`partition`、`statistics`）：
+
+```bash
+cqdata metadata generate <table_dir> --category <timeseries|events|fields> [OPTIONS]
+```
+
+| 参数 | 短选项 | 类型 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| `table_dir` | 位置参数 | `str` | **必填** | 目标数据表目录路径（如 `data/offline/custom.kline.1d.parquet`） |
+| `--category` | `-c` | `str` | **必填** | 显式指定表类别：`timeseries`、`events` 或 `fields` |
+| `--table-id` | `-t` | `str` | `None` | 显式指定表 ID（默认从目录名去除 `.parquet`/`.csv` 后缀推导） |
+| `--provider` | `-p` | `str` | `None` | 数据源驱动标识（默认 `null` 表示只读/静态外部表） |
+| `--market` | - | `str` | `None` | 数据集所属市场维度属性（如 `ashare`、`aetf`、`us`、`crypto`） |
+| `--domain` | - | `str` | `None` | 数据集所属业务域属性（如 `kline`、`adj_factor`、`concept`） |
+| `--freq` | - | `str` | `None` | K 线频率维度属性（如 `1d`、`5m`、`1m`） |
+| `--adj` | - | `str` | `None` | 复权维度属性（如 `raw`、`adj`） |
+| `--attr` | - | `List[str]` | `None` | 额外自定义属性键值对（`key=value` 格式，可多次传入） |
+
+```bash
+# 为外部 Parquet 表生成只读元数据并写入结构化 attrs (provider=null)
+cqdata metadata generate D:/Quant/shared/my_crypto.parquet -c timeseries --market crypto --domain kline --freq 1d --adj raw --attr exchange=binance
+```
+
+---
+
+## 7. `cqdata living` — 实时行情守护进程命令组
+
+详细架构与 WebSocket 协议请参阅 [Living 实时服务](living.md)。
+
+| 子命令 | 参数 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `cqdata living run` | `-c, --config` | `None` | 配置文件路径（未指定时读环境变量 `CQDATA_CONFIG`，禁止隐式回退） |
+| | `-s, --stream` | `None` | 仅运行指定数据流表名或别名 |
+| `cqdata living probe` | `-c, --config` / `-s, --stream` | `None` | 执行各数据源连通性、延迟与数据格式探针检测 |
+| `cqdata living status` | `-c, --config` | `None` | 查看当前配置中 WS 地址及流/事件/维度表数量摘要 |

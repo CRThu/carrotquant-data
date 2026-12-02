@@ -91,12 +91,15 @@ def test_log_broadcaster_special_characters_and_emojis():
     assert hist[0]["message"] == special_msg
 
 
-def test_setup_logger_attaches_broadcaster():
-    """验证 setup_logger() 正确挂载 LogBroadcaster.sink 并收到 loguru 日志"""
+def test_setup_logger_attaches_broadcaster(tmp_path):
+    """验证 setup_logger() 正确挂载 LogBroadcaster.sink 并收到 loguru 日志，且未写入前不生成空文件"""
     from cq.data.utils.logger_utils import log_broadcaster
     log_broadcaster.history.clear()
 
-    setup_logger(log_level="INFO", log_file_prefix="test")
+    log_dir = tmp_path / "logs"
+    setup_logger(log_level="INFO", log_file_prefix="test", log_dir=log_dir)
+    assert list(log_dir.glob("*.log")) == []
+
     logger.info("Test log line via setup_logger")
     try:
         logger.complete()

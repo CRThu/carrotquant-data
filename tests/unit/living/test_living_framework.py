@@ -129,8 +129,8 @@ def test_living_config_defaults_and_expansion():
 
 def test_load_living_yaml(config_dir):
     """测试从实际 yaml 文件载入配置"""
-    yaml_path = config_dir / "living.yaml"
-    assert yaml_path.exists(), f"config/living.yaml not found at {yaml_path}"
+    yaml_path = config_dir / "cqdata.yaml"
+    assert yaml_path.exists(), f"config/cqdata.yaml not found at {yaml_path}"
 
     cfg = load_living_config(yaml_path)
     assert cfg.server.ws == "ws://127.0.0.1:8765/ws"
@@ -243,7 +243,7 @@ def test_aindex_snapshot_frame_to_dict():
 
 def test_cli_living_commands(config_dir, monkeypatch):
     """测试 CLI 挂载与命令执行（离线 mock 探针，避免依赖外网）"""
-    yaml_path = config_dir / "living.yaml"
+    yaml_path = config_dir / "cqdata.yaml"
 
     # 1. 帮助命令
     result = runner.invoke(app, ["living", "--help"])
@@ -300,7 +300,7 @@ def test_living_root_resolution_and_precedence(config_dir, tmp_path, monkeypatch
     from pathlib import Path
     from cq.data.living.config import load_living_config
 
-    yaml_path = config_dir / "living.yaml"
+    yaml_path = config_dir / "cqdata.yaml"
 
     # 1. 默认 root="." 保持相对路径解析至 storage.dir
     cfg_default = load_living_config(yaml_path)
@@ -311,7 +311,7 @@ def test_living_root_resolution_and_precedence(config_dir, tmp_path, monkeypatch
     # 2. YAML 中 ${CQDATA_LIVING_ROOT} 插值重定向相对路径
     env_root = tmp_path / "env_root"
     monkeypatch.setenv("CQDATA_LIVING_ROOT", str(env_root))
-    interp_yaml = tmp_path / "interp_living.yaml"
+    interp_yaml = tmp_path / "interp_cqdata.yaml"
     interp_yaml.write_text(
         yaml_path.read_text(encoding="utf-8").replace('root: "."', 'root: "${CQDATA_LIVING_ROOT:-.}"', 1),
         encoding="utf-8",
@@ -326,7 +326,7 @@ def test_living_root_resolution_and_precedence(config_dir, tmp_path, monkeypatch
     # 3. 显式参数 root 覆盖环境变量，且绝对路径保持不变
     cli_root = tmp_path / "cli_root"
     abs_cal = (tmp_path / "abs_cal.json").resolve()
-    custom_yaml = tmp_path / "custom_living.yaml"
+    custom_yaml = tmp_path / "custom_cqdata.yaml"
     custom_yaml.write_text(
         f"""
 living:
@@ -347,14 +347,14 @@ living:
     assert Path(cfg_cli.log.dir) == cli_root / "logs/living"
     assert Path(cfg_cli.calendars["cn_stock"].file) == abs_cal
 
-    # 4. CLI status 支持 --root 参数
-    res_status = runner.invoke(app, ["living", "status", "--config", str(yaml_path), "--root", str(cli_root)])
+    # 4. CLI status 支持 --config 与 CQDATA_CONFIG 环境变量
+    res_status = runner.invoke(app, ["living", "status", "--config", str(yaml_path)])
     assert res_status.exit_code == 0
     assert "Living 服务配置地址" in res_status.output
 
-    # 5. CQDATA_LIVING_CONFIG 环境变量在未传 --config 时生效，且显式 --config 优先
-    monkeypatch.setenv("CQDATA_LIVING_CONFIG", str(yaml_path))
-    res_env = runner.invoke(app, ["living", "status", "--root", str(cli_root)])
+    # 5. CQDATA_CONFIG 环境变量在未传 --config 时生效，且显式 --config 优先
+    monkeypatch.setenv("CQDATA_CONFIG", str(yaml_path))
+    res_env = runner.invoke(app, ["living", "status"])
     assert res_env.exit_code == 0
     assert "Living 服务配置地址" in res_env.output
 

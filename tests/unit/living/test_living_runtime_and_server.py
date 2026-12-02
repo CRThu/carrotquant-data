@@ -574,9 +574,9 @@ async def test_ws_server_auth_queries_subscriptions_and_status_push():
 
 
 def test_cli_living_run_wiring(config_dir):
-    """验证 cqdata living run 命令行参数覆写与启动装配（Mock _serve_living 防止阻塞）。"""
+    """验证 cqdata living run 命令行参数装配（Mock _serve_living 防止阻塞）。"""
     runner = CliRunner()
-    yaml_path = config_dir / "living.yaml"
+    yaml_path = config_dir / "cqdata.yaml"
     captured: Dict[str, Any] = {}
 
     async def fake_serve(cfg, *, stream_filter=None):
@@ -594,18 +594,13 @@ def test_cli_living_run_wiring(config_dir):
                 str(yaml_path),
                 "--stream",
                 "ashare.snapshot",
-                "--ws",
-                "ws://0.0.0.0:9876/live",
-                "--token",
-                "cli-tok",
             ],
         )
         assert res.exit_code == 0, res.output
-        assert "ws://0.0.0.0:9876/live" in res.output
-        assert "已启用 Token 校验" in res.output
+        assert "ws://127.0.0.1:8765/ws" in res.output
         assert captured == {
-            "ws": "ws://0.0.0.0:9876/live",
-            "token": "cli-tok",
+            "ws": "ws://127.0.0.1:8765/ws",
+            "token": None,
             "stream_filter": "ashare.snapshot",
         }
 
@@ -619,7 +614,7 @@ def test_cli_living_run_wiring(config_dir):
 def test_cli_living_probe_and_removed_compact(config_dir):
     """验证 cqdata living probe 真实探针输出与 compact 命令已移除。"""
     runner = CliRunner()
-    yaml_path = config_dir / "living.yaml"
+    yaml_path = config_dir / "cqdata.yaml"
 
     res_compact = runner.invoke(app, ["living", "compact"])
     assert res_compact.exit_code != 0

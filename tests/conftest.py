@@ -1,7 +1,9 @@
 import pytest
+import atexit
 import os
 import sys
 import shutil
+import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -12,14 +14,15 @@ sys.path.append(str(PROJECT_ROOT))
 from cq.data.config.settings import settings
 
 # 测试隔离：清理本地 .env 注入的环境变量，避免开发者本地配置污染自动化测试
-_LOCAL_ENV_KEYS = (
-    "CQDATA_OFFLINE_CONFIG",
-    "CQDATA_LIVING_CONFIG",
-)
+_LOCAL_ENV_KEYS = ("CQDATA_CONFIG",)
 for _k in _LOCAL_ENV_KEYS:
     os.environ.pop(_k, None)
+
+_TEST_LOG_DIR = tempfile.mkdtemp(prefix="cqdata_test_logs_")
+atexit.register(lambda: shutil.rmtree(_TEST_LOG_DIR, ignore_errors=True))
+
 settings.data_dir = "data/offline"
-settings.log_dir = "logs/offline"
+settings.log_dir = _TEST_LOG_DIR
 settings.log_level = "INFO"
 settings.mounts = []
 settings.plugins = []

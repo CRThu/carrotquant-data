@@ -203,7 +203,7 @@ async def test_sina_daily_kline_source_and_living_yaml_valid(tmp_path: Path) -> 
     assert len(res.rows) == 1
     assert res.rows[0]["close"] == pytest.approx(10.5)
 
-    cfg = load_living_config("config/living.yaml")
+    cfg = load_living_config("config/cqdata.yaml")
     assert cfg.storage.dir == "data/living"
     assert Path(cfg.calendars["cn_stock"].file) == Path("data/living/trade_calendar.json")
     assert Path(cfg.symbols["cn_ashare"].file) == Path("data/living/symbols_ashare.json")

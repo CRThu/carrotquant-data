@@ -66,6 +66,16 @@ def load_yaml_with_env(
     return expand_env_vars(raw)
 
 
+def unwrap_config_section(raw: Dict[str, Any], section: str) -> Dict[str, Any]:
+    """从统一配置字典中提取指定子配置段（如 'offline' / 'living'），未单独覆写时继承顶层 root。"""
+    if section in raw and isinstance(raw[section], dict):
+        payload = dict(raw[section])
+        if "root" not in payload and raw.get("root") is not None:
+            payload["root"] = raw["root"]
+        return payload
+    return dict(raw)
+
+
 def rebase_path(
     raw_path: Optional[str],
     root_dir: Union[str, Path],

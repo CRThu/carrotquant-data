@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Union
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from cq.data.config.loader import rebase_path
+from cq.data.config.loader import rebase_path, unwrap_config_section
 
 
 class OfflineStorageConfig(BaseModel):
@@ -65,7 +65,7 @@ class OfflineConfig(BaseModel):
     def unwrap_and_normalize(cls, data: Any) -> Any:
         if not isinstance(data, dict):
             return data
-        payload = dict(data.get("offline", data))
+        payload = unwrap_config_section(data, "offline")
 
         # 兼容扁平写法 (data_dir / log_dir / log_level) 自动归位到结构化节点
         if "data_dir" in payload:
