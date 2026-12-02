@@ -735,7 +735,8 @@ def test_runtime_stream_filter_and_missing_calendar_validation(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_xdxr_event_source_registered_and_adj_factor_empty_cache_skips_login(tmp_path: Path):
+async def test_xdxr_and_adj_factor_sources_registered_and_independent(tmp_path: Path):
+    """验证 ashare.xdxr 与 ashare.adj_factor 源各自独立注册且不再依赖 xdxr 缓存。"""
     from cq.data.living.events import BaostockAdjFactorSource, EastMoneyXdxrSource
 
     assert EventSourceRegistry.get_source_class("eastmoney", "ashare.xdxr") is EastMoneyXdxrSource
@@ -746,124 +747,9 @@ async def test_xdxr_event_source_registered_and_adj_factor_empty_cache_skips_log
         xdxr_res = await xdxr_src.fetch("ashare.xdxr", "2026-05-15")
     assert xdxr_res.empty_is_valid is True
 
-    cal = TradeCalendarService(config=CalendarConfig(file=str(tmp_path / "cal.json")))
-    cal._source_instances = [_StubCalendarSource(["2026-05-15"])]
-    await cal.ensure_ready(save=False)
-
-    cache = SnapshotCache()
-    ctx = LivingContext(LivingConfig(), cache=cache)
-    xdxr_runner = ScheduledTableRunner(
-        config=EventConfig(
-            table="ashare.xdxr",
-            update_at="08:30",
-            sources=[SourceItemConfig(name="eastmoney")],
-        ),
-        kind="events",
-        calendar=cal,
-        cache=cache,
-        context=ctx,
-        source_factory=lambda cfg, tbl, **kw: xdxr_src,
-    )
-    with patch("cq.data.living.events.eastmoney.fetch_xdxr_rows", return_value=(["symbol"], [])):
-        await xdxr_runner.poll_once(now=datetime(2026, 5, 15, 8, 35, tzinfo=TZ_SH))
-
-    src = BaostockAdjFactorSource(config=SourceItemConfig(name="baostock", xdxr="ashare.xdxr"), context=ctx)
-    runner = ScheduledTableRunner(
-        config=EventConfig(
-            table="ashare.adj_factor",
-            update_at="20:00",
-            sources=[SourceItemConfig(name="baostock", xdxr="ashare.xdxr")],
-        ),
-        kind="events",
-        calendar=cal,
-        cache=cache,
-        context=ctx,
-        source_factory=lambda cfg, tbl, **kw: src,
-    )
-    with patch("cq.data.living.events.baostock.bs.login") as mock_login:
-        refreshed = await runner.poll_once(now=datetime(2026, 5, 15, 20, 5, tzinfo=TZ_SH))
-        mock_login.assert_not_called()
-
-    assert refreshed is True
-    assert runner._ready is True
-    assert runner._updated_at is not None
-
 
 @pytest.mark.asyncio
-async def test_baostock_adj_factor_queries_only_xdxr_symbols():
-    from cq.data.living.events import BaostockAdjFactorSource
-
-    cache = SnapshotCache()
-    ts_ms = int(datetime(2026, 12, 1, 8, 35, tzinfo=TZ_SH).timestamp() * 1000)
-    cache.replace_rows(
-        "ashare.xdxr",
-        columns=["symbol"],
-        rows=[{"symbol": "sh.600519"}, {"symbol": "sz.000001"}],
-        source="eastmoney",
-        ts=ts_ms,
-        mode="events",
-    )
-    ctx = LivingContext(LivingConfig(), cache=cache)
-    src = BaostockAdjFactorSource(config=SourceItemConfig(name="baostock", xdxr="ashare.xdxr"), context=ctx)
-
-    class _FakeRS:
-        def __init__(self, rows: List[List[str]]) -> None:
-            self.error_code = "0"
-            self.error_msg = "success"
-            self._rows = list(rows)
-            self._idx = -1
-
-        def next(self) -> bool:
-            self._idx += 1
-            return self._idx < len(self._rows)
-
-        def get_row_data(self) -> List[str]:
-            return self._rows[self._idx]
-
-    login_ok = MagicMock(error_code="0", error_msg="success")
-    queried_codes: List[str] = []
-
-    def fake_query(code: str, start_date: str, end_date: str) -> _FakeRS:
-        queried_codes.append(code)
-        if code == "sh.600519":
-            return _FakeRS([["sh.600519", "2026-12-01", "1.0", "8.512345", "1.02"]])
-        return _FakeRS([])
-
-    with (
-        patch("cq.data.living.events.baostock.bs.login", return_value=login_ok),
-        patch("cq.data.living.events.baostock.bs.logout"),
-        patch("cq.data.living.events.baostock.bs.query_adjust_factor", side_effect=fake_query),
-    ):
-        result = await src.fetch("ashare.adj_factor", "2026-12-01")
-
-    assert queried_codes == ["sh.600519", "sz.000001"]
-    assert result.empty_is_valid is False
-    assert len(result.rows) == 1
-    assert result.rows[0] == {
-        "symbol": "sh.600519",
-        "trade_date": "2026-12-01",
-        "back_adj_factor": pytest.approx(8.512345),
-    }
-
-    # 当显式设置 xdxr=None 时，即使 cache 中已有 ashare.xdxr，也应走 Baostock 全市场扫描
-    src_full = BaostockAdjFactorSource(config=SourceItemConfig(name="baostock", xdxr=None), context=ctx)
-    with (
-        patch("cq.data.living.events.baostock.bs.login", return_value=login_ok),
-        patch("cq.data.living.events.baostock.bs.logout"),
-        patch(
-            "cq.data.living.events.baostock.bs.query_all_stock",
-            return_value=_FakeRS([["sz.000002"], ["sh.600000"]]),
-        ) as mock_all,
-        patch("cq.data.living.events.baostock.bs.query_adjust_factor", side_effect=fake_query) as mock_adj,
-    ):
-        await src_full.fetch("ashare.adj_factor", "2026-12-01")
-        mock_all.assert_called_once_with(day="2026-12-01")
-        assert [c.kwargs["code"] for c in mock_adj.call_args_list] == ["sz.000002", "sh.600000"]
-
-
-@pytest.mark.asyncio
-async def test_baostock_adj_factor_stale_cache_errors_and_validation():
-    import asyncio
+async def test_baostock_adj_factor_full_market_scan_and_validation():
     from cq.data.living.events import BaostockAdjFactorSource
 
     class _FakeRS:
@@ -882,20 +768,8 @@ async def test_baostock_adj_factor_stale_cache_errors_and_validation():
 
     login_ok = MagicMock(error_code="0", error_msg="ok")
 
-    # 1. xdxr 缓存已跨日 (2026-05-14 != 2026-05-15) 时应回退全市场扫描
-    stale_cache = SnapshotCache()
-    stale_cache.replace_rows(
-        "ashare.xdxr",
-        columns=["symbol"],
-        rows=[{"symbol": "sh.600519"}],
-        source="eastmoney",
-        ts=int(datetime(2026, 5, 14, 8, 35, tzinfo=TZ_SH).timestamp() * 1000),
-        mode="events",
-        trade_date="2026-05-14",
-    )
-    stale_ctx = LivingContext(LivingConfig(), cache=stale_cache)
-    src_stale = BaostockAdjFactorSource(config=SourceItemConfig(name="baostock", xdxr="ashare.xdxr"), context=stale_ctx)
-
+    # 1. 默认全市场扫描与无效数值过滤
+    src_full = BaostockAdjFactorSource(config=SourceItemConfig(name="baostock"))
     with (
         patch("cq.data.living.events.baostock.bs.login", return_value=login_ok),
         patch("cq.data.living.events.baostock.bs.logout"),
@@ -913,7 +787,7 @@ async def test_baostock_adj_factor_stale_cache_errors_and_validation():
             ]),
         ),
     ):
-        res = await src_stale.fetch("ashare.adj_factor", "2026-05-15")
+        res = await src_full.fetch("ashare.adj_factor", "2026-05-15")
         mock_all.assert_called_once_with(day="2026-05-15")
         assert len(res.rows) == 1
         assert res.rows[0]["back_adj_factor"] == pytest.approx(2.5)
@@ -926,7 +800,7 @@ async def test_baostock_adj_factor_stale_cache_errors_and_validation():
         patch("cq.data.living.events.baostock.bs.query_adjust_factor", return_value=_FakeRS([])) as mock_adj,
     ):
         await src_explicit.fetch("ashare.adj_factor", "2026-05-15")
-        mock_adj.assert_called_once_with(code="sz.000001", start_date="2026-05-15", end_date="2026-05-15")
+        mock_adj.assert_called_once_with(code="sz.000001", start_date="1990-01-01", end_date="2026-05-15")
 
     # 3. login / query_all_stock / query_adjust_factor 失败与 stop_event 中断
     with patch("cq.data.living.events.baostock.bs.login", return_value=MagicMock(error_code="-1", error_msg="denied")):
@@ -934,6 +808,7 @@ async def test_baostock_adj_factor_stale_cache_errors_and_validation():
             await src_explicit.fetch("ashare.adj_factor", "2026-05-15")
 
     with (
+        patch("cq.data.provider.bs_primitives.time.sleep"),
         patch("cq.data.living.events.baostock.bs.login", return_value=login_ok),
         patch("cq.data.living.events.baostock.bs.logout"),
         patch(
@@ -941,10 +816,11 @@ async def test_baostock_adj_factor_stale_cache_errors_and_validation():
             return_value=_FakeRS([], error_code="-1", error_msg="bad stock"),
         ),
     ):
-        with pytest.raises(RuntimeError, match="query_all_stock failed"):
-            await src_stale.fetch("ashare.adj_factor", "2026-05-15")
+        with pytest.raises(RuntimeError, match=r"query_all_stock.*failed"):
+            await src_full.fetch("ashare.adj_factor", "2026-05-15")
 
     with (
+        patch("cq.data.provider.bs_primitives.time.sleep"),
         patch("cq.data.living.events.baostock.bs.login", return_value=login_ok),
         patch("cq.data.living.events.baostock.bs.logout"),
         patch(
@@ -967,3 +843,609 @@ async def test_baostock_adj_factor_stale_cache_errors_and_validation():
     ):
         with pytest.raises(InterruptedError):
             await src_stopped.fetch("ashare.adj_factor", "2026-05-15")
+
+
+@pytest.mark.asyncio
+async def test_scheduled_runner_reports_fetching_state_during_poll(tmp_path: Path):
+    """验证 ScheduledTableRunner.get_status() 在拉取期间暴露 fetching/fetching_started_at 并于结束后复原。"""
+    cal = _make_calendar(tmp_path, ["2026-11-26"])
+    store = SnapshotCache()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class _SlowFieldSource(BaseTableSource):
+        name = "slow_em"
+
+        async def fetch(self, table: str, trade_date: str) -> TableFetchResult:
+            self.report_progress(1, 2, "AI", log_label="ashare.concept")
+            entered.set()
+            await release.wait()
+            return TableFetchResult(
+                columns=["symbol", "concept"],
+                rows=[{"symbol": "sh.600000", "concept": "AI"}],
+                source="slow_em",
+                trade_date=trade_date,
+            )
+
+    cfg = FieldConfig(
+        table="ashare.concept",
+        update_at="08:50",
+        sources=[SourceItemConfig(name="slow_em", priority=1)],
+    )
+    runner = ScheduledTableRunner(
+        cfg,
+        kind="fields",
+        calendar=cal,
+        cache=store,
+        source_factory=lambda s, _, **kw: _SlowFieldSource(s, **kw),
+    )
+
+    assert runner.get_status()["fetching"] is False
+    assert runner.get_status()["fetching_started_at"] is None
+    assert runner.get_status()["progress"] is None
+
+    now_dt = datetime(2026, 11, 26, 9, 18, tzinfo=TZ_SH)
+    task = asyncio.create_task(runner.poll_once(now=now_dt))
+    await entered.wait()
+
+    mid_status = runner.get_status()
+    assert mid_status["fetching"] is True
+    assert mid_status["fetching_started_at"] is not None
+    assert mid_status["progress"] == {"done": 1, "total": 2, "percent": 50.0, "detail": "AI"}
+    assert mid_status["ready"] is False
+
+    release.set()
+    assert await task is True
+
+    done_status = runner.get_status()
+    assert done_status["fetching"] is False
+    assert done_status["fetching_started_at"] is None
+    assert done_status["progress"] is None
+    assert done_status["ready"] is True
+    assert done_status["row_count"] == 1
+
+
+def test_fetch_all_board_cons_rows_reports_progress():
+    """验证 em_primitives.fetch_all_board_cons_rows 每完成一个板块回调 on_progress。"""
+    from cq.data.provider.em_primitives import fetch_all_board_cons_rows
+
+    events: List[tuple] = []
+
+    from types import SimpleNamespace
+
+    def _fake_push2(*, params=None, **kw):
+        if params and "fs" in params and "b:" not in str(params.get("fs", "")):
+            payload = {"data": {"total": 2, "diff": [{"f12": "BK0001", "f14": "概念A"}, {"f12": "BK0002", "f14": "概念B"}]}}
+        else:
+            payload = {"data": {"total": 1, "diff": [{"f12": "600000", "f14": "浦发银行"}]}}
+        return SimpleNamespace(json=lambda: payload)
+
+    cols, rows = fetch_all_board_cons_rows(
+        "concept",
+        push2_fn=_fake_push2,
+        on_progress=lambda done, total, detail: events.append((done, total, detail)),
+    )
+    assert "board_code" in cols
+    assert len(rows) == 2
+    assert events == [(1, 2, "概念A"), (2, 2, "概念B")]
+
+
+@pytest.mark.asyncio
+async def test_events_seed_prev_day_writes_disk_only_and_is_idempotent(tmp_path: Path):
+    """验证 events 冷启动预热仅写上一交易日 Parquet，不污染内存缓存/WS广播，且重启幂等跳过。"""
+    from cq.data.living.storage import ScheduledStorage
+
+    cal = _make_calendar(tmp_path, ["2026-11-25", "2026-11-26"])
+    storage = ScheduledStorage(tmp_path / "data")
+    store = SnapshotCache()
+    fetched_dates: List[str] = []
+    snapshot_calls: List[tuple[str, int]] = []
+
+    async def _on_snap(table: str, ts: int) -> None:
+        snapshot_calls.append((table, ts))
+
+    class _PrevDaySource(BaseTableSource):
+        name = "em"
+
+        async def fetch(self, table: str, trade_date: str) -> TableFetchResult:
+            fetched_dates.append(trade_date)
+            return TableFetchResult(
+                columns=["symbol", "trade_date", "reason"],
+                rows=[{"symbol": "sh.600000", "trade_date": trade_date, "reason": "涨停"}],
+                source="em",
+                trade_date=trade_date,
+            )
+
+    cfg = EventConfig(
+        table="ashare.dragon_tiger",
+        update_at="17:30",
+        sources=[SourceItemConfig(name="em", priority=1)],
+    )
+    runner = ScheduledTableRunner(
+        cfg,
+        kind="events",
+        calendar=cal,
+        cache=store,
+        source_factory=lambda s, _, **kw: _PrevDaySource(s, **kw),
+        on_snapshot=_on_snap,
+        storage=storage,
+    )
+
+    now_dt = datetime(2026, 11, 26, 9, 30, tzinfo=TZ_SH)
+    assert await runner.seed_prev_day(now=now_dt) is True
+    assert fetched_dates == ["2026-11-25"]
+
+    # 磁盘已落盘，且不污染今日 SnapshotCache / updated_at / WS 广播
+    assert storage.has_events_trade_date("ashare.dragon_tiger", "2026-11-25") is True
+    assert storage.has_events_trade_date("ashare.dragon_tiger", "2026-11-26") is False
+    row_count, _, _ = store.get_table_meta("ashare.dragon_tiger")
+    assert row_count == 0
+    assert runner.updated_at is None
+    assert runner.get_status()["ready"] is False
+    assert snapshot_calls == []
+
+    # 同一进程内二次调用直接跳过
+    assert await runner.seed_prev_day(now=now_dt) is False
+    assert fetched_dates == ["2026-11-25"]
+
+    # 模拟重启：新建 runner 复用同一磁盘目录，命中 Parquet 幂等跳过不触发网络拉取
+    runner_restarted = ScheduledTableRunner(
+        cfg,
+        kind="events",
+        calendar=cal,
+        cache=SnapshotCache(),
+        source_factory=lambda s, _, **kw: _PrevDaySource(s, **kw),
+        storage=storage,
+    )
+    assert await runner_restarted.seed_prev_day(now=now_dt) is False
+    assert fetched_dates == ["2026-11-25"]
+
+
+@pytest.mark.asyncio
+async def test_events_seed_prev_day_skips_non_events_and_handles_valid_empty(tmp_path: Path):
+    """验证非 events 表跳过 seed_prev_day，且合法空事件确认后不再重复拉取。"""
+    from cq.data.living.storage import ScheduledStorage
+
+    cal = _make_calendar(tmp_path, ["2026-11-25", "2026-11-26"])
+    storage = ScheduledStorage(tmp_path / "data")
+    fetched: List[str] = []
+
+    class _EmptyValidSource(BaseTableSource):
+        name = "em"
+
+        async def fetch(self, table: str, trade_date: str) -> TableFetchResult:
+            fetched.append(trade_date)
+            return TableFetchResult(
+                columns=["symbol", "trade_date"],
+                rows=[],
+                source="em",
+                trade_date=trade_date,
+                empty_is_valid=True,
+            )
+
+    field_runner = ScheduledTableRunner(
+        FieldConfig(table="ashare.concept", update_at="08:50", sources=[SourceItemConfig(name="em", priority=1)]),
+        kind="fields",
+        calendar=cal,
+        cache=SnapshotCache(),
+        source_factory=lambda s, _, **kw: _EmptyValidSource(s, **kw),
+        storage=storage,
+    )
+    now_dt = datetime(2026, 11, 26, 9, 30, tzinfo=TZ_SH)
+    assert await field_runner.seed_prev_day(now=now_dt) is False
+    assert fetched == []
+
+    event_runner = ScheduledTableRunner(
+        EventConfig(table="ashare.xdxr", update_at="18:00", sources=[SourceItemConfig(name="em", priority=1)]),
+        kind="events",
+        calendar=cal,
+        cache=SnapshotCache(),
+        source_factory=lambda s, _, **kw: _EmptyValidSource(s, **kw),
+        storage=storage,
+    )
+    assert await event_runner.seed_prev_day(now=now_dt) is True
+    assert fetched == ["2026-11-25"]
+    assert await event_runner.seed_prev_day(now=now_dt) is False
+    assert fetched == ["2026-11-25"]
+
+
+@pytest.mark.asyncio
+async def test_daily_runner_executes_startup_fn_and_isolates_errors(tmp_path: Path):
+    """验证 DailyRunner 在进入定时循环前执行 startup_fn，且其异常不会中断调度协程。"""
+    from cq.data.living.scheduler import DailyRunner
+
+    cal = _make_calendar(tmp_path, ["2026-11-26"])
+    called = asyncio.Event()
+    stop_event = asyncio.Event()
+
+    async def _boom_startup() -> None:
+        called.set()
+        raise RuntimeError("transient startup error")
+
+    async def _noop_tick() -> bool:
+        return True
+
+    job = DailyRunner(
+        name="events-test",
+        calendar=cal,
+        update_at="23:59",
+        retry_interval_seconds=1.0,
+        fn=_noop_tick,
+        trading_days_only=True,
+        require_cutoff_when_empty=True,
+        startup_fn=_boom_startup,
+        max_sleep_seconds=1.0,
+    )
+    task = asyncio.create_task(job.run(stop_event))
+    await asyncio.wait_for(called.wait(), timeout=2.0)
+    await asyncio.sleep(0.05)
+    assert not task.done()
+    stop_event.set()
+    await asyncio.wait_for(task, timeout=2.0)
+
+
+def test_living_runtime_wires_startup_fn_only_for_events(tmp_path: Path):
+    """验证 LivingRuntime 仅为 events 定时表绑定 seed_prev_day 启动预热钩子。"""
+    from cq.data.living.config import CalendarConfig, LivingConfig
+    from cq.data.living.runtime import LivingRuntime
+
+    cal_file = tmp_path / "cal.json"
+    cal_file.write_text('{"dates": ["2026-11-25", "2026-11-26"]}', encoding="utf-8")
+
+    cfg = LivingConfig(
+        data_dir=str(tmp_path / "data"),
+        calendars={"cn_a": CalendarConfig(timezone="Asia/Shanghai", cache_file=str(cal_file))},
+        events=[
+            EventConfig(
+                table="ashare.dragon_tiger",
+                calendar="cn_a",
+                update_at="17:30",
+                sources=[SourceItemConfig(name="em", priority=1)],
+            )
+        ],
+        fields=[
+            FieldConfig(
+                table="ashare.concept",
+                calendar="cn_a",
+                update_at="08:50",
+                sources=[SourceItemConfig(name="em", priority=1)],
+            )
+        ],
+    )
+    rt = LivingRuntime(cfg)
+    jobs = {j.name: j for j in rt.scheduler.jobs}
+    assert jobs["events-ashare.dragon_tiger"]._startup_fn is not None
+    assert jobs["fields-ashare.concept"]._startup_fn is None
+
+
+@pytest.mark.asyncio
+async def test_events_seed_prev_day_error_boundaries(tmp_path: Path):
+    """验证 seed_prev_day 覆盖无前一交易日、源异常顺位切换、以及落盘失败不标记已预热。"""
+    from cq.data.living.storage import ScheduledStorage
+
+    # 1. 日历只有当天、无更早交易日 -> 直接跳过不请求源
+    cal_single = _make_calendar(tmp_path / "single", ["2026-11-26"])
+    storage = ScheduledStorage(tmp_path / "data")
+    calls: List[str] = []
+
+    class _FailThenOkSource(BaseTableSource):
+        async def fetch(self, table: str, trade_date: str) -> TableFetchResult:
+            src_name = self.config.name
+            calls.append(f"{src_name}:{trade_date}")
+            if src_name == "bad":
+                raise ConnectionError("upstream down")
+            return TableFetchResult(
+                columns=["symbol", "trade_date"],
+                rows=[{"symbol": "sh.600000", "trade_date": trade_date}],
+                source=src_name,
+                trade_date=trade_date,
+            )
+
+    cfg_two = EventConfig(
+        table="ashare.dragon_tiger",
+        update_at="17:30",
+        sources=[SourceItemConfig(name="bad", priority=1), SourceItemConfig(name="good", priority=2)],
+    )
+    runner_no_prev = ScheduledTableRunner(
+        cfg_two,
+        kind="events",
+        calendar=cal_single,
+        cache=SnapshotCache(),
+        source_factory=lambda s, _, **kw: _FailThenOkSource(s, **kw),
+        storage=storage,
+    )
+    now_dt = datetime(2026, 11, 26, 9, 30, tzinfo=TZ_SH)
+    assert await runner_no_prev.seed_prev_day(now=now_dt) is False
+    assert calls == []
+
+    # 2. 主源抛异常 -> 自动切到第二顺位源成功落盘
+    cal_two = _make_calendar(tmp_path / "two", ["2026-11-25", "2026-11-26"])
+    runner_failover = ScheduledTableRunner(
+        cfg_two,
+        kind="events",
+        calendar=cal_two,
+        cache=SnapshotCache(),
+        source_factory=lambda s, _, **kw: _FailThenOkSource(s, **kw),
+        storage=storage,
+    )
+    assert await runner_failover.seed_prev_day(now=now_dt) is True
+    assert calls == ["bad:2026-11-25", "good:2026-11-25"]
+    assert storage.has_events_trade_date("ashare.dragon_tiger", "2026-11-25") is True
+
+    # 3. 落盘抛异常 -> 返回 False 且不置 _prev_day_seeded=True，允许后续重试
+    class _BrokenStorage:
+        def has_events_trade_date(self, table: str, trade_date: str) -> bool:
+            return False
+
+        async def save_result(self, *args, **kwargs) -> int:
+            raise OSError("disk full")
+
+    cfg_one = EventConfig(
+        table="ashare.inst_trade",
+        update_at="17:30",
+        sources=[SourceItemConfig(name="good", priority=1)],
+    )
+    runner_broken_disk = ScheduledTableRunner(
+        cfg_one,
+        kind="events",
+        calendar=cal_two,
+        cache=SnapshotCache(),
+        source_factory=lambda s, _, **kw: _FailThenOkSource(s, **kw),
+        storage=_BrokenStorage(),
+    )
+    assert await runner_broken_disk.seed_prev_day(now=now_dt) is False
+    assert runner_broken_disk._prev_day_seeded is False
+
+
+@pytest.mark.asyncio
+async def test_scheduled_storage_multi_date_events_partition_and_same_day_preserve(tmp_path: Path):
+    """验证跨多年多月的 events 批量写入能按各自 trade_date 分月归档，且保留同日多条合法记录。"""
+    import polars as pl
+    from cq.data.living.storage import ScheduledStorage
+
+    data_dir = tmp_path / "data"
+    storage = ScheduledStorage(data_dir)
+    result = TableFetchResult(
+        columns=["symbol", "trade_date", "back_adj_factor"],
+        rows=[
+            {"symbol": "sh.600000", "trade_date": "1999-11-10", "back_adj_factor": 1.0},
+            {"symbol": "sh.600000", "trade_date": "2026-11-25", "back_adj_factor": 2.5},
+            {"symbol": "sz.000001", "trade_date": "2026-11-25", "back_adj_factor": 2.6},
+            {"symbol": "sz.000001", "trade_date": "2026-12-01", "back_adj_factor": 3.1},
+        ],
+        source="baostock",
+        trade_date="2026-12-01",
+    )
+    saved_n = await storage.save_result("ashare.adj_factor", result, kind="events", tz_name="Asia/Shanghai")
+    assert saved_n == 4
+
+    p_1999 = data_dir / "ashare.adj_factor" / "year=1999" / "month=11" / "data.parquet"
+    p_2026_11 = data_dir / "ashare.adj_factor" / "year=2026" / "month=11" / "data.parquet"
+    p_2026_12 = data_dir / "ashare.adj_factor" / "year=2026" / "month=12" / "data.parquet"
+    assert p_1999.is_file()
+    assert p_2026_11.is_file()
+    assert p_2026_12.is_file()
+
+    df_nov = pl.read_parquet(p_2026_11)
+    assert len(df_nov) == 2
+    assert storage.has_events_trade_date("ashare.adj_factor", "2026-12-01") is True
+
+    # 次日增量写入 2026-12-02，同月 2026-12-01 的历史记录完好保留
+    inc_result = TableFetchResult(
+        columns=["symbol", "trade_date", "back_adj_factor"],
+        rows=[{"symbol": "sh.600000", "trade_date": "2026-12-02", "back_adj_factor": 2.7}],
+        source="baostock",
+        trade_date="2026-12-02",
+    )
+    await storage.save_result("ashare.adj_factor", inc_result, kind="events", tz_name="Asia/Shanghai")
+    df_dec = pl.read_parquet(p_2026_12)
+    assert sorted(df_dec["trade_date"].to_list()) == ["2026-12-01", "2026-12-02"]
+
+    # 当结果显式声明 overwrite=True 时，以平铺单文件 data.parquet 覆盖写入并保留 events 时间列
+    from cq.data.storage.metadata import load_metadata
+
+    flat_storage = ScheduledStorage(tmp_path / "flat_data")
+    flat_result = TableFetchResult(
+        columns=["symbol", "trade_date", "back_adj_factor"],
+        rows=[
+            {"symbol": "sh.600000", "trade_date": "1999-11-10", "back_adj_factor": 1.0},
+            {"symbol": "sz.000001", "trade_date": "2026-12-02", "back_adj_factor": 3.2},
+        ],
+        source="baostock",
+        trade_date="2026-12-02",
+        overwrite=True,
+    )
+    saved_flat = await flat_storage.save_result("ashare.adj_factor", flat_result, kind="events", tz_name="Asia/Shanghai")
+    assert saved_flat == 2
+
+    flat_file = tmp_path / "flat_data" / "ashare.adj_factor" / "data.parquet"
+    assert flat_file.is_file()
+    df_flat = pl.read_parquet(flat_file)
+    assert len(df_flat) == 2
+    assert {"timestamp", "datetime", "trade_date"} <= set(df_flat.columns)
+    assert flat_storage.has_events_trade_date("ashare.adj_factor", "2026-12-02") is True
+    # 即使 2026-12-01 当天无除权记录，synced_trade_date=2026-12-02 仍证明已覆盖；2026-12-03 未覆盖
+    assert flat_storage.has_events_trade_date("ashare.adj_factor", "2026-12-01") is True
+    assert flat_storage.has_events_trade_date("ashare.adj_factor", "2026-12-03") is False
+
+    meta = load_metadata(tmp_path / "flat_data", "ashare.adj_factor", "parquet", format_suffix=False)
+    assert meta is not None
+    assert meta["layout"] == "flat"
+    assert meta["partition"] == "none"
+    assert meta["category"] == "events"
+    assert meta["statistics"]["synced_trade_date"] == "2026-12-02"
+    assert meta["statistics"]["start_timestamp"] > 0
+    assert meta["statistics"]["end_timestamp"] > meta["statistics"]["start_timestamp"]
+
+    from cq.data.service.metadata_reader import MetadataReader
+    start_dt, end_dt = MetadataReader(data_dir=tmp_path / "flat_data").get_time_range("ashare.adj_factor")
+    assert start_dt.startswith("1999-11-10")
+    assert end_dt.startswith("2026-12-02")
+
+
+@pytest.mark.asyncio
+async def test_baostock_adj_factor_cold_start_and_relogin_retry(tmp_path: Path):
+    """验证 BaostockAdjFactorSource 每次均全量拉取并声明 overwrite=True，且网络错误自动重登重试。"""
+    from types import SimpleNamespace
+    from cq.data.living.config import LivingConfig
+    from cq.data.living.context import LivingContext
+    from cq.data.living.events.baostock import BaostockAdjFactorSource
+
+    queries: List[tuple[str, str, str]] = []
+    relogins = 0
+    attempt_map: dict[str, int] = {}
+
+    class _FakeRS:
+        def __init__(self, rows: List[List[str]], error_code: str = "0", error_msg: str = "") -> None:
+            self._rows = rows
+            self._idx = -1
+            self.error_code = error_code
+            self.error_msg = error_msg
+
+        def next(self) -> bool:
+            self._idx += 1
+            return self._idx < len(self._rows)
+
+        def get_row_data(self) -> List[str]:
+            return self._rows[self._idx]
+
+    class _FakeBS:
+        def login(self):
+            nonlocal relogins
+            relogins += 1
+            return SimpleNamespace(error_code="0", error_msg="")
+
+        def logout(self):
+            return SimpleNamespace(error_code="0", error_msg="")
+
+        def query_all_stock(self, day: str):
+            return _FakeRS([["sh.600000"], ["sh.688722"]])
+
+        def query_adjust_factor(self, code: str, start_date: str, end_date: str):
+            queries.append((code, start_date, end_date))
+            attempt_map[code] = attempt_map.get(code, 0) + 1
+            if code == "sh.688722" and attempt_map[code] == 1:
+                return _FakeRS([], error_code="10002007", error_msg="网络接收错误。")
+            return _FakeRS([
+                [code, "2024-07-01", "1.0", "2.30", "2.30"],
+                [code, "2024-07-01", "1.0", "2.34", "2.34"],  # 同股同日去重保留最后一条
+            ])
+
+    data_dir = tmp_path / "data"
+    ctx = LivingContext(LivingConfig(data_dir=str(data_dir)), storage_dir=str(data_dir), storage_enabled=True)
+    src = BaostockAdjFactorSource(context=ctx, bs_module=_FakeBS())
+
+    # 1. 首次拉取：全量 (1990-01-01 ~ 2026-12-01)，按 (symbol, trade_date) 去重，且 overwrite=True
+    res = await src.fetch("ashare.adj_factor", "2026-12-01")
+    assert res.overwrite is True
+    assert len(res.rows) == 2
+    assert all(r["back_adj_factor"] == pytest.approx(2.34) for r in res.rows)
+    assert ("sh.600000", "1990-01-01", "2026-12-01") in queries
+    assert queries.count(("sh.688722", "1990-01-01", "2026-12-01")) == 2
+    assert relogins == 2  # 初始登录 1 次 + 10002007 重登 1 次
+
+    # 2. 即使本地已有 parquet，次日仍执行自洽全量拉取 (1990-01-01 ~ 2026-12-02)
+    pq_dir = data_dir / "ashare.adj_factor"
+    pq_dir.mkdir(parents=True, exist_ok=True)
+    (pq_dir / "data.parquet").write_bytes(b"stub")
+
+    queries.clear()
+    res2 = await src.fetch("ashare.adj_factor", "2026-12-02")
+    assert res2.overwrite is True
+    assert ("sh.600000", "1990-01-01", "2026-12-02") in queries
+    assert ("sh.688722", "1990-01-01", "2026-12-02") in queries
+
+
+@pytest.mark.asyncio
+async def test_events_seed_prev_day_skips_when_today_trigger_is_due(tmp_path: Path):
+    """验证交易日且已过 update_at 触发窗口时，seed_prev_day 跳过预热以避免与 tick_once 连续重扫。"""
+    from cq.data.living.storage import ScheduledStorage
+
+    cal = _make_calendar(tmp_path, ["2026-11-25", "2026-11-26"])
+    storage = ScheduledStorage(tmp_path / "data")
+    store = SnapshotCache()
+    fetched_dates: List[str] = []
+
+    class _MockSrc(BaseTableSource):
+        name = "baostock"
+
+        async def fetch(self, table: str, trade_date: str) -> TableFetchResult:
+            fetched_dates.append(trade_date)
+            return TableFetchResult(
+                columns=["symbol", "trade_date", "back_adj_factor"],
+                rows=[{"symbol": "sh.600000", "trade_date": trade_date, "back_adj_factor": 1.0}],
+                source="baostock",
+                trade_date=trade_date,
+                overwrite=True,
+            )
+
+    cfg = EventConfig(
+        table="ashare.adj_factor",
+        update_at="07:00",
+        sources=[SourceItemConfig(name="baostock", priority=1)],
+    )
+    runner = ScheduledTableRunner(
+        cfg,
+        kind="events",
+        calendar=cal,
+        cache=store,
+        source_factory=lambda s, _, **kw: _MockSrc(s, **kw),
+        storage=storage,
+    )
+
+    # 11:00 启动已过 07:00，seed_prev_day 应跳过，交由紧接着的 tick_once 拉取当日全量
+    now_due = datetime(2026, 11, 26, 11, 0, tzinfo=TZ_SH)
+    assert await runner.seed_prev_day(now=now_due) is False
+    assert fetched_dates == []
+
+
+@pytest.mark.asyncio
+async def test_incremental_events_empty_is_valid_marks_synced_across_new_month(tmp_path: Path):
+    """验证增量 events 表跨月首个交易日合法空 (empty_is_valid=True) 时仍更新 synced_trade_date。"""
+    from cq.data.living.storage import ScheduledStorage
+
+    cal = _make_calendar(tmp_path, ["2026-11-30", "2026-12-01", "2026-12-02"])
+    storage = ScheduledStorage(tmp_path / "data")
+    # 11 月有真实数据归档，生成初始 metadata.json
+    await storage.save_result(
+        "ashare.xdxr",
+        TableFetchResult(
+            columns=["symbol", "trade_date", "info"],
+            rows=[{"symbol": "sh.600000", "trade_date": "2026-11-30", "info": "分红"}],
+            source="eastmoney",
+            trade_date="2026-11-30",
+        ),
+        kind="events",
+        tz_name="Asia/Shanghai",
+    )
+
+    class _EmptyValidSrc(BaseTableSource):
+        name = "eastmoney"
+
+        async def fetch(self, table: str, trade_date: str) -> TableFetchResult:
+            return TableFetchResult(
+                columns=["symbol", "trade_date", "info"],
+                rows=[],
+                source="eastmoney",
+                trade_date=trade_date,
+                empty_is_valid=True,
+            )
+
+    cfg = EventConfig(
+        table="ashare.xdxr",
+        update_at="20:00",
+        sources=[SourceItemConfig(name="eastmoney", priority=1)],
+    )
+    runner = ScheduledTableRunner(
+        cfg,
+        kind="events",
+        calendar=cal,
+        cache=SnapshotCache(),
+        source_factory=lambda s, _, **kw: _EmptyValidSrc(s, **kw),
+        storage=storage,
+    )
+
+    # 12-01 合法空事件预热后，即使 2026/12 分区文件不存在，has_events_trade_date 仍应返回 True
+    assert await runner.seed_prev_day(now=datetime(2026, 12, 2, 9, 0, tzinfo=TZ_SH)) is True
+    assert not (tmp_path / "data" / "ashare.xdxr" / "year=2026" / "month=12" / "data.parquet").exists()
+    assert storage.has_events_trade_date("ashare.xdxr", "2026-12-01") is True

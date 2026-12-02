@@ -28,7 +28,7 @@
    * 各数据流通道显式声明 `calendar: cn_stock` 进行复用，彻底消灭每个通道重复手写开盘时段，杜绝黑盒隐式逻辑；
    * 工业级参数（如 3s 采样、10m 微批分块、15:05 盘后归档、2次连续失败顺位回退）全部作为内置默认值，支持在 YAML 中按需显式覆写。
 2. **渐进式披露与多源双模态 (Progressive Disclosure)**：
-   * 行情驱动与日历校验源均支持纯字符串简写（如 `providers: [eastmoney, tencent, sina]`，`sources: [szse, baostock]`）；
+   * 行情驱动与日历校验源均支持纯字符串简写（如 `sources: [eastmoney, tencent, sina]`、`sources: [szse, baostock]`）；
    * 需要专业柜台连接参数（如 OpenCTP）或独立调优（如 `timeout: 2s`, `batch_size: 500`, `retry: 3`）的源支持就地展开为字典配置，无缝兼顾极简与专业扩展。
 3. **内存极致紧凑与强类型边界**：
    * 采用 Python `@dataclass(slots=True)` 消除实例动态字典 `__dict__`，节省 50%+ 内存并提速属性访问；
@@ -113,7 +113,7 @@ living:
       symbols: cn_ashare              # 显式复用 cn_ashare 标的代码池
       # 报价驱动顺位列表 (书写顺序即为顺位优先级，第一个为主力源)
       # 东财单请求限流由 limiters.eastmoney 控制，interval 为单源整轮冷却
-      providers:
+      sources:
         - sina
         - tencent
         - wallstreetcn
@@ -122,7 +122,7 @@ living:
           interval: 60s
 
       # --- [如需针对特定源微调，原生支持字典展开] ---
-      # providers:
+      # sources:
       #   - tencent
       #   - name: sina
       #     timeout: 2s
@@ -141,7 +141,7 @@ living:
     - table: aindex.snapshot
       calendar: cn_stock              # 显式复用 cn_stock 交易日历
       symbols: cn_aindex              # 显式复用 cn_aindex 标的代码池
-      providers:
+      sources:
         - sina
         - tencent
         - wallstreetcn
@@ -155,31 +155,30 @@ living:
     - table: ashare.dragon_tiger
       calendar: cn_stock
       update_at: "17:30"
-      retry_interval: "5m"
+      # retry_interval: "15m"
       sources:
         - eastmoney
 
     - table: ashare.inst_trade
       calendar: cn_stock
       update_at: "17:30"
-      retry_interval: "5m"
+      # retry_interval: "15m"
       sources:
         - eastmoney
 
     - table: ashare.xdxr
       calendar: cn_stock
       update_at: "08:15"
-      retry_interval: "5m"
+      # retry_interval: "15m"
       sources:
         - eastmoney
 
     - table: ashare.adj_factor
       calendar: cn_stock
       update_at: "20:00"
-      retry_interval: "5m"
+      # retry_interval: "15m"
       sources:
-        - name: baostock
-          xdxr: ashare.xdxr
+        - baostock
 
   # 每日盘后定时时序表 (Timeseries - 按 symbol+timestamp 年度分区落盘，变更驱动 WS 广播)
   timeseries:
@@ -187,7 +186,7 @@ living:
       calendar: cn_stock
       symbols: cn_ashare
       update_at: "15:05"
-      retry_interval: "5m"
+      # retry_interval: "15m"
       sources:
         - sina
         - eastmoney
@@ -196,15 +195,15 @@ living:
   fields:
     - table: ashare.concept
       calendar: cn_stock
-      update_at: "08:50"
-      retry_interval: "5m"
+      update_at: "07:00"
+      # retry_interval: "15m"
       sources:
         - eastmoney
 
     - table: ashare.industry
       calendar: cn_stock
-      update_at: "08:55"
-      retry_interval: "5m"
+      update_at: "07:10"
+      # retry_interval: "15m"
       sources:
         - eastmoney
 ```
@@ -240,7 +239,7 @@ living:
 | `streams[].table` | `string` | **必填** | 目标物理存储表标识（如 `ashare.snapshot`, `aindex.snapshot`）。 |
 | `streams[].calendar` | `string` | `"cn_stock"` | 显式绑定的市场交易日历标识（对应 `calendars` 中的键）。 |
 | `streams[].symbols` | `string \| null` | `null` | 显式绑定的标的代码池标识（对应 `symbols` 中的键）。 |
-| `streams[].providers` | `list` | `[]` | 数据源顺位列表。支持字符串或展开字典混写，顺序即为优先级。 |
+| `streams[].sources` | `list` | `[]` | 数据源顺位列表。支持字符串或展开字典混写，顺序即为优先级。 |
 | `streams[].interval` | `string` | `"3s"` | 轮询采样周期。支持人性化时间字符串（如 `3s`, `1s`）或浮点数。 |
 | `streams[].flush.chunk` | `string` | `"10m"` | 盘中微批写入 `.staging/` 的刷新周期（由 `StreamStorage` 执行）。 |
 | `streams[].flush.archive` | `string` | `"15:05"` | 每日收盘后触发 `.staging` 原子合并归档为 `data.parquet` 的挂钟时间。 |
@@ -250,13 +249,13 @@ living:
 | `events[].table` | `string` | **必填** | 目标事件表标识（如 `ashare.dragon_tiger`、`ashare.inst_trade`）。 |
 | `events[].calendar` | `string` | `"cn_stock"` | 显式绑定的市场交易日历标识。 |
 | `events[].update_at` | `string` | `"17:30"` | 每日盘后定时拉取时间（`HH:MM`）。 |
-| `events[].retry_interval` | `string` | `"5m"` | 拉取失败或数据尚未发布时的冷却重试间隔。 |
+| `events[].retry_interval` | `string` | `"15m"` | 拉取失败或数据尚未发布时的冷却重试间隔。 |
 | `events[].sources` | `list` | `[]` | 顺位回退数据源列表。 |
 | `living.fields` | `list` | `[]` | 每日缓变维度映射表配置列表（如概念板块、行业板块；跨日沿用旧值至新截面就绪，变更驱动广播）。 |
 | `fields[].table` | `string` | **必填** | 目标维度表标识（如 `ashare.concept`、`ashare.industry`）。 |
 | `fields[].calendar` | `string` | `"cn_stock"` | 显式绑定的市场交易日历标识。 |
 | `fields[].update_at` | `string` | `"15:30"` | 每日定时刷新时间（`HH:MM`）。 |
-| `fields[].retry_interval` | `string` | `"5m"` | 拉取失败或未出数据时的冷却重试间隔。 |
+| `fields[].retry_interval` | `string` | `"15m"` | 拉取失败或未出数据时的冷却重试间隔。 |
 | `fields[].max_stale_days` | `int \| null` | `7` | 持久化截面最大允许陈旧天数（`null` 表示永不过期）。 |
 | `fields[].sources` | `list` | `[]` | 顺位回退数据源列表。 |
 | `living.timeseries` | `list` | `[]` | 每日盘后定时时序表配置列表（如 `ashare.kline.1d`；按 `symbol+timestamp` 年度分区落盘，变更驱动广播）。 |
@@ -264,7 +263,7 @@ living:
 | `timeseries[].calendar` | `string` | `"cn_stock"` | 显式绑定的市场交易日历标识。 |
 | `timeseries[].symbols` | `string \| null` | `null` | 显式绑定的标的代码池标识（对应 `symbols` 中的键，如 `cn_ashare`）。 |
 | `timeseries[].update_at` | `string` | `"15:05"` | 每日盘后定时拉取时间（`HH:MM`）。 |
-| `timeseries[].retry_interval` | `string` | `"5m"` | 拉取失败或未出数据时的冷却重试间隔。 |
+| `timeseries[].retry_interval` | `string` | `"15m"` | 拉取失败或未出数据时的冷却重试间隔。 |
 | `timeseries[].sources` | `list` | `[]` | 顺位回退数据源列表（如 `sina`、`eastmoney`）。 |
 
 ### 3. 日历源与行情驱动展开范例
@@ -278,9 +277,9 @@ sources:
     retry: 3
 ```
 
-#### (2) 行情驱动源展开 (providers)
+#### (2) 行情驱动源展开 (sources)
 ```yaml
-providers:
+sources:
   - eastmoney                         # 纯字符串简写，内部常量自包含
   - name: tencent                     # 展开覆盖通用通信参数
     timeout: 2s
@@ -369,7 +368,7 @@ data/living/
    * 到达 `flush.archive`（默认 15:05），后台复用 `ParquetStorage.finalize()` 按 100 标的流式分桶合并当日分块，以 `["symbol", "timestamp"]` 排序去重、ZSTD Level 7 原子替换生成 `data.parquet` 并更新 `metadata.json`，校验后自动清除 `.staging/`；
    * 若盘中异常崩溃导致遗留未归档的 `.staging/`，下次 `cqdata living run` 启动准备阶段会自动扫描并合并归档，无需手工介入；
 3. **每日事件表、维度表与定时时序表差异化落盘**：
-   * `events`（龙虎榜、机构买卖、除权除息 `ashare.xdxr`、复权因子 `ashare.adj_factor`）按 `year=YYYY/month=MM/data.parquet` 月度分区增量合并（按 `trade_date` 幂等覆盖当日，累积月度历史）；
+   * `events`（龙虎榜、机构买卖、除权除息 `ashare.xdxr`）按 `year=YYYY/month=MM/data.parquet` 月度分区增量合并（按 `trade_date` 幂等覆盖当日，累积月度历史）；全量覆盖类事件表（如复权因子 `ashare.adj_factor`，声明 `overwrite=True`）保留 `timestamp`/`datetime`/`trade_date` 时间列并以 `{table}/data.parquet` 平铺单文件覆盖落盘（`layout="flat"`, `partition="none"`）；
    * `fields`（概念/行业板块成分股）按 `{table}/data.parquet` 平铺全量覆盖（`mode="overwrite"`），仅保留最新一版纯净维度截面（更新时间由 `metadata.json` 的 `updated_at` 承载），进程重启时直接从 `data.parquet` + `metadata.json` 恢复内存截面；
    * `timeseries`（盘后日线 `ashare.kline.1d`）按 `year=YYYY/data.parquet` 年度分区增量合并（`["symbol", "timestamp"]` 排序去重），与离线 `timeseries` 完全兼容，`DataReader.read_matrix` 可直接拉取矩阵。
 4. **无缝接入 `DataReader` 与 SDK**：
@@ -407,7 +406,7 @@ data/living/
 | `subscribe` | `ack` + `snapshot` / `status` | 支持 `tables`（或 `["*"]`）、`symbols`、`interval_ms`（`0` 为每帧即时推流，默认 `3000`） |
 | `unsubscribe` | `ack` | 取消指定表或全部（`["*"]`）订阅推流 |
 | `snapshot` | `snapshot` | 按 `table`（单表）或 `tables`（多表 `results` 字典）执行一次性截面点查，与 `/api/v1/query` 历史查询正交 |
-| `health` | `health` | 返回服务状态、版本、在线 WS 客户端数、运行时长及 `streams` / `events` / `fields` / `calendars` / `symbols` 运行状态 |
+| `health` | `health` | 返回服务状态、版本、在线 WS 客户端数、运行时长及 `streams` / `events` / `fields` / `timeseries` / `calendars` / `symbols` 运行状态 |
 | `ping` | `pong` | 心跳保活探测 |
 
 ### 2. 客户端上行操作帧 (Client ➔ Server)
@@ -473,10 +472,13 @@ data/living/
     "ashare.snapshot": { "connected": true, "active_provider": "tencent", "symbols": 5350, "in_session": true, "last_update_ts": 1764034253000, "consecutive_failures": 0, "last_error": null }
   },
   "events": {
-    "ashare.dragon_tiger": { "kind": "event", "active_source": "eastmoney", "rows": 42, "last_update_ts": 1764063000000, "last_error": null }
+    "ashare.dragon_tiger": { "kind": "events", "ready": true, "fetching": false, "fetching_started_at": null, "progress": null, "active_source": "eastmoney", "row_count": 42, "updated_at": "2026-11-26T17:30:02.000+08:00", "last_update_ts": 1764063000000, "last_error": null }
   },
   "fields": {
-    "ashare.concept": { "kind": "field", "active_source": "eastmoney", "rows": 5350, "last_update_ts": 1764055800000, "last_error": null }
+    "ashare.concept": { "kind": "fields", "ready": true, "fetching": false, "fetching_started_at": null, "progress": null, "active_source": "eastmoney", "row_count": 5350, "updated_at": "2026-11-26T08:51:10.000+08:00", "last_update_ts": 1764055800000, "last_error": null }
+  },
+  "timeseries": {
+    "ashare.kline.1d": { "kind": "timeseries", "ready": true, "fetching": false, "fetching_started_at": null, "progress": null, "active_source": "sina", "row_count": 5350, "updated_at": "2026-11-26T15:05:08.000+08:00", "last_update_ts": 1764140708000, "last_error": null }
   },
   "calendars": {
     "cn_stock": { "source": "szse", "total_days": 243, "is_trading_day": true, "in_session": true, "valid": true, "updated_at": "2026-11-26T08:30:01.000+08:00", "last_error": null }

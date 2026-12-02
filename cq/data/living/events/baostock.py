@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
-from zoneinfo import ZoneInfo
 
 import baostock as bs
 from loguru import logger
@@ -13,8 +11,7 @@ from loguru import logger
 from cq.data.living.events.registry import register_event_source
 from cq.data.living.model import TableFetchResult
 from cq.data.living.table_source import BaseTableSource
-from cq.data.provider.bs_primitives import bs_session, parse_positive_float
-from cq.data.utils.logger_utils import SuppressOutput
+from cq.data.provider.bs_primitives import bs_call_with_relogin, bs_session, parse_positive_float
 
 ADJ_FACTOR_COLUMNS = ["symbol", "trade_date", "back_adj_factor"]
 ADJ_FACTOR_SCHEMA: Dict[str, str] = {
@@ -27,9 +24,8 @@ ADJ_FACTOR_SCHEMA: Dict[str, str] = {
 @register_event_source("baostock", "ashare.adj_factor")
 class BaostockAdjFactorSource(BaseTableSource):
     """
-    Baostock 当日后复权因子采集源（零跨源硬依赖）。
-    当数据源参数显式配置 ``xdxr``（如 ``xdxr: ashare.xdxr``）时，优先从运行时 SnapshotCache
-    读取当日除权标的进行定向拉取；设为 ``null`` 或未配置时直接执行 Baostock 全市场扫描。
+    Baostock 后复权因子采集源（全市场独立扫描，零跨源依赖）。
+    每次拉取 1990-01-01 至今的全历史累计序列并覆盖写入平铺 data.parquet，不依赖旧盘面状态。
     """
 
     name = "baostock"
@@ -38,68 +34,47 @@ class BaostockAdjFactorSource(BaseTableSource):
         super().__init__(config, **kwargs)
         self._bs = bs_module
 
-    def _resolve_target_symbols(self, trade_date: str) -> Tuple[Optional[List[str]], bool]:
-        """返回 ``(symbols, from_xdxr_cache)``；``symbols is None`` 表示需回退全市场。"""
-        xdxr_table: Optional[str] = None
+    def _resolve_target_symbols(self) -> Optional[List[str]]:
+        """返回显式配置的 ``symbols`` 列表；未配置时返回 ``None`` 表示执行全市场扫描。"""
         if self.config is not None:
             explicit = self.config.get("symbols")
             if isinstance(explicit, (list, tuple)) and explicit:
-                return [str(s).strip() for s in explicit if s], False
-            raw_xdxr = self.config.get("xdxr")
-            if raw_xdxr is not None and str(raw_xdxr).strip():
-                xdxr_table = str(raw_xdxr).strip()
+                return [str(s).strip() for s in explicit if s]
+        return None
 
-        if xdxr_table and self.cache is not None and self.cache.has_table(xdxr_table):
-            _, rows, source, ts = self.cache.get_snapshot_rows(xdxr_table)
-            cached_td = self.cache.get_table_trade_date(xdxr_table)
-            is_today_hit = False
-            if source is not None:
-                if cached_td is not None:
-                    is_today_hit = cached_td == trade_date
-                elif ts > 0:
-                    ts_date = datetime.fromtimestamp(ts / 1000.0, tz=ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d")
-                    is_today_hit = ts_date == trade_date
+    def _fetch_sync(self, table: str, trade_date: str) -> Tuple[List[Dict[str, Any]], bool]:
+        target_symbols = self._resolve_target_symbols()
+        effective_start = "1990-01-01"
 
-            if is_today_hit:
-                symbols = [str(r["symbol"]).strip() for r in rows if r.get("symbol")]
-                return list(dict.fromkeys(symbols)), True
-
-            logger.warning(
-                f"[Living:events] ashare.adj_factor 未命中当日 {xdxr_table} 缓存 (trade_date={trade_date})，"
-                "回退至 Baostock 全市场扫描"
-            )
-        return None, False
-
-    def _fetch_sync(self, trade_date: str) -> Tuple[List[Dict[str, Any]], bool]:
-        target_symbols, from_xdxr = self._resolve_target_symbols(trade_date)
-        if from_xdxr and target_symbols == []:
-            # 当日除权缓存已确认 0 只股票除权，无需登录 Baostock 轮询
-            return [], True
-
-        rows: List[Dict[str, Any]] = []
+        dedup_map: Dict[Tuple[str, str], Dict[str, Any]] = {}
         with bs_session(self._bs or bs) as bs_mod:
             if target_symbols is None:
-                with SuppressOutput():
-                    rs_stocks = bs_mod.query_all_stock(day=trade_date)
-                if rs_stocks.error_code != "0":
-                    raise RuntimeError(
-                        f"Baostock query_all_stock failed: {rs_stocks.error_msg} (code={rs_stocks.error_code})"
-                    )
+                rs_stocks = bs_call_with_relogin(
+                    bs_mod.query_all_stock,
+                    day=trade_date,
+                    bs_module=bs_mod,
+                    should_stop=self.should_stop,
+                    label=f"query_all_stock({trade_date})",
+                )
                 target_symbols = []
                 while rs_stocks.error_code == "0" and rs_stocks.next():
                     rec = rs_stocks.get_row_data()
                     if rec and str(rec[0]).startswith(("sh.6", "sz.0", "sz.3", "bj.")):
                         target_symbols.append(str(rec[0]))
 
-            for sym in target_symbols:
+            total_symbols = len(target_symbols)
+            for idx, sym in enumerate(target_symbols, start=1):
                 if self.should_stop():
                     raise InterruptedError("Aborted Baostock adj_factor fetch due to stop signal")
-                with SuppressOutput():
-                    rs = bs_mod.query_adjust_factor(code=sym, start_date=trade_date, end_date=trade_date)
-                if rs.error_code != "0":
-                    raise RuntimeError(
-                        f"Baostock query_adjust_factor({sym}) failed: {rs.error_msg} (code={rs.error_code})"
-                    )
+                rs = bs_call_with_relogin(
+                    bs_mod.query_adjust_factor,
+                    code=sym,
+                    start_date=effective_start,
+                    end_date=trade_date,
+                    bs_module=bs_mod,
+                    should_stop=self.should_stop,
+                    label=f"query_adjust_factor({sym})",
+                )
                 while rs.error_code == "0" and rs.next():
                     rec = rs.get_row_data()
                     # fields: code, dividOperateDate, foreAdjustFactor, backAdjustFactor, adjustFactor
@@ -108,18 +83,19 @@ class BaostockAdjFactorSource(BaseTableSource):
                     val = parse_positive_float(rec[3])
                     if val is None:
                         continue
-                    rows.append(
-                        {
-                            "symbol": str(rec[0]),
-                            "trade_date": str(rec[1])[:10],
-                            "back_adj_factor": val,
-                        }
-                    )
+                    row = {
+                        "symbol": str(rec[0]),
+                        "trade_date": str(rec[1])[:10],
+                        "back_adj_factor": val,
+                    }
+                    dedup_map[(row["symbol"], row["trade_date"])] = row
+                self.report_progress(idx, total_symbols, sym, log_label="ashare.adj_factor")
 
+        rows = list(dedup_map.values())
         return rows, False
 
     async def fetch(self, table: str, trade_date: str) -> TableFetchResult:
-        rows, empty_is_valid = await asyncio.to_thread(self._fetch_sync, trade_date)
+        rows, empty_is_valid = await asyncio.to_thread(self._fetch_sync, table, trade_date)
         return TableFetchResult(
             columns=list(ADJ_FACTOR_COLUMNS),
             rows=rows,
@@ -127,4 +103,5 @@ class BaostockAdjFactorSource(BaseTableSource):
             trade_date=trade_date,
             schema=dict(ADJ_FACTOR_SCHEMA),
             empty_is_valid=empty_is_valid,
+            overwrite=True,
         )

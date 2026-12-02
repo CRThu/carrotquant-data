@@ -16,7 +16,13 @@ class EastMoneyConceptSource(EastMoneyScheduledBase):
     _table_schema = BOARD_CONS_SCHEMA
 
     def _fetch_sync(self, trade_date: str) -> Tuple[List[str], List[Dict[str, Any]]]:
-        return fetch_all_board_cons_rows("concept", should_stop=self.should_stop)
+        return fetch_all_board_cons_rows(
+            "concept",
+            should_stop=self.should_stop,
+            on_progress=lambda done, total, detail: self.report_progress(
+                done, total, detail, log_label="ashare.concept"
+            ),
+        )
 
 
 @register_field_source("eastmoney", "ashare.industry")
@@ -26,4 +32,10 @@ class EastMoneyIndustrySource(EastMoneyScheduledBase):
     _table_schema = BOARD_CONS_SCHEMA
 
     def _fetch_sync(self, trade_date: str) -> Tuple[List[str], List[Dict[str, Any]]]:
-        return fetch_all_board_cons_rows("industry", should_stop=self.should_stop)
+        return fetch_all_board_cons_rows(
+            "industry",
+            should_stop=self.should_stop,
+            on_progress=lambda done, total, detail: self.report_progress(
+                done, total, detail, log_label="ashare.industry"
+            ),
+        )

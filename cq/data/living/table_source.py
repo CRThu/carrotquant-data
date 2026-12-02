@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Protocol, Tuple
+
+from loguru import logger
 
 from cq.data.living.cache import SnapshotCache
 from cq.data.living.config.models import SourceItemConfig
@@ -43,6 +46,8 @@ class BaseTableSource(ABC):
         self.config = config
         self._context: Optional["LivingContext"] = context
         self._symbol_pool: Optional[Any] = symbol_pool
+        self._progress: Optional[Dict[str, Any]] = None
+        self._last_progress_log_mono: float = 0.0
 
     @property
     def cache(self) -> Optional[SnapshotCache]:
@@ -50,6 +55,38 @@ class BaseTableSource(ABC):
 
     def should_stop(self) -> bool:
         return self._context is not None and self._context.should_stop()
+
+    def report_progress(
+        self,
+        done: int,
+        total: int,
+        detail: str = "",
+        *,
+        log_label: Optional[str] = None,
+    ) -> None:
+        """更新当前源的细粒度采集进度，并按 10s 节流输出阶段日志。"""
+        percent = round(done / total * 100.0, 1) if total > 0 else 0.0
+        self._progress = {
+            "done": done,
+            "total": total,
+            "percent": percent,
+            "detail": detail,
+        }
+        now_mono = time.monotonic()
+        if done >= total or (now_mono - self._last_progress_log_mono) >= 10.0:
+            self._last_progress_log_mono = now_mono
+            label = log_label or self.name or type(self).__name__
+            suffix = f" ({detail})" if detail else ""
+            logger.info(f"[Living:progress] {label}: {done}/{total} ({percent}%){suffix}")
+
+    def get_progress(self) -> Optional[Dict[str, Any]]:
+        """返回当前采集进度快照，未在拉取或无进度上报时返回 None。"""
+        return dict(self._progress) if self._progress is not None else None
+
+    def clear_progress(self) -> None:
+        """清空本轮采集进度状态。"""
+        self._progress = None
+        self._last_progress_log_mono = 0.0
 
     @abstractmethod
     async def fetch(self, table: str, trade_date: str) -> TableFetchResult:

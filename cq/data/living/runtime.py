@@ -465,6 +465,7 @@ class LivingRuntime:
                         trading_days_only=True,
                         require_cutoff_when_empty=scheduled_runner.invalidate_on_new_day,
                         on_new_day=scheduled_runner.invalidate_if_new_day,
+                        startup_fn=scheduled_runner.seed_prev_day if kind == "events" else None,
                         max_sleep_seconds=self._max_idle_sleep_seconds,
                     )
                 )

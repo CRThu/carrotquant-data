@@ -358,12 +358,14 @@ def fetch_all_board_cons_rows(
     *,
     push2_fn: Callable[..., Any] | None = None,
     should_stop: Callable[[], bool] | None = None,
+    on_progress: Callable[[int, int, str], None] | None = None,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """拉取全量板块成分股，返回 ``(columns, standardized_rows)``；停机信号触发时立即中断以防残缺写入。"""
     push2_fn = push2_fn or em_push2
     name_map = fetch_board_list(board_type, push2_fn=push2_fn, should_stop=should_stop)
     rows: list[dict[str, Any]] = []
-    for b_code, b_name in name_map.items():
+    total_boards = len(name_map)
+    for idx, (b_code, b_name) in enumerate(name_map.items(), start=1):
         if should_stop is not None and should_stop():
             raise InterruptedError(f"Aborted board_cons fetch ({board_type}) due to stop signal")
         cons = fetch_board_cons(board_type, b_code, push2_fn=push2_fn, should_stop=should_stop)
@@ -377,6 +379,8 @@ def fetch_all_board_cons_rows(
                     "stock_name": item.get("stock_name", ""),
                 }
             )
+        if on_progress is not None:
+            on_progress(idx, total_boards, b_name or b_code)
     return list(BOARD_CONS_COLUMNS), rows
 
 

@@ -109,7 +109,7 @@ class CachedSourceConfig(BaseModel):
     """带本地 JSON 缓存、每日定时刷新 (update_at) 与顺位回退数据源的公共配置基类。"""
     file: str = Field(..., description="本地缓存文件路径")
     update_at: Optional[str] = Field(default="08:30", description="每日自动刷新时间 (HH:MM)；设为 null 关闭自动更新")
-    retry_interval: str = Field(default="5m", description="拉取失败时的冷却重试间隔")
+    retry_interval: str = Field(default="15m", description="拉取失败时的冷却重试间隔")
     timezone: str = Field(default="Asia/Shanghai", description="所属市场 IANA 时区")
     sources: List[SourceItemConfig] = Field(default_factory=list, description="顺位回退数据源列表")
 
@@ -271,7 +271,7 @@ class _ScheduledTableConfig(BaseModel):
     calendar: str = Field(default="cn_stock", description="显式关联的市场日历标识")
     symbols: Optional[str] = Field(default=None, description="可选关联的标的代码池标识 (对应顶层 symbols 中的定义)")
     update_at: str = Field(default="17:30", description="每日定时刷新时间 (HH:MM)")
-    retry_interval: str = Field(default="5m", description="拉取失败或未出数据时的冷却重试间隔")
+    retry_interval: str = Field(default="15m", description="拉取失败或未出数据时的冷却重试间隔")
     sources: List[SourceItemConfig] = Field(default_factory=list, description="顺位回退数据源列表")
     attrs: Dict[str, Any] = Field(default_factory=dict, description="表级结构化属性字典 (写入 metadata.json['attrs'])")
 

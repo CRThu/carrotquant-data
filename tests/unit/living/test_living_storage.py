@@ -309,13 +309,7 @@ async def test_scheduled_storage_fields_flat_and_events_monthly_parquet(tmp_path
     assert persister._resolve_sort_keys(["trade_date"], "fields") == ["trade_date"]
     assert persister._resolve_sort_keys(["val"], "fields") is None
 
-    # 1. fields (ashare.concept, kind="fields"): 先模拟历史遗留 year=* 目录，随后平铺覆盖并自动清理旧目录
-    legacy_dir = tmp_path / "ashare.concept" / "year=2025" / "month=12"
-    legacy_dir.mkdir(parents=True, exist_ok=True)
-    pl.DataFrame({"board_code": ["OLD"], "symbol": ["sh.600000"], "trade_date": ["2025-12-31"]}).write_parquet(
-        legacy_dir / "data.parquet"
-    )
-
+    # 1. fields (ashare.concept, kind="fields"): 平铺覆盖写入 data.parquet
     res_d1 = TableFetchResult(
         columns=["board_code", "board_name", "symbol", "stock_name"],
         rows=[
@@ -510,7 +504,7 @@ async def test_scheduled_storage_t0_null_schema_cross_month_and_heal_pending(tmp
     df_healed = DataReader(data_dir=tmp_path).read_events("orphan.event")
     assert df_healed["v"].to_list() == [42.0]
 
-    # ScheduledStorage.heal_pending(kind="fields")：多份遗留分片仅保留最新、剔除旧 metadata 死列、迁移并清理 year=* 目录
+    # ScheduledStorage.heal_pending(kind="fields")：多份遗留分片仅保留最新、剔除旧 metadata 死列并收敛至平铺 data.parquet
     from cq.data.storage.metadata import save_metadata
 
     save_metadata(
@@ -534,18 +528,15 @@ async def test_scheduled_storage_t0_null_schema_cross_month_and_heal_pending(tmp
         },
         format_suffix=False,
     )
-    old_hive_stage = tmp_path / "orphan.field" / "year=2026" / "month=11" / ".staging"
-    old_hive_stage.mkdir(parents=True, exist_ok=True)
+    flat_field_stage = tmp_path / "orphan.field" / ".staging"
+    flat_field_stage.mkdir(parents=True, exist_ok=True)
     pl.DataFrame({
         "board_code": ["BK_OLD"],
         "symbol": ["sh.600000"],
         "trade_date": ["2026-11-25"],
         "timestamp": [ts_a],
         "datetime": ["2026-11-25T15:00:00.000+08:00"],
-    }).write_parquet(old_hive_stage / "part_0001.parquet")
-
-    flat_field_stage = tmp_path / "orphan.field" / ".staging"
-    flat_field_stage.mkdir(parents=True, exist_ok=True)
+    }).write_parquet(flat_field_stage / "part_0001.parquet")
     pl.DataFrame({
         "board_code": ["BK_NEW"],
         "symbol": ["sz.000001"],
@@ -553,9 +544,7 @@ async def test_scheduled_storage_t0_null_schema_cross_month_and_heal_pending(tmp
     }).write_parquet(flat_field_stage / "part_0002.parquet")
 
     assert await persister.heal_pending("orphan.field", kind="fields") is True
-    assert not old_hive_stage.exists()
     assert not flat_field_stage.exists()
-    assert not list((tmp_path / "orphan.field").glob("year=*"))
     assert (tmp_path / "orphan.field" / "data.parquet").is_file()
     df_healed_field = DataReader(data_dir=tmp_path).read_events("orphan.field")
     assert df_healed_field["board_code"].to_list() == ["BK_NEW"]
@@ -576,6 +565,22 @@ async def test_scheduled_storage_t0_null_schema_cross_month_and_heal_pending(tmp
         kind="events",
     ) == 1
     assert DataReader(data_dir=tmp_path).read_events("null.td.event")["trade_date"][0] != "None"
+
+    # 空根目录 .staging 不应误导 Hive 月度 events heal_pending；平铺 events .staging 正常自愈
+    empty_root_staging = tmp_path / "orphan.event" / ".staging"
+    empty_root_staging.mkdir(parents=True, exist_ok=True)
+    flat_event_stage = tmp_path / "orphan.flat.event" / ".staging"
+    flat_event_stage.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({
+        "symbol": ["sh.600000"],
+        "trade_date": ["2026-11-26"],
+        "back_adj_factor": [1.5],
+        "timestamp": [ts_b],
+        "datetime": ["2026-11-26T15:00:00.000+08:00"],
+    }).write_parquet(flat_event_stage / "part_0001.parquet")
+    assert await persister.heal_pending("orphan.flat.event", kind="events") is True
+    assert not flat_event_stage.exists()
+    assert (tmp_path / "orphan.flat.event" / "data.parquet").is_file()
 
 
 @pytest.mark.asyncio

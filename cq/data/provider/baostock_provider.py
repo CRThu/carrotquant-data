@@ -13,7 +13,7 @@ from tenacity import (
     retry_if_exception_type,
 )
 from cq.data.provider.base import BaseProvider
-from cq.data.provider.bs_primitives import BS_LOCK
+from cq.data.provider.bs_primitives import BS_LOCK, bs_login, bs_relogin
 from cq.data.provider.provider_manager import ProviderManager, register_provider, register_table
 from cq.data.provider.data_cleaner import DataCleaner
 from cq.data.utils.time_utils import ts_to_str
@@ -75,22 +75,11 @@ class BaostockProvider(BaseProvider):
             if self._logged_in:
                 return
 
-            old_timeout = socket.getdefaulttimeout()
             try:
-                # 注入网络握手超时熔断，防止远程服务器故障时底层 TCP 握手无限挂死
-                socket.setdefaulttimeout(timeout)
-                with SuppressOutput():
-                    self.lg = bs.login()
-            except Exception as e:
-                logger.error(f"Baostock login socket exception: {e}")
-                raise BaostockCallError(f"Baostock login socket exception: {e}") from e
-            finally:
-                socket.setdefaulttimeout(old_timeout)
-
-            if self.lg is None or self.lg.error_code != '0':
-                err_msg = self.lg.error_msg if self.lg else "Unknown login failure"
-                logger.error(f"Baostock login failed: {err_msg}")
-                raise BaostockCallError(f"Baostock login failed: {err_msg}")
+                self.lg = bs_login(bs, timeout=timeout, action="login")
+            except RuntimeError as e:
+                logger.error(str(e))
+                raise BaostockCallError(str(e)) from e
 
             self._logged_in = True
             logger.info("Baostock login success")
@@ -100,28 +89,10 @@ class BaostockProvider(BaseProvider):
         with self._lock:
             self._logged_in = False
             try:
-                with SuppressOutput():
-                    bs.logout()
-            except Exception:
-                pass
-
-            old_timeout = socket.getdefaulttimeout()
-            try:
-                socket.setdefaulttimeout(timeout)
-                with SuppressOutput():
-                    result = bs.login()
-            except Exception as e:
-                logger.error(f"Baostock re-login socket exception: {e}")
-                raise BaostockCallError(f"Baostock re-login failed: {e}") from e
-            finally:
-                socket.setdefaulttimeout(old_timeout)
-
-            if result is None or result.error_code != '0':
-                err_msg = result.error_msg if result else "Unknown failure"
-                logger.error(f"Baostock re-login failed: {err_msg}")
-                raise BaostockCallError(f"Baostock re-login failed: {err_msg}")
-
-            self.lg = result
+                self.lg = bs_relogin(bs, timeout=timeout)
+            except RuntimeError as e:
+                logger.error(f"Baostock re-login failed: {e}")
+                raise BaostockCallError(str(e)) from e
             self._logged_in = True
             logger.info("Baostock re-login success")
 

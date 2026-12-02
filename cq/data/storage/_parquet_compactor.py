@@ -64,7 +64,7 @@ def write_partitioned_staging(
     dedup_ts_cols: bool,
 ) -> None:
     """按 flat / year / month / day 将批数据切分写入对应分区的 .staging 暂存目录。"""
-    if "timestamp" not in df.columns:
+    if partition in ("none", "flat") or "timestamp" not in df.columns:
         stage_dir = get_staging_dir(data_dir, table_id)
         _write_stage_chunk(stage_dir, df, dedup_ts_cols=False)
         return

@@ -11,15 +11,43 @@ from __future__ import annotations
 import math
 import socket
 import threading
+import time
 from contextlib import contextmanager
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 import baostock as bs
+from loguru import logger
 
 from cq.data.utils.logger_utils import SuppressOutput
 
 # 全局可重入锁：保护进程内所有 Baostock 全局 Socket / 登录态调用
 BS_LOCK = threading.RLock()
+
+
+def bs_login(
+    bs_module: Any = None,
+    *,
+    timeout: float = 10.0,
+    action: str = "login",
+) -> Any:
+    """在全局串行锁保护下带 socket 超时熔断执行 Baostock 登录。"""
+    mod = bs_module or bs
+    with BS_LOCK:
+        old_timeout = socket.getdefaulttimeout()
+        try:
+            socket.setdefaulttimeout(timeout)
+            with SuppressOutput():
+                lg = mod.login()
+        except Exception as exc:
+            raise RuntimeError(f"Baostock {action} socket exception: {exc}") from exc
+        finally:
+            socket.setdefaulttimeout(old_timeout)
+
+        if lg is None or lg.error_code != "0":
+            code = lg.error_code if lg is not None else "unknown"
+            msg = lg.error_msg if lg is not None else "unknown"
+            raise RuntimeError(f"Baostock {action} failed: {msg} (code={code})")
+        return lg
 
 
 @contextmanager
@@ -34,21 +62,7 @@ def bs_session(
     """
     mod = bs_module or bs
     with BS_LOCK:
-        old_timeout = socket.getdefaulttimeout()
-        try:
-            socket.setdefaulttimeout(timeout)
-            with SuppressOutput():
-                lg = mod.login()
-        except Exception as exc:
-            raise RuntimeError(f"Baostock login socket exception: {exc}") from exc
-        finally:
-            socket.setdefaulttimeout(old_timeout)
-
-        if lg is None or lg.error_code != "0":
-            code = lg.error_code if lg is not None else "unknown"
-            msg = lg.error_msg if lg is not None else "unknown"
-            raise RuntimeError(f"Baostock login failed: {msg} (code={code})")
-
+        bs_login(mod, timeout=timeout, action="login")
         try:
             yield mod
         finally:
@@ -57,6 +71,75 @@ def bs_session(
                     mod.logout()
             except Exception:
                 pass
+
+
+def bs_relogin(
+    bs_module: Any = None,
+    *,
+    timeout: float = 10.0,
+) -> Any:
+    """在全局串行锁保护下安全登出并带超时重登 Baostock。"""
+    mod = bs_module or bs
+    with BS_LOCK:
+        try:
+            with SuppressOutput():
+                mod.logout()
+        except Exception:
+            pass
+        return bs_login(mod, timeout=timeout, action="re-login")
+
+
+def bs_call_with_relogin(
+    fn: Callable[..., Any],
+    *args: Any,
+    bs_module: Any = None,
+    max_retries: int = 5,
+    timeout: float = 10.0,
+    should_stop: Optional[Callable[[], bool]] = None,
+    label: str = "baostock",
+    **kwargs: Any,
+) -> Any:
+    """
+    执行单次 Baostock 查询；遇到非零错误码或底层网络异常时自动重登并重试。
+    停机信号触发时立即抛出 ``InterruptedError``。
+    """
+    mod = bs_module or bs
+    last_err_msg = ""
+    last_err_code = ""
+    for attempt in range(max_retries + 1):
+        if should_stop is not None and should_stop():
+            raise InterruptedError(f"Aborted Baostock call ({label}) due to stop signal")
+        try:
+            with BS_LOCK, SuppressOutput():
+                rs = fn(*args, **kwargs)
+        except (socket.error, ConnectionError, OSError) as exc:
+            last_err_msg = str(exc)
+            last_err_code = type(exc).__name__
+            if attempt < max_retries:
+                if attempt >= 1:
+                    time.sleep(min(0.5 * attempt, 2.0))
+                logger.warning(
+                    f"[Baostock] {label} 网络异常 ({exc})，重登并重试 ({attempt + 1}/{max_retries})"
+                )
+                bs_relogin(mod, timeout=timeout)
+                continue
+            raise RuntimeError(f"Baostock {label} failed: {last_err_msg} (code={last_err_code})") from exc
+
+        if rs is not None and getattr(rs, "error_code", None) == "0":
+            return rs
+
+        last_err_code = str(getattr(rs, "error_code", "unknown")) if rs is not None else "None"
+        last_err_msg = str(getattr(rs, "error_msg", "")) if rs is not None else "empty response"
+        if attempt < max_retries:
+            if attempt >= 1:
+                time.sleep(min(0.5 * attempt, 2.0))
+            logger.warning(
+                f"[Baostock] {label} 异常 (code={last_err_code}, msg={last_err_msg})，"
+                f"重登并重试 ({attempt + 1}/{max_retries})"
+            )
+            bs_relogin(mod, timeout=timeout)
+
+    raise RuntimeError(f"Baostock {label} failed: {last_err_msg} (code={last_err_code})")
 
 
 def parse_positive_float(raw: Any) -> Optional[float]:

@@ -662,7 +662,7 @@ cq.data.sync(
 cq.data.configure("./config/offline.yaml")
 ```
 
-- **配置文件格式参考 ([offline.yaml.sample](file:///d:/Quant/carrotquant-data/config/offline.yaml.sample))**:
+- **配置文件格式参考 ([config/offline.yaml](../config/offline.yaml))**:
   ```yaml
   offline:
     root: "."

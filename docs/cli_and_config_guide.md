@@ -23,7 +23,7 @@ CarrotQuant.Data 采用**显式配置文件驱动**，系统仅保留两个配�
 
 ### 1.2 离线配置契约 (`config/offline.yaml`)
 
-主配置模板位于 [config/offline.yaml.sample](../config/offline.yaml.sample)，默认加载 [config/offline.yaml](../config/offline.yaml)：
+默认配置文件位于 [config/offline.yaml](../config/offline.yaml)：
 
 ```yaml
 offline:

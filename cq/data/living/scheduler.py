@@ -47,13 +47,14 @@ class DailyRunner:
         *,
         calendar: TradeCalendarService,
         update_at: Optional[str],
-        retry_interval_seconds: float = 300.0,
+        retry_interval_seconds: float = 900.0,
         fn: Callable[[], Awaitable[bool]],
         get_updated_at: Optional[Callable[[], Optional[str]]] = None,
         needs_refresh_fn: Optional[Callable[[datetime], bool]] = None,
         trading_days_only: bool = True,
         require_cutoff_when_empty: bool = False,
         on_new_day: Optional[Callable[[str], None]] = None,
+        startup_fn: Optional[Callable[[], Awaitable[Any]]] = None,
         max_sleep_seconds: float = 60.0,
     ) -> None:
         self.name = name
@@ -67,6 +68,7 @@ class DailyRunner:
         self.trading_days_only = trading_days_only
         self.require_cutoff_when_empty = require_cutoff_when_empty
         self._on_new_day = on_new_day
+        self._startup_fn = startup_fn
         self._max_sleep_seconds = max(0.05, float(max_sleep_seconds))
 
         cal_cfg = getattr(calendar, "config", None)
@@ -162,6 +164,14 @@ class DailyRunner:
 
     async def run(self, stop_event: asyncio.Event) -> None:
         """持续按精确休眠周期运行直至收到停机信号。"""
+        if self._startup_fn is not None and not stop_event.is_set():
+            try:
+                await self._startup_fn()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.error(f"[Living:Scheduler:{self.name}] 启动预热任务异常 (已隔离): {exc}")
+
         while not stop_event.is_set():
             await self.tick_once()
             if stop_event.is_set():

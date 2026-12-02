@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, List, Optional
 from zoneinfo import ZoneInfo
@@ -75,7 +76,10 @@ class ScheduledTableRunner:
         self._updated_at: Optional[str] = None
         self._last_error: Optional[str] = None
         self._ready: bool = False
+        self._fetching: bool = False
+        self._fetching_started_at: Optional[str] = None
         self._pending_save: Optional[TableFetchResult] = None
+        self._prev_day_seeded: bool = False
 
         self.cache.register_table(self.table, mode=self.kind)
 
@@ -235,6 +239,19 @@ class ScheduledTableRunner:
         if not self._sources:
             self.open()
 
+        start_ts = int(now.timestamp() * 1000) if now is not None else now_ms()
+        self._fetching = True
+        self._fetching_started_at = ts_to_iso(start_ts, display_tz=self._tz_name)
+        try:
+            return await self._execute_fetch_round(today_str, now=now)
+        finally:
+            self._fetching = False
+            self._fetching_started_at = None
+            for src in self._sources:
+                src.clear_progress()
+
+    async def _execute_fetch_round(self, today_str: str, *, now: Optional[datetime] = None) -> bool:
+        """执行单轮多源顺序拉取、缓存发布与落盘。"""
         errors: List[str] = []
         empty_sources: List[str] = []
         for src in self._sources:
@@ -266,6 +283,10 @@ class ScheduledTableRunner:
                     self._updated_at = updated_at_str
                     self._last_error = None
                     self._ready = True
+                    if self.kind == "events" and self._storage is not None:
+                        await asyncio.to_thread(
+                            self._storage.mark_events_synced, self.table, effective_trade_date
+                        )
                     logger.info(
                         f"[Living:{self.kind}] {self.table} 今日 ({today_str}) 确认无事件数据 (source={result.source})"
                     )
@@ -334,12 +355,122 @@ class ScheduledTableRunner:
                 )
         return False
 
+    async def seed_prev_day(self, *, now: Optional[datetime] = None) -> bool:
+        """
+        冷启动上一交易日磁盘基线预热（仅对 events 生效）：
+        - 动态通过交易日历计算上一个已收盘交易日（零硬编码）；
+        - 若本地 Parquet 已存在该交易日记录或已尝试过，则幂等跳过；
+        - 仅落盘 Parquet，不写入今日内存 SnapshotCache 也不触发 WS 广播。
+        """
+        if self.kind != "events" or self._storage is None or self._prev_day_seeded:
+            return False
+
+        # 若当前已处于今日触发窗口且是交易日（紧接着的 tick_once 就会执行全量拉取），
+        # 直接跳过冷启动预热以避免连续两次全市场扫描。
+        ref_now = now or datetime.now(self._tz)
+        if self.calendar.is_trading_day(ref_now) and should_refresh_daily_cache(
+            self._updated_at,
+            self.config.update_at,
+            self._tz_name,
+            now=ref_now,
+            require_cutoff_when_empty=self.invalidate_on_new_day,
+        ):
+            logger.debug(
+                f"[Living:{self.kind}] {self.table} 今日触发窗口已到，跳过冷启动预热交由主调度执行"
+            )
+            return False
+
+        today_str = self._today_str(now)
+        prev_day = self.calendar.get_prev_trading_day(today_str)
+        if not prev_day:
+            return False
+
+        already_exists = await asyncio.to_thread(
+            self._storage.has_events_trade_date, self.table, prev_day
+        )
+        if already_exists:
+            self._prev_day_seeded = True
+            logger.debug(
+                f"[Living:{self.kind}] {self.table} 上一交易日 ({prev_day}) 已存在本地归档，跳过冷启动预热"
+            )
+            return False
+
+        if not self._sources:
+            self.open()
+
+        start_ts = int(now.timestamp() * 1000) if now is not None else now_ms()
+        self._fetching = True
+        self._fetching_started_at = ts_to_iso(start_ts, display_tz=self._tz_name)
+        try:
+            for src in self._sources:
+                try:
+                    result = await src.fetch(self.table, prev_day)
+                except InterruptedError:
+                    logger.info(f"[Living:{self.kind}] {self.table} 冷启动预热收到停机信号，中止")
+                    return False
+                except Exception as exc:
+                    logger.warning(
+                        f"[Living:{self.kind}] {self.table} 冷启动预热 {prev_day} 源 [{src.name}] 异常: {exc}"
+                    )
+                    continue
+
+                if not result.rows:
+                    if result.empty_is_valid:
+                        self._prev_day_seeded = True
+                        await asyncio.to_thread(
+                            self._storage.mark_events_synced, self.table, prev_day
+                        )
+                        logger.info(
+                            f"[Living:{self.kind}] {self.table} 上一交易日 ({prev_day}) 确认无事件数据 "
+                            f"(source={result.source})，跳过落盘"
+                        )
+                        return True
+                    continue
+
+                try:
+                    await self._storage.save_result(
+                        self.table,
+                        result,
+                        kind=self.kind,
+                        tz_name=self._tz_name,
+                    )
+                except Exception as exc:
+                    logger.error(
+                        f"[Living:{self.kind}] {self.table} 冷启动预热 {prev_day} 写入 Parquet 失败: {exc}"
+                    )
+                    return False
+
+                self._prev_day_seeded = True
+                logger.info(
+                    f"[Living:{self.kind}] {self.table} 冷启动已预热上一交易日 ({prev_day}) 磁盘基线 "
+                    f"({len(result.rows)} rows, source={result.source})"
+                )
+                return True
+
+            logger.info(
+                f"[Living:{self.kind}] {self.table} 冷启动预热上一交易日 ({prev_day}) 暂无可用数据"
+            )
+            return False
+        finally:
+            self._fetching = False
+            self._fetching_started_at = None
+            for src in self._sources:
+                src.clear_progress()
+
     def get_status(self) -> Dict[str, Any]:
         """返回当前表运行状态快照，供 health 端点聚合。"""
         row_count, source, ts = self.cache.get_table_meta(self.table)
+        active_progress = (
+            next((p for p in (src.get_progress() for src in self._sources) if p is not None), None)
+            if self._fetching
+            else None
+        )
         return {
             "kind": self.kind,
             "ready": self._ready,
+            "fetching": self._fetching,
+            "fetching_started_at": self._fetching_started_at,
+            "progress": active_progress,
             "active_source": source or self._active_source,
             "row_count": row_count,
             "updated_at": self._updated_at,

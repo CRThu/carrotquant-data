@@ -173,31 +173,30 @@ living:
     - table: ashare.xdxr
       calendar: cn_stock
       update_at: "08:15"
-      retry_interval: "5m"
+      # retry_interval: "15m"
       sources:
         - eastmoney
 
     - table: ashare.dragon_tiger
       calendar: cn_stock
       update_at: "17:30"
-      retry_interval: "5m"
+      # retry_interval: "15m"
       sources:
         - eastmoney
 
     - table: ashare.inst_trade
       calendar: cn_stock
       update_at: "17:30"
-      retry_interval: "5m"
+      # retry_interval: "15m"
       sources:
         - eastmoney
 
     - table: ashare.adj_factor
       calendar: cn_stock
       update_at: "20:00"
-      retry_interval: "5m"
+      # retry_interval: "15m"
       sources:
-        - name: baostock
-          xdxr: ashare.xdxr
+        - baostock
 
   # ----------------------------------------------------------------------------
   # 每日盘后定时时序表 (Timeseries - 按 symbol+timestamp 年度分区落盘，变更驱动 WS 广播)
@@ -207,7 +206,7 @@ living:
       calendar: cn_stock
       symbols: cn_ashare
       update_at: "15:05"
-      retry_interval: "5m"
+      # retry_interval: "15m"
       sources:
         - sina
         - eastmoney
@@ -218,14 +217,14 @@ living:
   fields:
     - table: ashare.concept
       calendar: cn_stock
-      update_at: "08:50"
-      retry_interval: "5m"
+      update_at: "07:00"
+      # retry_interval: "15m"
       sources:
         - eastmoney
 
     - table: ashare.industry
       calendar: cn_stock
-      update_at: "08:55"
-      retry_interval: "5m"
+      update_at: "07:10"
+      # retry_interval: "15m"
       sources:
         - eastmoney

@@ -20,3 +20,4 @@ class TableFetchResult:
     trade_date: Optional[str] = None
     schema: Optional[Dict[str, str]] = None
     empty_is_valid: bool = False
+    overwrite: bool = False

@@ -160,7 +160,7 @@ CarrotQuant.Data 秉承 **“显式胜于隐式 (Explicit is better than implici
 2. **环境变量 `CQDATA_OFFLINE_CONFIG`**：指定离线 YAML 配置文件路径，如 `export CQDATA_OFFLINE_CONFIG="/path/to/offline.yaml"`；YAML 内支持 `${VAR}` 与 `${VAR:-default}` 插值（`.env` 自动为其提供环境变量池）。
 3. **内置默认配置**：默认存储路径 `data_dir = "data/offline"`，默认日志 `log_dir = "logs/offline"`, `log_level = "INFO"`。
 
-完整配置文件结构参考 [offline.yaml.sample](file:///d:/Quant/carrotquant-data/config/offline.yaml.sample)：
+完整配置文件结构参考 [config/offline.yaml](config/offline.yaml)：
 
 ```yaml
 # offline.yaml

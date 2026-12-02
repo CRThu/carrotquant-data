@@ -44,7 +44,7 @@ class ParquetStorage(StorageManager):
         compression_level: Optional[int] = None,
         format_suffix: Optional[bool] = False,
     ):
-        # 分区策略规约：默认年度分区 "year"；支持 "month" 月度分区与 "day" 日度分区
+        # 分区策略规约：默认年度分区 "year"；支持 "month" 月度、"day" 日度与 "none"/"flat" 平铺分区
         if partition is None:
             partition = "year"
         elif partition.lower() in ("day", "daily"):
@@ -53,6 +53,9 @@ class ParquetStorage(StorageManager):
             partition = "month"
         elif partition.lower() in ("year", "yearly"):
             partition = "year"
+        elif partition.lower() in ("none", "flat"):
+            partition = "none"
+            layout = "flat"
 
         super().__init__(category=category)
         self.data_dir = Path(data_dir)
@@ -328,7 +331,8 @@ class ParquetStorage(StorageManager):
 
     def _get_active_parquet_files(self, table_id: str) -> list[Path]:
         """获取所有正式落盘的 Parquet 文件路径（按扩展名扫描并排除 .staging/.tmp 等临时文件）。"""
-        return resolve_data_files(self._get_table_dir(table_id), "parquet")
+        flat_only = self.layout == "flat"
+        return resolve_data_files(self._get_table_dir(table_id), "parquet", flat_only=flat_only)
 
     def get_all_symbols(self, table_id: str) -> list[str]:
         """扫描所有 parquet 文件，提取唯一证券代码"""
@@ -357,14 +361,18 @@ class ParquetStorage(StorageManager):
 
     def get_global_time_range(self, table_id: str) -> tuple[int, int]:
         """计算数据集全局最小/最大时间戳"""
-        if self._is_flat_event(table_id):
+        if self.category == "fields":
             return (0, 0)
 
         parquet_files = [str(p) for p in self._get_active_parquet_files(table_id)]
         if not parquet_files:
             return (0, 0)
 
-        res = pl.scan_parquet(parquet_files).select([
+        lf = pl.scan_parquet(parquet_files)
+        if "timestamp" not in lf.collect_schema().names():
+            return (0, 0)
+
+        res = lf.select([
             pl.col("timestamp").min().alias("min_ts"),
             pl.col("timestamp").max().alias("max_ts"),
         ]).collect()
@@ -375,7 +383,7 @@ class ParquetStorage(StorageManager):
 
     def get_unique_timestamps(self, table_id: str) -> list[int]:
         """获取全局去重后的时间点"""
-        if self._is_flat_event(table_id):
+        if self.category == "fields":
             return []
 
         parquet_files = self._get_active_parquet_files(table_id)
@@ -385,7 +393,10 @@ class ParquetStorage(StorageManager):
         unique_ts_set = set()
         for pf in parquet_files:
             try:
-                df = pl.scan_parquet(str(pf)).select("timestamp").unique().collect()
+                lf = pl.scan_parquet(str(pf))
+                if "timestamp" not in lf.collect_schema().names():
+                    continue
+                df = lf.select("timestamp").unique().collect()
                 if not df.is_empty():
                     unique_ts_set.update(df["timestamp"].to_list())
             except Exception:
