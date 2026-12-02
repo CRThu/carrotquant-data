@@ -1,5 +1,7 @@
 import time
-from loguru import logger
+from cq.data.logger import get_logger
+
+logger = get_logger(__name__)
 import polars as pl
 from pathlib import Path
 from .task_planner import TaskPlanner

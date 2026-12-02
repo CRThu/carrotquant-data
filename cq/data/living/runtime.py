@@ -14,7 +14,9 @@ from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Sequence
 from zoneinfo import ZoneInfo
 
-from loguru import logger
+from cq.data.logger import get_logger
+
+logger = get_logger(__name__)
 
 from cq.data import __version__
 from cq.data.config import settings

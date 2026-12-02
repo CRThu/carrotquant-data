@@ -11,7 +11,9 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, List, Optional
 from zoneinfo import ZoneInfo
 
-from loguru import logger
+from cq.data.logger import get_logger
+
+logger = get_logger(__name__)
 
 from cq.data.living.cache import SnapshotCache, now_ms
 from cq.data.living.calendar.service import TradeCalendarService

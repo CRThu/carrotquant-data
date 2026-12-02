@@ -15,7 +15,7 @@ CarrotQuant.Data 采用**显式统一配置文件驱动**，`offline` 与 `livin
 **生效优先级（由高到低）**：
 1. CLI 显式 `-c / --config`，或 Python 代码调用 `cq.data.configure(path)` / 修改 `cq.data.settings.*`；
 2. 环境变量 `CQDATA_CONFIG` 指向的 YAML 文件；
-3. （仅 `offline`）内置默认值（`data/offline`、`logs/offline`、`INFO`）。`living` 无隐式默认配置文件，必须通过 `-c` 或 `CQDATA_CONFIG` 显式指定。
+3. （仅 `offline`）内置默认值（`data/offline`、`logs`、`INFO`）。`living` 无隐式默认配置文件，必须通过 `-c` 或 `CQDATA_CONFIG` 显式指定。
 
 ### YAML 环境变量插值语法
 
@@ -31,16 +31,25 @@ CarrotQuant.Data 采用**显式统一配置文件驱动**，`offline` 与 `livin
 ```yaml
 root: "."
 
+# 统一日志配置（offline 与 living 共享，按服务名落盘至 logs/sync.log, logs/server.log, logs/living.log）
+logs:
+  dir: "logs"
+  level: "INFO"
+  console: true
+  file: true
+  max_size_mb: 50
+  rotate_daily: true
+  compress: true
+  retention_days: null        # null 表示永久保留不清理
+  max_message_chars: 8192     # 内存广播与接口单条日志最大字符数；0 表示不截断
+  buffered: true              # true: 后台 Queue-Drain 合批刷盘; false: 逐条立即 flush
+
 offline:
   storage:
     dir: "data/offline"
 
   mounts:
     - "data/living"
-
-  log:
-    dir: "logs/offline"
-    level: "INFO"
 
   # 数据源驱动专有参数 (透传至各 Provider)
   # providers:
@@ -64,9 +73,6 @@ living:
   server:
     ws: "ws://127.0.0.1:8765/ws"
     # token: "${CQ_WS_TOKEN:-}"
-  log:
-    dir: "logs/living"
-    level: "INFO"
   storage:
     enabled: true
     dir: "data/living"
@@ -75,14 +81,22 @@ living:
 
 ---
 
-## 3. `offline` 配置字段详表
+## 3. 顶层 `logs` 与 `offline` 配置字段详表
 
 | 字段路径 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `root` / `offline.root` | `string` | `"."` | 基准根目录，所有相对路径（`storage.dir`、`log.dir`、`mounts`、`.py` 插件路径）均基于此目录解析 |
+| `root` / `offline.root` | `string` | `"."` | 基准根目录，所有相对路径（`storage.dir`、`logs.dir`、`mounts`、`.py` 插件路径）均基于此目录解析 |
+| `logs.dir` | `string` | `"logs"` | 统一日志目录（所有入口按 `{service}.log` 写入，如 `sync.log`、`server.log`、`living.log`） |
+| `logs.level` | `string` | `"INFO"` | 日志级别：`DEBUG` / `INFO` / `WARNING` / `ERROR` / `CRITICAL` |
+| `logs.console` | `bool` | `true` | 是否启用控制台输出 |
+| `logs.file` | `bool` | `true` | 是否启用文件落盘（延迟建目录与文件） |
+| `logs.max_size_mb` | `int` | `50` | 单日志文件大小上限 (MB)，`0` 表示不按大小切分 |
+| `logs.rotate_daily` | `bool` | `true` | 是否跨天自动归档 |
+| `logs.compress` | `bool` | `true` | 归档旧日志是否自动 gzip 压缩 |
+| `logs.retention_days` | `int \| null` | `null` | 归档保留天数；`null` 或 `<= 0` 表示永久保留不清理 |
+| `logs.max_message_chars` | `int` | `8192` | 内存广播与接口单条日志最大字符数；`0` 表示不截断 |
+| `logs.buffered` | `bool` | `true` | 后台写盘是否启用 Queue-Drain 合批刷盘（`false` 时严格逐条 `flush`） |
 | `offline.storage.dir` | `string` | `"data/offline"` | 离线主数据根目录（唯一可读写目录，对应 `settings.data_dir`） |
-| `offline.log.dir` | `string` | `"logs/offline"` | 离线日志持久化目录（对应 `settings.log_dir`） |
-| `offline.log.level` | `string` | `"INFO"` | 日志级别：`DEBUG` / `INFO` / `WARNING` / `ERROR`（对应 `settings.log_level`） |
 | `offline.providers` | `dict` | `{}` | 各数据源驱动 KV 参数字典（通过 `settings.get_provider_config(source)` 读取） |
 | `offline.plugins` | `list[string]` | `[]` | 启动/配置刷新时自动导入的外部 Provider 模块名或 `.py` 文件路径 |
 | `offline.mounts` | `list[string]` | `[]` | 额外**只读**挂载的数据根目录列表；表发现时主库优先，跨目录重复表记录警告并选用首个有效目录 |
@@ -91,4 +105,4 @@ living:
 
 ## 4. `living` 配置结构
 
-`living:` 段包含 `living.root`（默认继承顶层 `root`）、`living.server`、`living.log`、`living.storage`、`living.calendars`、`living.symbols`、`living.limiters`、`living.streams`、`living.events`、`living.timeseries`、`living.fields`，完整字段契约与示例请参阅 [Living 实时服务](living.md#二配置文件契约规范-cqdatayaml-living-段)。
+`living:` 段包含 `living.root`（默认继承顶层 `root`）、`living.server`、`living.logs`（默认继承顶层 `logs`）、`living.storage`、`living.calendars`、`living.symbols`、`living.limiters`、`living.streams`、`living.events`、`living.timeseries`、`living.fields`，完整字段契约与示例请参阅 [Living 实时服务](living.md#二配置文件契约规范-cqdatayaml-living-段)。

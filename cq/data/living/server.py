@@ -20,7 +20,9 @@ from http import HTTPStatus
 from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qs, urlsplit
 
-from loguru import logger
+from cq.data.logger import LogSubscription, get_logger, log_broadcaster
+
+logger = get_logger(__name__, tag="ws")
 from websockets.asyncio.server import Request, Server, ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Response
@@ -108,6 +110,8 @@ class _ClientSession:
     queue: _BoundedClientQueue
     subscriptions: Dict[str, _SubscriptionSpec] = field(default_factory=dict)
     wakeup_timer: asyncio.Event = field(default_factory=asyncio.Event)
+    log_subscription: Optional[LogSubscription] = None
+    log_relay_task: Optional[asyncio.Task] = None
 
 
 def _encode_json(data: Dict[str, Any]) -> str:
@@ -424,6 +428,92 @@ class LivingWSServer:
             },
         )
 
+    def _stop_log_subscription(self, session: _ClientSession) -> None:
+        if session.log_relay_task is not None and not session.log_relay_task.done():
+            session.log_relay_task.cancel()
+        session.log_relay_task = None
+        if session.log_subscription is not None:
+            log_broadcaster.unsubscribe(session.log_subscription)
+            session.log_subscription = None
+
+    async def _log_relay_loop(self, session: _ClientSession, sub: LogSubscription, min_exclusive_id: int = 0) -> None:
+        try:
+            while True:
+                entry = await sub.queue.get()
+                if int(entry.get("id", 0)) <= min_exclusive_id:
+                    continue
+                self._enqueue_json(
+                    session,
+                    {"type": "log", "data": entry},
+                    is_streaming_snapshot=True,
+                    table="__logs__",
+                )
+        except asyncio.CancelledError:
+            pass
+
+    def _handle_logs(self, session: _ClientSession, msg: Dict[str, Any], req_id: Optional[str]) -> None:
+        raw_limit = msg.get("limit", 100)
+        try:
+            limit = max(1, min(int(raw_limit), 200))
+        except (TypeError, ValueError):
+            limit = 100
+        items, total, has_more = log_broadcaster.get_history(
+            limit=limit,
+            level=msg.get("level"),
+            service=msg.get("service"),
+            tag=msg.get("tag"),
+            keyword=msg.get("keyword"),
+        )
+        self._enqueue_json(
+            session,
+            {
+                "type": "logs",
+                "req_id": req_id,
+                "items": items,
+                "total": total,
+                "has_more": has_more,
+            },
+        )
+
+    def _handle_subscribe_logs(self, session: _ClientSession, msg: Dict[str, Any], req_id: Optional[str]) -> None:
+        self._stop_log_subscription(session)
+        level = msg.get("level")
+        service = msg.get("service")
+        tag = msg.get("tag")
+        keyword = msg.get("keyword")
+        raw_history = msg.get("history", 50)
+        try:
+            history = max(0, min(int(raw_history), 200))
+        except (TypeError, ValueError):
+            history = 50
+
+        sub = log_broadcaster.subscribe(level=level, service=service, tag=tag, keyword=keyword)
+        session.log_subscription = sub
+        self._enqueue_json(session, {"type": "ack", "req_id": req_id, "op": "subscribe_logs"})
+        last_hist_id = 0
+        if history > 0:
+            items, _, has_more = log_broadcaster.get_history(
+                limit=history,
+                level=level,
+                service=service,
+                tag=tag,
+                keyword=keyword,
+            )
+            if items:
+                last_hist_id = max(int(item.get("id", 0)) for item in items)
+            self._enqueue_json(
+                session,
+                {"type": "logs_history", "req_id": req_id, "items": items, "has_more": has_more},
+            )
+        session.log_relay_task = asyncio.create_task(
+            self._log_relay_loop(session, sub, min_exclusive_id=last_hist_id),
+            name=f"living-ws-logs-{session.client_id}",
+        )
+
+    def _handle_unsubscribe_logs(self, session: _ClientSession, req_id: Optional[str]) -> None:
+        self._stop_log_subscription(session)
+        self._enqueue_json(session, {"type": "ack", "req_id": req_id, "op": "unsubscribe_logs"})
+
     def _handle_client_message(self, session: _ClientSession, raw_text: str) -> None:
         try:
             msg = json.loads(raw_text)
@@ -447,6 +537,12 @@ class LivingWSServer:
             self._handle_snapshot(session, msg, req_id)
         elif op == "health":
             self._handle_health(session, req_id)
+        elif op == "logs":
+            self._handle_logs(session, msg, req_id)
+        elif op == "subscribe_logs":
+            self._handle_subscribe_logs(session, msg, req_id)
+        elif op == "unsubscribe_logs":
+            self._handle_unsubscribe_logs(session, req_id)
         else:
             self._enqueue_json(session, _error_ack(req_id, op, f"不支持的操作类型: {op}"))
 
@@ -504,6 +600,7 @@ class LivingWSServer:
         except ConnectionClosed:
             pass
         finally:
+            self._stop_log_subscription(session)
             self._clients.pop(client_id, None)
             for task in (sender_task, timer_task):
                 if not task.done():

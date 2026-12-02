@@ -223,22 +223,18 @@ def test_sse_stream_endpoints_headers_and_generators():
         assert first_payload["type"] == "snapshot"
 
         # 测试 logs stream
-        from datetime import datetime
-        from types import SimpleNamespace
-
-        fake_msg = SimpleNamespace(
-            record={
-                "time": datetime.now(),
-                "level": SimpleNamespace(name="INFO"),
-                "name": "test",
-                "line": 1,
+        log_broadcaster.publish(
+            {
+                "timestamp": "2026-12-02 10:00:00.000",
+                "level": "INFO",
+                "logger": "cq.data.test",
+                "service": "server",
                 "message": "hello sse",
             }
         )
-        log_broadcaster.sink(fake_msg)
         req_log = MagicMock()
         req_log.is_disconnected = AsyncMock(side_effect=[False, True])
-        resp_log = await api_logs_stream(req_log)
+        resp_log = await api_logs_stream(req_log, history=50, level=None, service=None, tag=None, keyword=None)
         assert resp_log.headers["content-encoding"] == "identity"
         log_chunks = []
         async for chunk in resp_log.body_iterator:

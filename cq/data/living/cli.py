@@ -16,7 +16,7 @@ from cq.data.living.config.models import LivingConfig, load_living_config
 from cq.data.living.provider import LivingProviderRegistry, ProbeResult
 from cq.data.living.runtime import LivingRuntime
 from cq.data.living.server import LivingWSServer
-from cq.data.utils.logger_utils import setup_logger
+from cq.data.logger import configure_logging
 
 living_app = typer.Typer(
     help="Living 实时行情数据服务命令组",
@@ -105,13 +105,13 @@ def run_cmd(
     """
     resolved_config = _resolve_living_config_path(config)
     cfg = load_living_config(resolved_config)
-    resolved_log_dir = cfg.log.dir or settings.log_dir
-    resolved_log_level = (cfg.log.level or settings.log_level).upper()
+    resolved_log_dir = cfg.logs.dir
+    resolved_log_level = cfg.logs.level
     resolved_storage_enabled = cfg.storage.enabled
     resolved_data_dir = cfg.storage.dir or settings.data_dir
     settings.log_dir = resolved_log_dir
     settings.log_level = resolved_log_level
-    setup_logger(log_level=resolved_log_level, log_dir=resolved_log_dir, log_file_prefix="living")
+    configure_logging(service="living", logs=cfg.logs, broadcaster=True)
 
     active_streams = [s for s in cfg.streams if stream is None or s.table == stream or s.name == stream]
     active_events = [e for e in cfg.events if stream is None or e.table == stream or e.name == stream]

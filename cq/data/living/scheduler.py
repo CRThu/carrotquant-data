@@ -14,7 +14,9 @@ from datetime import datetime, timedelta
 from typing import Awaitable, Callable, List, Optional, Protocol
 from zoneinfo import ZoneInfo
 
-from loguru import logger
+from cq.data.logger import get_logger
+
+logger = get_logger(__name__)
 
 from cq.data.living.calendar.service import TradeCalendarService
 from cq.data.living.utils import should_refresh_daily_cache

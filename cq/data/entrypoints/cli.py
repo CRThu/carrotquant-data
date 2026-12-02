@@ -5,6 +5,7 @@ cqdata 终端命令行控制台主入口 (Typer CLI)。
 集成数据同步 (sync)、服务启动 (serve)、交互向导 (wizard)、表探索 (tables) 与信息探查 (info)。
 """
 
+import os
 import sys
 import threading
 import webbrowser
@@ -29,7 +30,7 @@ from cq.data.entrypoints.python_api import (
 from cq.data.provider.tdx_downloader import download_and_extract as tdx_download_and_extract
 from cq.data.service.metadata_manager import MetadataManager
 from cq.data.service.wizard import start_wizard as run_wizard
-from cq.data.utils.logger_utils import setup_logger
+from cq.data.logger import configure_logging
 
 
 app = typer.Typer(
@@ -65,7 +66,7 @@ def sync_cmd(
     table_list = [t.strip() for t in tables.split(",") if t.strip()]
     format_list = [f.strip() for f in formats.split(",") if f.strip()]
 
-    setup_logger(log_level=settings.log_level, log_dir=settings.log_dir, log_file_prefix="cli_sync")
+    configure_logging(service="sync", logs=settings.logs, broadcaster=False)
 
     api_sync(
         table_ids=table_list,
@@ -93,8 +94,9 @@ def server_cmd(
     """
 
     if config:
+        os.environ["CQDATA_CONFIG"] = str(Path(config).resolve())
         settings.configure(config)
-    setup_logger(log_level=settings.log_level, log_dir=settings.log_dir, log_file_prefix="server")
+    configure_logging(service="server", logs=settings.logs, broadcaster=True)
 
     if open_browser:
         display_host = "localhost" if host in ("0.0.0.0", "127.0.0.1") else host

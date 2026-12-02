@@ -11,7 +11,9 @@ import math
 from datetime import datetime
 from typing import Any, Callable
 
-from loguru import logger
+from cq.data.logger import get_logger
+
+logger = get_logger(__name__)
 
 from cq.data.provider.em_utils import em_datacenter, em_push2
 

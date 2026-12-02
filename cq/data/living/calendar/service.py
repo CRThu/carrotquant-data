@@ -16,7 +16,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Union
 from zoneinfo import ZoneInfo
 
-from loguru import logger
+from cq.data.logger import get_logger
+
+logger = get_logger(__name__)
 
 from cq.data.living.calendar.base import BaseCalendarSource
 from cq.data.living.calendar.sources import CalendarSourceRegistry

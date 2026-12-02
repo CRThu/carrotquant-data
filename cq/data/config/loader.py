@@ -67,11 +67,20 @@ def load_yaml_with_env(
 
 
 def unwrap_config_section(raw: Dict[str, Any], section: str) -> Dict[str, Any]:
-    """从统一配置字典中提取指定子配置段（如 'offline' / 'living'），未单独覆写时继承顶层 root。"""
+    """从统一配置字典中提取指定子配置段（如 'offline' / 'living'），未单独覆写时继承顶层 root 与 logs。"""
     if section in raw and isinstance(raw[section], dict):
         payload = dict(raw[section])
         if "root" not in payload and raw.get("root") is not None:
             payload["root"] = raw["root"]
+        top_logs = raw.get("logs")
+        if isinstance(top_logs, dict):
+            sec_logs = payload.get("logs")
+            if isinstance(sec_logs, dict):
+                merged_logs = dict(top_logs)
+                merged_logs.update(sec_logs)
+                payload["logs"] = merged_logs
+            elif "logs" not in payload:
+                payload["logs"] = dict(top_logs)
         return payload
     return dict(raw)
 

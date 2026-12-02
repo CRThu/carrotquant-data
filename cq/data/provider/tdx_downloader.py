@@ -9,7 +9,9 @@ import tempfile
 import zipfile
 from pathlib import Path
 from urllib.request import urlretrieve
-from loguru import logger
+from cq.data.logger import get_logger
+
+logger = get_logger(__name__)
 from cq.data.service.sync_tracker import sync_tracker
 
 # 通达信官方日线行情包下载 URL

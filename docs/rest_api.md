@@ -60,7 +60,9 @@ FastAPI 路由对于包含 Polars DataFrame 切片处理与磁盘文件 IO 的�
 | | `/tasks` | `GET` | 获取当前正在后台运行的同步任务列表 |
 | | `/sync/status` | `GET` | 获取全局同步任务精准进度、百分比与处理 Symbol 字典 |
 | | `/sync/stream` | `GET` | **【SSE】** Server-Sent Events 任务同步进度与状态实时主动推流通道 |
-| | `/logs/stream` | `GET` | **【SSE】** Server-Sent Events 全局 Loguru 系统与数据引擎日志实时推送流 |
+| | `/logs` | `GET` | 查询历史日志（支持 `memory`/`file` 来源、过滤与大文件尾部分页） |
+| | `/logs/stream` | `GET` | **【SSE】** Server-Sent Events 全局系统与数据引擎日志实时推送流 |
+| | `/logs/ws` | `WS` | **【WebSocket】** 实时日志订阅与动态过滤端点 |
 | **通达信工具** | `/tdx/check` | `GET` | 检查本地通达信 `vipdoc` 目录有效性与包含的代码数量 |
 | | `/tdx/download` | `POST` | 后台从通达信官方服务器下载 `hsjday.zip` 日线包并自动解压部署 |
 | **文件系统探查** | `/filesystem/list` | `GET` | 通用本地文件/目录列表探查 API（为 Web 端文件浏览器 Modal 提供支持） |
@@ -621,16 +623,23 @@ data: {"type": "progress", "item": {"table_id": "ashare.kline.1d.raw.baostock", 
 
 ---
 
-### 3.17 实时系统日志推流 (`GET /api/v1/logs/stream`)
+### 3.17 系统日志查询与实时推流 (`GET /api/v1/logs`、`GET /api/v1/logs/stream`、`WS /api/v1/logs/ws`)
 
-基于 **Server-Sent Events (SSE)** 的 Loguru 引擎全局日志实时推送通道：
-- **历史回放**：连接建立时自动向客户端下发最近的内存历史日志（最多 1000 条）；
-- **实时广播**：后续所有数据引擎、存储落盘与系统运行日志实时推流；
-- **防代理缓冲**：注入 `Content-Encoding: identity`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`。
+统一日志系统提供三种获取通道，均支持按 `level`（最低级别）、`service`（`server` / `sync` / `living`）、`tag`（可选子标签，如 `ws`）、`keyword` 过滤，并对超长日志消息（默认 8192 字符，可通过 `logs.max_message_chars` 或 `max_chars` 配置）做安全截断保护：
 
-#### SSE 推送数据帧示例
-```http
-data: {"timestamp": "2026-09-05 20:00:00.123", "level": "INFO", "name": "SyncManager", "line": 158, "message": "Starting batch sync for ashare.kline.1d.raw.baostock"}
+1. **REST 历史查询 (`GET /api/v1/logs`)**：
+   - `source`: `"memory"`（内存环形缓冲，默认）或 `"file"`（磁盘 `{service}.log` 尾部逆向分块读取，4 MB 扫描窗口保护大文件内存）；
+   - `limit` (`1..500`, 默认 `100`)、`offset` (`file` 模式逆向分页)、`before_id` (`memory` 模式游标分页)、`max_chars` (`file` 模式单条最大字符数，`0` 表示不截断，默认沿用 `logs.max_message_chars`)。
+2. **SSE 实时推流 (`GET /api/v1/logs/stream`)**：
+   - 支持 `history` (`0..500`, 默认 `100`)、`level`、`service`、`tag`、`keyword`；
+   - 注入 `Content-Encoding: identity`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`。
+3. **WebSocket 实时订阅 (`WS /api/v1/logs/ws`)**：
+   - 建连推送 `{"type": "history", "items": [...], "has_more": bool}`，随后推送 `{"type": "log", "data": {...}}`；
+   - 支持客户端发送 `{"op": "filter", "level": ..., "service": ..., "tag": ..., "keyword": ...}` 动态调整过滤条件与 `{"op": "ping"}`。
+
+#### 日志数据帧示例
+```json
+{"id": 12, "timestamp": "2026-12-02 16:30:00.123", "level": "INFO", "logger": "cq.data.service.sync_manager:sync:61", "service": "server", "tag": null, "message": "Starting batch sync for ashare.kline.1d.raw.baostock"}
 ```
 
 ---

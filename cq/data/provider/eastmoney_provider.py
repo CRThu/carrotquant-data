@@ -32,7 +32,9 @@ from datetime import datetime
 from typing import Any
 
 import polars as pl
-from loguru import logger
+from cq.data.logger import get_logger
+
+logger = get_logger(__name__)
 
 from cq.data.provider.base import BaseProvider
 from cq.data.provider.provider_manager import ProviderManager, register_provider, register_table

@@ -10,7 +10,9 @@ import json
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional, Tuple
 
-from loguru import logger
+from cq.data.logger import get_logger
+
+logger = get_logger(__name__)
 
 _VALID_HIVE_PARTITIONS = frozenset({"day", "month", "year"})
 

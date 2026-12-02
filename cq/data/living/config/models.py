@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from cq.data.config.loader import load_yaml_with_env, rebase_path, unwrap_config_section
+from cq.data.config.models import LogsConfig
 from cq.data.living.utils import parse_update_at
 
 
@@ -314,28 +315,6 @@ class TimeseriesConfig(_ScheduledTableConfig):
     update_at: str = Field(default="15:05", description="每日盘后定时拉取时间 (HH:MM)")
 
 
-class LogConfig(BaseModel):
-    """Living 守护服务日志落盘配置"""
-    dir: Optional[str] = Field(default=None, description="日志持久化落盘目录 (None 时沿用全局 settings.log_dir)")
-    level: Optional[str] = Field(default=None, description="日志输出级别 (None 时沿用全局 settings.log_level)")
-
-    @field_validator("dir")
-    @classmethod
-    def normalize_dir(cls, value: Optional[str]) -> Optional[str]:
-        if value is None:
-            return None
-        cleaned = str(value).strip()
-        return cleaned or None
-
-    @field_validator("level")
-    @classmethod
-    def normalize_level(cls, value: Optional[str]) -> Optional[str]:
-        if value is None:
-            return None
-        cleaned = str(value).strip().upper()
-        return cleaned or None
-
-
 class StorageConfig(BaseModel):
     """Living 实时数据持久化落盘配置"""
     enabled: bool = Field(default=True, description="是否启用实时流数据持久化落盘")
@@ -440,7 +419,7 @@ class LivingConfig(BaseModel):
     """Living 守护服务全局配置聚合根"""
     root: str = Field(default=".", description="Living 运行时基准根目录 (默认当前工作目录 cwd)")
     server: ServerConfig = Field(default_factory=ServerConfig, description="WebSocket 服务监听与鉴权配置")
-    log: LogConfig = Field(default_factory=LogConfig, description="日志落盘配置")
+    logs: LogsConfig = Field(default_factory=LogsConfig, description="统一日志落盘配置")
     storage: StorageConfig = Field(default_factory=StorageConfig, description="数据持久化落盘配置")
     calendars: Dict[str, CalendarConfig] = Field(
         default_factory=lambda: {"cn_stock": CalendarConfig()},
@@ -516,7 +495,7 @@ class LivingConfig(BaseModel):
             return self
 
         self.storage.dir = rebase_path(self.storage.dir, cleaned, "data/living")
-        self.log.dir = rebase_path(self.log.dir, cleaned, "logs/living")
+        self.logs.dir = rebase_path(self.logs.dir, cleaned, "logs") or self.logs.dir
         self._resolve_file_paths(cleaned)
         return self
 

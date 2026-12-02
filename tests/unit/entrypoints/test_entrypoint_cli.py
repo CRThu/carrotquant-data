@@ -33,7 +33,7 @@ def isolated_settings(tmp_path):
 def test_sync_cmd_routes_args_and_tdx_kwargs(isolated_settings):
     """验证 sync 命令核心任务参数解析与转发。"""
     with (
-        patch("cq.data.entrypoints.cli.setup_logger") as mock_logger,
+        patch("cq.data.entrypoints.cli.configure_logging") as mock_logger,
         patch("cq.data.entrypoints.cli.api_sync") as mock_sync,
     ):
         result = runner.invoke(
@@ -53,9 +53,9 @@ def test_sync_cmd_routes_args_and_tdx_kwargs(isolated_settings):
 
     assert result.exit_code == 0
     mock_logger.assert_called_once_with(
-        log_level=settings.log_level,
-        log_dir=settings.log_dir,
-        log_file_prefix="cli_sync",
+        service="sync",
+        logs=settings.logs,
+        broadcaster=False,
     )
     mock_sync.assert_called_once_with(
         table_ids=["ashare.kline.1d.raw.tdx", "aindex.kline.1d.raw.baostock"],
@@ -73,7 +73,7 @@ def test_sync_cmd_routes_args_and_tdx_kwargs(isolated_settings):
 def test_sync_cmd_non_tdx_has_empty_provider_kwargs(isolated_settings):
     """非 TDX 表同步不应注入 TDX 专属 provider_kwargs。"""
     with (
-        patch("cq.data.entrypoints.cli.setup_logger"),
+        patch("cq.data.entrypoints.cli.configure_logging"),
         patch("cq.data.entrypoints.cli.api_sync") as mock_sync,
     ):
         result = runner.invoke(
@@ -93,7 +93,7 @@ def test_sync_cmd_accepts_explicit_config(isolated_settings):
 
     with (
         patch.object(settings, "configure") as mock_configure,
-        patch("cq.data.entrypoints.cli.setup_logger"),
+        patch("cq.data.entrypoints.cli.configure_logging"),
         patch("cq.data.entrypoints.cli.api_sync"),
     ):
         result = runner.invoke(
@@ -113,7 +113,7 @@ def test_server_cmd_configures_and_starts_uvicorn_with_browser(isolated_settings
     timer_mock = MagicMock()
     with (
         patch.object(settings, "configure") as mock_configure,
-        patch("cq.data.entrypoints.cli.setup_logger") as mock_logger,
+        patch("cq.data.entrypoints.cli.configure_logging") as mock_logger,
         patch("cq.data.entrypoints.cli.threading.Timer", return_value=timer_mock) as mock_timer,
         patch("cq.data.entrypoints.cli.uvicorn.run") as mock_uvicorn,
     ):
@@ -132,9 +132,9 @@ def test_server_cmd_configures_and_starts_uvicorn_with_browser(isolated_settings
     assert result.exit_code == 0
     mock_configure.assert_called_once_with(str(cfg_path))
     mock_logger.assert_called_once_with(
-        log_level=settings.log_level,
-        log_dir=settings.log_dir,
-        log_file_prefix="server",
+        service="server",
+        logs=settings.logs,
+        broadcaster=True,
     )
     mock_timer.assert_called_once()
     timer_mock.start.assert_called_once()

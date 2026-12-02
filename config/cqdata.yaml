@@ -3,6 +3,19 @@
 # ==============================================================================
 root: "."
 
+# 全局统一日志配置（offline 与 living 共享，按服务名落盘至 logs/sync.log, logs/server.log, logs/living.log）
+logs:
+  dir: "logs"
+  level: "INFO"
+  console: true
+  file: true
+  max_size_mb: 50
+  rotate_daily: true
+  compress: true
+  retention_days: null        # null 表示永久保留不清理
+  max_message_chars: 8192     # 内存广播与接口单条日志最大字符数；0 表示不截断
+  buffered: true              # true: 后台合批刷盘; false: 逐条立即 flush
+
 offline:
   storage:
     dir: "data/offline"
@@ -10,22 +23,13 @@ offline:
   mounts:
     - "data/living"
 
-  log:
-    dir: "logs/offline"
-    level: "INFO"
-
 living:
   # WebSocket 实时服务配置 (CarrotQuant Realtime Protocol v1 - Pure WS)
   server:
     ws: "ws://127.0.0.1:8765/ws"
     # token: null                   # 可选鉴权令牌 (Header Authorization: Bearer <token> 或 ?token=<token>)
 
-  # 日志落盘配置 (默认落盘至 logs/living；设为 null 则沿用 settings.log_dir；CLI --log-dir 优先)
-  log:
-    dir: "logs/living"
-    level: "INFO"
-
-  # 数据持久化落盘配置 (默认落盘至 data/living；设为 null 则沿用全局 settings.data_dir)
+  # 数据持久化落盘配置 (默认落盘至 data/living)
   storage:
     enabled: true
     dir: "data/living"

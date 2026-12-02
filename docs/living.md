@@ -56,9 +56,9 @@ living:
     ws: "ws://127.0.0.1:8765/ws"
     # token: null                   # 可选鉴权令牌 (Header Authorization: Bearer <token> 或 ?token=<token>)
 
-  # 日志落盘配置 (默认落盘至 logs/living；设为 null 则沿用 settings.log_dir)
-  log:
-    dir: "logs/living"
+  # 统一日志配置 (默认继承顶层 logs)
+  logs:
+    dir: "logs"
     level: "INFO"
 
   # 数据持久化落盘配置 (默认落盘至 data/living；设为 null 则沿用全局 settings.data_dir)
@@ -214,8 +214,7 @@ living:
 | `living.root` | `string` | `"."` | 运行时基准根目录（默认继承顶层 `root`，支持 YAML `${VAR:-default}` 插值，所有相对路径均基于此目录解析）。 |
 | `living.server.ws` | `string` | `"ws://127.0.0.1:8765/ws"` | WebSocket 服务完整地址（自动解析 `host`、`port`、`ws_path`）。 |
 | `living.server.token` | `string \| null` | `null` | 可选握手鉴权令牌（支持 `Authorization: Bearer <token>` 或 `?token=<token>`）。 |
-| `living.log.dir` | `string \| null` | `null` | 日志落盘目录（`null` 时沿用 `settings.log_dir`；`config/cqdata.yaml` 默认显式设为 `"logs/living"`）。 |
-| `living.log.level` | `string \| null` | `null` | 日志输出级别（`INFO`/`DEBUG`/`WARNING`/`ERROR`，`null` 时沿用 `settings.log_level`；`config/cqdata.yaml` 默认设为 `"INFO"`）。 |
+| `living.logs` | `LogsConfig` | 继承顶层 `logs` | 统一日志落盘配置（`dir` 默认 `"logs"`，`level` 默认 `"INFO"`，支持 `console`/`file`/`max_size_mb`/`rotate_daily`/`compress`/`retention_days`）。 |
 | `living.storage.enabled` | `bool` | `true` | 是否启用实时流与定时表的 Parquet 持久化落盘。 |
 | `living.storage.dir` | `string \| null` | `null` | 数据持久化根目录（`null` 时沿用 `settings.data_dir`；`config/cqdata.yaml` 默认显式设为 `"data/living"`）。 |
 | `living.calendars` | `dict` | `{"cn_stock": ...}` | 市场交易日历定义库（统筹交易日历与交易时段）。 |

@@ -666,14 +666,15 @@ cq.data.configure("./config/cqdata.yaml")
   ```yaml
   root: "."
 
+  logs:
+    dir: "logs"
+    level: "INFO"
+
   offline:
     storage:
       dir: "data/offline"
     mounts:
       - "data/living"
-    log:
-      dir: "logs/offline"
-      level: "INFO"
   ```
 
 - **参数说明 (Args)**:
@@ -699,7 +700,7 @@ cq.data.settings.log_level = "DEBUG"
 
 - **常用属性 (Attributes)**:
   - `data_dir` (`str`): 本地持久化数据存储根目录 (默认 `"data/offline"`)。
-  - `log_dir` (`str`): 日志存放目录 (默认 `"logs/offline"`)。
+  - `log_dir` (`str`): 日志存放目录 (默认 `"logs"`)。
   - `log_level` (`str`): 控制台与文件日志输出级别 (默认 `"INFO"`)。
   - `mounts` (`list[str]`): 只读挂载的外部标准化数据根目录列表。
   - `plugins` (`list[str]`): 动态加载的外部 Provider 插件模块/文件路径列表。

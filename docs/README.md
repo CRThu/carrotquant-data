@@ -11,7 +11,7 @@
 | **定位** | 历史 K 线、复权因子、龙虎榜、板块成分股批量同步与切片读取 | 盘中高频快照采集、多源顺位容错、盘后原子归档与 WS 广播 |
 | **配置文件** | 统一 `cqdata.yaml` (`CQDATA_CONFIG`，`offline:` 段) | 统一 `cqdata.yaml` (`CQDATA_CONFIG`，`living:` 段) |
 | **存储目录** | `data/offline/{table_id}.{parquet\|csv}/` + 只读 `mounts` | `data/living/{table_id}/`（盘中 `.staging/` 微批，盘后归档 `data.parquet`） |
-| **日志目录** | `logs/offline/` | `logs/living/` |
+| **日志目录** | `logs/`（`sync.log` / `server.log`） | `logs/`（`living.log`） |
 | **主要入口** | `cqdata sync/server/wizard/tables/sources/info/tdx/metadata`<br/>Python SDK (`cq.data.*`) · REST API (`/api/v1/*`) | `cqdata living run/probe/status`<br/>WebSocket 网关 (`ws://127.0.0.1:8765/ws`) |
 
 ---

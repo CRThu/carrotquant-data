@@ -10,7 +10,9 @@
 """
 
 import pytest
-from loguru import logger
+from cq.data.logger import get_logger
+
+logger = get_logger(__name__)
 
 from cq.data.provider.eastmoney_provider import EastMoneyProvider
 

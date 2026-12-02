@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Union
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from cq.data.config.loader import rebase_path, unwrap_config_section
+from cq.data.logger import normalize_level_name
 
 
 class OfflineStorageConfig(BaseModel):
@@ -20,17 +21,40 @@ class OfflineStorageConfig(BaseModel):
     dir: str = Field(default="data/offline", description="离线主数据存储根目录")
 
 
-class OfflineLogConfig(BaseModel):
-    """离线日志配置"""
+class LogsConfig(BaseModel):
+    """全局统一日志配置（Offline 与 Living 共享 SSOT）。"""
 
-    dir: str = Field(default="logs/offline", description="日志输出目录")
+    dir: str = Field(default="logs", description="统一日志输出根目录")
     level: str = Field(default="INFO", description="日志输出级别")
+    console: bool = Field(default=True, description="是否输出到控制台")
+    file: bool = Field(default=True, description="是否写入日志文件")
+    max_size_mb: int = Field(default=50, ge=0, description="单日志文件大小上限 (MB)，0 表示不按大小切分")
+    rotate_daily: bool = Field(default=True, description="是否按天自动归档")
+    compress: bool = Field(default=True, description="归档旧日志是否自动 gzip 压缩")
+    retention_days: Optional[int] = Field(
+        default=None,
+        description="归档保留天数；None 或 <= 0 表示永久保留不清理",
+    )
+    max_message_chars: int = Field(
+        default=8192,
+        ge=0,
+        description="内存广播与接口单条日志最大字符数；0 表示不截断",
+    )
+    buffered: bool = Field(
+        default=True,
+        description="后台写盘是否启用 Queue-Drain 合批刷盘（false 时严格逐条 flush）",
+    )
+
+    @field_validator("dir")
+    @classmethod
+    def normalize_dir(cls, value: Optional[str]) -> str:
+        cleaned = str(value or "").strip()
+        return cleaned or "logs"
 
     @field_validator("level")
     @classmethod
     def normalize_level(cls, value: str) -> str:
-        cleaned = str(value).strip().upper()
-        return cleaned or "INFO"
+        return normalize_level_name(value, default="INFO")
 
 
 class OfflineConfig(BaseModel):
@@ -38,7 +62,7 @@ class OfflineConfig(BaseModel):
 
     root: str = Field(default=".", description="相对路径解析基准根目录")
     storage: OfflineStorageConfig = Field(default_factory=OfflineStorageConfig)
-    log: OfflineLogConfig = Field(default_factory=OfflineLogConfig)
+    logs: LogsConfig = Field(default_factory=LogsConfig)
     providers: Dict[str, Dict[str, Any]] = Field(
         default_factory=dict,
         description="各数据源驱动连接、限流与重试参数配置",
@@ -65,21 +89,7 @@ class OfflineConfig(BaseModel):
     def unwrap_and_normalize(cls, data: Any) -> Any:
         if not isinstance(data, dict):
             return data
-        payload = unwrap_config_section(data, "offline")
-
-        # 兼容扁平写法 (data_dir / log_dir / log_level) 自动归位到结构化节点
-        if "data_dir" in payload:
-            storage = dict(payload.get("storage") or {})
-            storage.setdefault("dir", str(payload.pop("data_dir")))
-            payload["storage"] = storage
-        if "log_dir" in payload or "log_level" in payload:
-            log = dict(payload.get("log") or {})
-            if "log_dir" in payload:
-                log.setdefault("dir", str(payload.pop("log_dir")))
-            if "log_level" in payload:
-                log.setdefault("level", str(payload.pop("log_level")))
-            payload["log"] = log
-        return payload
+        return unwrap_config_section(data, "offline")
 
     @model_validator(mode="after")
     def resolve_paths(self) -> "OfflineConfig":
@@ -95,7 +105,7 @@ class OfflineConfig(BaseModel):
             return self
 
         self.storage.dir = rebase_path(self.storage.dir, cleaned, "data/offline") or self.storage.dir
-        self.log.dir = rebase_path(self.log.dir, cleaned, "logs/offline") or self.log.dir
+        self.logs.dir = rebase_path(self.logs.dir, cleaned, "logs") or self.logs.dir
         self.mounts = [rebase_path(m, cleaned) or m for m in self.mounts]
         rebased_plugins: List[str] = []
         for plugin in self.plugins:

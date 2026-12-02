@@ -10,7 +10,9 @@ from pathlib import Path
 from typing import Any, List, Optional, Tuple, Dict
 
 import polars as pl
-from loguru import logger
+from cq.data.logger import get_logger
+
+logger = get_logger(__name__)
 from tenacity import (
     Retrying,
     stop_after_attempt,

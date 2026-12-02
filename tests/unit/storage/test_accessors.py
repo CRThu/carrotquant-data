@@ -166,7 +166,7 @@ def test_unsupported_table_id_error():
 def test_configure_from_yaml(tmp_path):
     """测试 cq.data.configure 指定配置文件路径加载并更新存储根目录"""
     custom_yaml = tmp_path / "custom_config.yaml"
-    custom_yaml.write_text("data_dir: '/custom/storage'\n", encoding="utf-8")
+    custom_yaml.write_text("offline:\n  storage:\n    dir: '/custom/storage'\n", encoding="utf-8")
 
     settings = cq.data.configure(custom_yaml)
     assert settings.data_dir == "/custom/storage"

@@ -16,11 +16,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Union
 
 from dotenv import load_dotenv
-from loguru import logger
 
 from cq.data.config.loader import load_yaml_with_env
-from cq.data.config.models import OfflineConfig
-from cq.data.utils.logger_utils import setup_logger
+from cq.data.config.models import LogsConfig, OfflineConfig
+from cq.data.logger import get_logger
+
+logger = get_logger(__name__)
 
 _LOADED_PLUGINS: set[str] = set()
 
@@ -64,14 +65,34 @@ class Settings:
     def _sync_attrs_from_config(self) -> None:
         """将 OfflineConfig 核心字段同步为实例属性，兼容 unittest.mock.patch 等直接属性操作。"""
         self.data_dir: str = self._config.storage.dir
-        self.log_dir: str = self._config.log.dir
-        self.log_level: str = self._config.log.level
         self.plugins: List[str] = list(self._config.plugins)
         self.mounts: List[str] = list(self._config.mounts)
 
     @property
+    def log_dir(self) -> str:
+        return self._config.logs.dir
+
+    @log_dir.setter
+    def log_dir(self, value: str) -> None:
+        self._config.logs.dir = str(value).strip() or "logs"
+
+    @property
+    def log_level(self) -> str:
+        return self._config.logs.level
+
+    @log_level.setter
+    def log_level(self, value: str) -> None:
+        from cq.data.logger import normalize_level_name
+
+        self._config.logs.level = normalize_level_name(value, default="INFO")
+
+    @property
     def config(self) -> OfflineConfig:
         return self._config
+
+    @property
+    def logs(self) -> LogsConfig:
+        return self._config.logs
 
     @property
     def providers(self) -> Dict[str, Dict[str, Any]]:
@@ -109,17 +130,9 @@ class Settings:
         return self
 
     def configure(self, config_path: Union[str, Path]) -> "Settings":
-        """从指定 YAML 配置文件加载全局参数并刷新日志句柄。"""
+        """从指定 YAML 配置文件加载全局参数（不隐式创建日志文件或接管宿主控制台）。"""
         self.load_from_file(config_path)
-        self._refresh_logger()
         return self
-
-    def _refresh_logger(self) -> None:
-        """配置变更后安全刷新 loggerHandler。"""
-        try:
-            setup_logger(log_level=self.log_level, log_dir=self.log_dir)
-        except Exception as exc:
-            logger.debug(f"[Config] 刷新日志句柄失败: {exc}")
 
 
 # 全局 Settings 单例实例

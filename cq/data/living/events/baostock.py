@@ -6,7 +6,9 @@ import asyncio
 from typing import Any, Dict, List, Optional, Tuple
 
 import baostock as bs
-from loguru import logger
+from cq.data.logger import get_logger
+
+logger = get_logger(__name__)
 
 from cq.data.living.events.registry import register_event_source
 from cq.data.living.model import TableFetchResult

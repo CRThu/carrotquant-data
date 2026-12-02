@@ -17,7 +17,9 @@ from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from curl_cffi.requests import AsyncSession
-from loguru import logger
+from cq.data.logger import get_logger
+
+logger = get_logger(__name__)
 
 
 class AsyncHttpSessionMixin:

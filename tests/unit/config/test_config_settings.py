@@ -11,11 +11,11 @@ from cq.data.service.sync_manager import SyncManager
 
 
 def test_settings_default_fallback(monkeypatch):
-    """测试无任何配置或环境变量时全自动回退至默认 'data/offline' 与 'logs/offline'"""
+    """测试无任何配置或环境变量时全自动回退至默认 'data/offline' 与 'logs'"""
     monkeypatch.delenv("CQDATA_CONFIG", raising=False)
     s = Settings()
     assert s.data_dir == "data/offline"
-    assert s.log_dir == "logs/offline"
+    assert s.log_dir == "logs"
     assert s.log_level == "INFO"
     assert s.mounts == []
     assert s.plugins == []
@@ -27,13 +27,13 @@ def test_settings_yaml_env_interpolation_and_root(tmp_path, monkeypatch):
     custom_yaml = tmp_path / "offline.yaml"
     custom_yaml.write_text(
         f"""
+root: "${{TEST_OFFLINE_ROOT:-{root_dir.as_posix()}}}"
+logs:
+  dir: "logs"
+  level: "${{TEST_LOG_LEVEL:-DEBUG}}"
 offline:
-  root: "${{TEST_OFFLINE_ROOT:-{root_dir.as_posix()}}}"
   storage:
     dir: "data/offline"
-  log:
-    dir: "logs/offline"
-    level: "${{TEST_LOG_LEVEL:-DEBUG}}"
   providers:
     eastmoney:
       min_interval: 1.5
@@ -49,7 +49,7 @@ offline:
     s = Settings()
 
     assert Path(s.data_dir) == root_dir / "data/offline"
-    assert Path(s.log_dir) == root_dir / "logs/offline"
+    assert Path(s.log_dir) == root_dir / "logs"
     assert s.log_level == "DEBUG"
     assert [Path(m) for m in s.mounts] == [root_dir / "external_mount"]
     assert s.get_provider_config("eastmoney") == {
@@ -81,7 +81,7 @@ offline:
 def test_cqdata_configure_from_file_and_property_assignment(tmp_path):
     """测试通过 cq.data.configure 显式加载与 settings 属性透传"""
     config_file = tmp_path / "test_cfg.yaml"
-    config_file.write_text("data_dir: '/path/from/yaml'\n", encoding="utf-8")
+    config_file.write_text("offline:\n  storage:\n    dir: '/path/from/yaml'\n", encoding="utf-8")
 
     cq.data.configure(config_file)
     assert cq.data.settings.data_dir == "/path/from/yaml"
@@ -206,20 +206,21 @@ def test_unified_config_shared_root_and_child_override(tmp_path, monkeypatch):
         f"""
 root: "{shared_root.as_posix()}"
 
+logs:
+  dir: "logs"
+  level: "WARNING"
+  max_size_mb: 80
+
 offline:
   storage:
     dir: "data/offline"
   mounts:
     - "data/living"
-  log:
-    dir: "logs/offline"
 
 living:
   storage:
     enabled: true
     dir: "data/living"
-  log:
-    dir: "logs/living"
   streams: []
 """,
         encoding="utf-8",
@@ -231,9 +232,12 @@ living:
 
     assert Path(s.data_dir) == shared_root / "data/offline"
     assert [Path(m) for m in s.mounts] == [shared_root / "data/living"]
-    assert Path(s.log_dir) == shared_root / "logs/offline"
+    assert Path(s.log_dir) == shared_root / "logs"
+    assert s.log_level == "WARNING"
+    assert s.logs.max_size_mb == 80
     assert Path(lc.storage.dir) == shared_root / "data/living"
-    assert Path(lc.log.dir) == shared_root / "logs/living"
+    assert Path(lc.logs.dir) == shared_root / "logs"
+    assert lc.logs.level == "WARNING"
 
     # 子段显式 root 优先于顶层 root
     override_yaml = tmp_path / "cqdata_override.yaml"

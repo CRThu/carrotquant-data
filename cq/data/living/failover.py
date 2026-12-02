@@ -11,7 +11,9 @@ import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Generic, List, Optional, Sequence, Tuple, TypeVar
 
-from loguru import logger
+from cq.data.logger import get_logger
+
+logger = get_logger(__name__)
 
 T = TypeVar("T")
 

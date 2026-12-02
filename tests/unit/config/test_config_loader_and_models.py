@@ -54,25 +54,26 @@ def test_offline_config_unwrap_flat_fields_and_apply_root(tmp_path):
     cfg = OfflineConfig.model_validate(
         {
             "root": "  ",
-            "data_dir": "custom_data",
-            "log_dir": "custom_logs",
-            "log_level": "debug",
+            "storage": {"dir": "custom_data"},
+            "logs": {"dir": "custom_logs", "level": "debug", "max_size_mb": 20, "retention_days": None},
             "plugins": ["my_pkg.plugin", "plugins/local_drv.py"],
             "mounts": ["ext_mount"],
         }
     )
     assert cfg.root == "."
     assert cfg.storage.dir == "custom_data"
-    assert cfg.log.dir == "custom_logs"
-    assert cfg.log.level == "DEBUG"
+    assert cfg.logs.dir == "custom_logs"
+    assert cfg.logs.level == "DEBUG"
+    assert cfg.logs.max_size_mb == 20
+    assert cfg.logs.retention_days is None
 
     # apply_root(".") 保持原样
     assert cfg.apply_root(".").storage.dir == "custom_data"
 
-    # apply_root(tmp_path) 仅对脚本路径插件/mounts/storage/log 做相对路径归位，包名保持不变
+    # apply_root(tmp_path) 仅对脚本路径插件/mounts/storage/logs 做相对路径归位，包名保持不变
     cfg.apply_root(tmp_path)
     assert Path(cfg.storage.dir) == tmp_path / "custom_data"
-    assert Path(cfg.log.dir) == tmp_path / "custom_logs"
+    assert Path(cfg.logs.dir) == tmp_path / "custom_logs"
     assert Path(cfg.mounts[0]) == tmp_path / "ext_mount"
     assert cfg.plugins[0] == "my_pkg.plugin"
     assert Path(cfg.plugins[1]) == tmp_path / "plugins/local_drv.py"

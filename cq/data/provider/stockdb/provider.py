@@ -4,7 +4,9 @@ import socket
 from datetime import datetime, timedelta
 from typing import Any, List, Dict, Optional, Set, Callable
 import polars as pl
-from loguru import logger
+from cq.data.logger import get_logger
+
+logger = get_logger(__name__)
 
 from cq.data.provider.base import BaseProvider
 from cq.data.provider.provider_manager import ProviderManager, register_provider, register_table

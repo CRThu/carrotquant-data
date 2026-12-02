@@ -5,7 +5,9 @@ import baostock as bs
 import polars as pl
 from datetime import datetime
 from typing import Any
-from loguru import logger
+from cq.data.logger import get_logger
+
+logger = get_logger(__name__)
 from tenacity import (
     retry,
     stop_after_attempt,
@@ -19,7 +21,7 @@ from cq.data.provider.data_cleaner import DataCleaner
 from cq.data.utils.time_utils import ts_to_str
 
 from cq.data.config import settings
-from cq.data.utils.logger_utils import SuppressOutput
+from cq.data.logger import SuppressOutput
 
 
 class BaostockCallError(RuntimeError):

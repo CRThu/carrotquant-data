@@ -139,8 +139,8 @@ def test_load_living_yaml(config_dir):
     assert cfg.server.ws_path == "/ws"
     assert cfg.server.token is None
     assert cfg.server.ws_url == "ws://127.0.0.1:8765/ws"
-    assert cfg.log.dir == "logs/living"
-    assert cfg.log.level == "INFO"
+    assert cfg.logs.dir == "logs"
+    assert cfg.logs.level == "INFO"
     assert cfg.storage.enabled is True
     assert cfg.storage.dir == "data/living"
     assert "cn_stock" in cfg.calendars
@@ -318,7 +318,7 @@ def test_living_root_resolution_and_precedence(config_dir, tmp_path, monkeypatch
     )
     cfg_env = load_living_config(interp_yaml)
     assert Path(cfg_env.storage.dir) == env_root / "data/living"
-    assert Path(cfg_env.log.dir) == env_root / "logs/living"
+    assert Path(cfg_env.logs.dir) == env_root / "logs"
     assert Path(cfg_env.calendars["cn_stock"].file) == env_root / "data/living/trade_calendar.json"
     assert Path(cfg_env.symbols["cn_ashare"].file) == env_root / "data/living/symbols_ashare.json"
     assert cfg_env.get_field("ashare.concept") is not None
@@ -331,8 +331,8 @@ def test_living_root_resolution_and_precedence(config_dir, tmp_path, monkeypatch
         f"""
 living:
   root: "."
-  log:
-    dir: "logs/living"
+  logs:
+    dir: "logs"
   storage:
     dir: "data/living"
   calendars:
@@ -344,7 +344,7 @@ living:
     )
     cfg_cli = load_living_config(custom_yaml, root=str(cli_root))
     assert Path(cfg_cli.storage.dir) == cli_root / "data/living"
-    assert Path(cfg_cli.log.dir) == cli_root / "logs/living"
+    assert Path(cfg_cli.logs.dir) == cli_root / "logs"
     assert Path(cfg_cli.calendars["cn_stock"].file) == abs_cal
 
     # 4. CLI status 支持 --config 与 CQDATA_CONFIG 环境变量

@@ -11,21 +11,29 @@ import json
 import asyncio
 import inspect
 import importlib.resources
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional, Union, Dict, Any
 import polars as pl
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Query, Request, Path as FastApiPath
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Query, Request, WebSocket, WebSocketDisconnect, Path as FastApiPath
 from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel
-from loguru import logger
 from cq.data.config import settings
 from cq.data.storage.metadata import load_metadata, resolve_table_root
-from cq.data.utils.logger_utils import log_broadcaster, setup_logger
+from cq.data.logger import (
+    configure_logging,
+    get_logger,
+    log_broadcaster,
+    log_manager,
+    read_log_file,
+)
+
+logger = get_logger(__name__)
 from cq.data import __version__
 from cq.data.entrypoints.python_api import (
     read,
@@ -68,10 +76,18 @@ class SPAStaticFiles(StaticFiles):
             raise ex
 
 
-# 初始化全系统 Loguru 日志，挂载 LogBroadcaster.sink 供 SSE 日志流使用
-setup_logger(log_level=settings.log_level, log_dir=settings.log_dir)
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    """在服务启动阶段按需初始化 server 日志与广播器，避免模块导入期产生副作用。"""
+    if not log_manager.broadcaster_enabled:
+        configure_logging(service="server", logs=settings.logs, broadcaster=True)
+    try:
+        yield
+    finally:
+        log_manager.flush()
 
-app = FastAPI(title="CarrotQuant.Data REST API", version=__version__)
+
+app = FastAPI(title="CarrotQuant.Data REST API", version=__version__, lifespan=_lifespan)
 
 # 挂载 CORS 跨域中间件与 GZip 压缩中间件
 app.add_middleware(
@@ -735,32 +751,108 @@ async def api_get_sync_status():
     }
 
 
-@app.get("/api/v1/logs/stream")
-async def api_logs_stream(request: Request):
+@app.get("/api/v1/logs")
+async def api_get_logs(
+    source: str = Query("memory", pattern="^(memory|file)$", description="日志来源: memory (内存缓冲) 或 file (磁盘尾部分页)"),
+    service: Optional[str] = Query(None, pattern=r"^[A-Za-z0-9_.-]+$", description="按服务过滤 (如 server, sync, living)"),
+    tag: Optional[str] = Query(None, max_length=64, description="按子标签过滤 (如 ws, ashare.snapshot)"),
+    level: Optional[str] = Query(None, description="最低日志级别过滤 (DEBUG, INFO, WARNING, ERROR, CRITICAL)"),
+    keyword: Optional[str] = Query(None, max_length=200, description="关键字过滤 (匹配 message 或 logger)"),
+    limit: int = Query(100, ge=1, le=500, description="单页最大返回条数 (上限 500)"),
+    offset: int = Query(0, ge=0, description="file 模式下的逆向偏移条数"),
+    before_id: Optional[int] = Query(None, description="memory 模式下的游标 ID (返回更早记录)"),
+    max_chars: Optional[int] = Query(None, ge=0, description="file 模式单条日志最大字符数；0 表示不截断，默认沿用配置"),
+):
     """
-    【SSE】Server-Sent Events 全局 Loguru 日志与任务进度实时推送流。
-    握手时自动补发最新 100 条历史 Log 上下文，随后增量流式推送系统与数据引擎日志。
+    【REST】查询历史日志（支持过滤、游标/尾部分页与大文件安全保护）。
+    """
+    if source == "file":
+        target_service = (service or "server").strip()
+        target_dir = log_manager.active_log_dir or settings.log_dir
+        effective_max_chars = max_chars if max_chars is not None else settings.logs.max_message_chars
+        try:
+            items, has_more, truncated = read_log_file(
+                target_dir,
+                service=target_service,
+                limit=limit,
+                offset=offset,
+                level=level,
+                tag=tag,
+                keyword=keyword,
+                max_message_chars=effective_max_chars,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "source": "file",
+            "service": target_service,
+            "items": items,
+            "count": len(items),
+            "has_more": has_more,
+            "truncated": truncated,
+        }
+
+    items, total, has_more = log_broadcaster.get_history(
+        limit=limit,
+        level=level,
+        service=service,
+        tag=tag,
+        keyword=keyword,
+        before_id=before_id,
+    )
+    return {
+        "source": "memory",
+        "items": items,
+        "count": len(items),
+        "total": total,
+        "has_more": has_more,
+        "truncated": False,
+    }
+
+
+@app.get("/api/v1/logs/stream")
+async def api_logs_stream(
+    request: Request,
+    history: int = Query(100, ge=0, le=500, description="建连时回放的历史条数上限"),
+    level: Optional[str] = Query(None, description="最低日志级别过滤"),
+    service: Optional[str] = Query(None, description="按服务过滤"),
+    tag: Optional[str] = Query(None, max_length=64, description="按子标签过滤"),
+    keyword: Optional[str] = Query(None, max_length=200, description="关键字过滤"),
+):
+    """
+    【SSE】Server-Sent Events 全局日志与任务进度实时推送流。
+    支持按 level / service / tag / keyword 过滤，并限制初始历史回放条数。
     """
     async def log_event_generator():
-        q = log_broadcaster.subscribe()
+        sub = log_broadcaster.subscribe(level=level, service=service, tag=tag, keyword=keyword)
         try:
-            # 1. 先推送历史 Buffer 缓存
-            history = log_broadcaster.get_history()
-            for entry in history:
-                yield f"data: {json.dumps(entry, ensure_ascii=False)}\n\n"
-            
-            # 2. 循环推送实时增量 Loguru 日志 (定期检查客户端断连状态，防止 TestClient / CI 卡死)
+            # 1. 先推送过滤后的有限历史缓存，记录已发最大 ID 以防订阅窗口重复推送
+            last_hist_id = 0
+            if history > 0:
+                hist_items, _, _ = log_broadcaster.get_history(
+                    limit=history,
+                    level=level,
+                    service=service,
+                    tag=tag,
+                    keyword=keyword,
+                )
+                for entry in hist_items:
+                    last_hist_id = max(last_hist_id, int(entry.get("id", 0)))
+                    yield f"data: {json.dumps(entry, ensure_ascii=False)}\n\n"
+
+            # 2. 循环推送实时增量日志 (定期检查客户端断连状态，防止 TestClient / CI 卡死)
             while not await request.is_disconnected():
                 try:
-                    # 1 秒超时以高频响应客户端断连检测
-                    entry = await asyncio.wait_for(q.get(), timeout=1.0)
+                    entry = await asyncio.wait_for(sub.queue.get(), timeout=1.0)
+                    if int(entry.get("id", 0)) <= last_hist_id:
+                        continue
                     yield f"data: {json.dumps(entry, ensure_ascii=False)}\n\n"
                 except asyncio.TimeoutError:
                     yield ": ping\n\n"
         except asyncio.CancelledError:
             pass
         finally:
-            log_broadcaster.unsubscribe(q)
+            log_broadcaster.unsubscribe(sub)
 
     headers = {
         "Content-Encoding": "identity",
@@ -769,6 +861,96 @@ async def api_logs_stream(request: Request):
         "Connection": "keep-alive",
     }
     return StreamingResponse(log_event_generator(), media_type="text/event-stream", headers=headers)
+
+
+@app.websocket("/api/v1/logs/ws")
+async def api_logs_ws(
+    websocket: WebSocket,
+    history: int = Query(100, ge=0, le=500),
+    level: Optional[str] = Query(None),
+    service: Optional[str] = Query(None),
+    tag: Optional[str] = Query(None, max_length=64),
+    keyword: Optional[str] = Query(None, max_length=200),
+):
+    """
+    【WebSocket】实时日志订阅端点。
+    建连后立即推送受限历史上下文，随后实时推送增量日志；支持客户端发送 filter / ping 控制帧。
+    """
+    await websocket.accept()
+    sub = log_broadcaster.subscribe(level=level, service=service, tag=tag, keyword=keyword)
+    outbound_queue: asyncio.Queue = asyncio.Queue()
+    last_hist_id = 0
+
+    async def _log_forwarder() -> None:
+        while True:
+            entry = await sub.queue.get()
+            if int(entry.get("id", 0)) <= last_hist_id:
+                continue
+            await outbound_queue.put({"type": "log", "data": entry})
+
+    async def _sender_loop() -> None:
+        while True:
+            payload = await outbound_queue.get()
+            await websocket.send_json(payload)
+
+    sender_task: Optional[asyncio.Task] = None
+    forwarder_task: Optional[asyncio.Task] = None
+    try:
+        if history > 0:
+            hist_items, _, has_more = log_broadcaster.get_history(
+                limit=history,
+                level=level,
+                service=service,
+                tag=tag,
+                keyword=keyword,
+            )
+            if hist_items:
+                last_hist_id = max(int(item.get("id", 0)) for item in hist_items)
+            await outbound_queue.put(
+                {"type": "history", "items": hist_items, "has_more": has_more}
+            )
+
+        sender_task = asyncio.create_task(_sender_loop())
+        forwarder_task = asyncio.create_task(_log_forwarder())
+        while True:
+            raw = await websocket.receive_text()
+            try:
+                msg = json.loads(raw)
+            except json.JSONDecodeError:
+                await outbound_queue.put({"type": "error", "message": "invalid json"})
+                continue
+            if not isinstance(msg, dict):
+                continue
+            op = msg.get("op")
+            if op == "ping":
+                await outbound_queue.put({"type": "pong"})
+            elif op == "filter":
+                sub.update_filter(
+                    level=msg.get("level"),
+                    service=msg.get("service"),
+                    tag=msg.get("tag"),
+                    keyword=msg.get("keyword"),
+                )
+                await outbound_queue.put(
+                    {
+                        "type": "ack",
+                        "op": "filter",
+                        "level": msg.get("level"),
+                        "service": msg.get("service"),
+                        "tag": msg.get("tag"),
+                        "keyword": msg.get("keyword"),
+                    }
+                )
+    except (WebSocketDisconnect, asyncio.CancelledError):
+        pass
+    finally:
+        for t in (forwarder_task, sender_task):
+            if t is not None and not t.done():
+                t.cancel()
+        tasks_to_gather = [t for t in (forwarder_task, sender_task) if t is not None]
+        if tasks_to_gather:
+            await asyncio.gather(*tasks_to_gather, return_exceptions=True)
+        log_broadcaster.unsubscribe(sub)
 
 
 @app.get("/api/v1/sync/stream")

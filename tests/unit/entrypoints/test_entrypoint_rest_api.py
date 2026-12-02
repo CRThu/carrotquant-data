@@ -261,23 +261,64 @@ def test_list_tables_detailed_known_tables():
     assert "ashare.inst_trade.eastmoney" in table_ids
 
 
-def test_log_broadcaster_and_stream():
-    """验证 LogBroadcaster 日志广播单例与 GET /api/v1/logs/stream SSE 端点"""
-    from cq.data.utils.logger_utils import log_broadcaster
+def test_log_broadcaster_and_stream(tmp_path):
+    """验证 LogBroadcaster、REST /api/v1/logs、SSE /api/v1/logs/stream 与 WS /api/v1/logs/ws"""
+    from cq.data.logger import log_broadcaster, log_manager
     from fastapi.responses import StreamingResponse
 
+    log_broadcaster.clear_history()
     dummy_log = {
         "timestamp": "2026-08-11 22:50:00.000",
         "level": "INFO",
-        "name": "test_module",
-        "line": 42,
+        "logger": "cq.data.test_module",
+        "service": "server",
         "message": "Unit test broadcast message",
     }
-    log_broadcaster.history.append(dummy_log)
+    log_broadcaster.publish(dummy_log)
 
-    # 验证 get_history 能查到
-    history = log_broadcaster.get_history()
-    assert dummy_log in history
+    # 验证 get_history 能查到与过滤
+    history, total, has_more = log_broadcaster.get_history(level="INFO", service="server", keyword="broadcast")
+    assert total == 1
+    assert has_more is False
+    assert history[0]["message"] == "Unit test broadcast message"
+
+    # 测试 GET /api/v1/logs (memory 模式 + 过滤)
+    resp_rest = client.get("/api/v1/logs", params={"source": "memory", "level": "INFO", "keyword": "broadcast"})
+    assert resp_rest.status_code == 200
+    payload = resp_rest.json()
+    assert payload["count"] == 1
+    assert payload["items"][0]["message"] == "Unit test broadcast message"
+
+    # 测试 GET /api/v1/logs (file 模式尾部分页读取)
+    log_file = tmp_path / "server.log"
+    log_file.write_text(
+        "2026-08-11 22:50:00.000 | INFO     | server | cq.data.test:fn:1 - first file line\n"
+        "2026-08-11 22:50:01.000 | ERROR    | server:api | cq.data.test:fn:2 - boom error line\n",
+        encoding="utf-8",
+    )
+    with patch.object(log_manager, "_active_log_dir", tmp_path):
+        resp_file = client.get("/api/v1/logs", params={"source": "file", "service": "server", "tag": "api", "level": "ERROR"})
+        assert resp_file.status_code == 200
+        file_data = resp_file.json()
+        assert file_data["count"] == 1
+        assert file_data["items"][0]["tag"] == "api"
+        assert "boom error line" in file_data["items"][0]["message"]
+
+        # 路径穿越参数应被拒绝 (422 参数校验或 400)
+        resp_bad = client.get("/api/v1/logs", params={"source": "file", "service": "../secret"})
+        assert resp_bad.status_code in (400, 422)
+
+    # 测试 WS /api/v1/logs/ws (历史回放 + 动态 filter + ping)
+    with client.websocket_connect("/api/v1/logs/ws?history=10&service=server") as ws:
+        hist_msg = ws.receive_json()
+        assert hist_msg["type"] == "history"
+        assert len(hist_msg["items"]) == 1
+        ws.send_json({"op": "ping"})
+        assert ws.receive_json()["type"] == "pong"
+        ws.send_json({"op": "filter", "level": "ERROR"})
+        ack_msg = ws.receive_json()
+        assert ack_msg["type"] == "ack"
+        assert ack_msg["op"] == "filter"
 
     # 测试 /api/v1/logs/stream SSE 端点 (使用有限生成器打桩，防止 TestClient 内存 ASGI 管道无法触发断连事件而死锁)
     async def dummy_gen():

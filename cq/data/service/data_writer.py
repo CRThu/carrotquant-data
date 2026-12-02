@@ -10,7 +10,9 @@ import time
 from pathlib import Path
 from typing import List, Optional, Union, Dict, Any
 import polars as pl
-from loguru import logger
+from cq.data.logger import get_logger
+
+logger = get_logger(__name__)
 
 from cq.data.config import settings
 from cq.data.service.metadata_manager import MetadataManager

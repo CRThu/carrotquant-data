@@ -38,10 +38,11 @@ carrotquant-data/
 │   │   ├── storage.py                # StreamStorage / ScheduledStorage (.staging 微批与归档)
 │   │   ├── runtime.py                # LivingRuntime / StreamRunner 异步调度协调器
 │   │   └── server.py                 # LivingWSServer 纯 WebSocket 网关 + Token 握手鉴权
+│   ├── logger/                       # 统一日志子系统 (get_logger, LogManager, Queue-Drain, LogBroadcaster, archive/)
 │   ├── provider/                     # 离线数据源驱动 (Baostock, EastMoney, TDX, StockDB, DataCleaner, ProviderManager)
 │   ├── service/                      # 离线业务层 (SyncManager, DataReader, MetadataReader, DataWriter, DataAdjuster, TaskPlanner, MetadataManager, wizard)
 │   ├── storage/                      # 持久化层 (ParquetStorage, CSVStorage, StorageFactory, DataMerger, resolver.py, metadata.py)
-│   └── utils/                        # 工具 (logger_utils.py, time_utils.py)
+│   └── utils/                        # 工具 (time_utils.py)
 ├── web/                              # React Web 金融终端 (src/, e2e/, package.json)
 ├── tests/                            # 与源码 1:1 镜像 (conftest.py, fixtures/, unit/, integration/)
 ├── docs/                             # Wiki 文档 (config, cli, sdk, rest_api, schema, web, living)
@@ -55,7 +56,7 @@ carrotquant-data/
 ### 3.1 统一配置与日志契约
 - **单配置文件 + 单环境变量**：`offline` 与 `living` 共用统一 YAML（如 `cqdata.yaml`），环境变量统一为 `CQDATA_CONFIG`（严禁重新引入分立环境变量或隐式查找 `config/*.yaml` 回退）。
 - **顶层 `root` 继承**：`cq/data/config/loader.py:unwrap_config_section()` 从统一 YAML 提取 `offline`/`living` 段，子段未覆写 `root` 时自动继承顶层 `root`。
-- **延迟日志文件创建**：`setup_logger()` 文件 Sink 使用 `delay=True`；`Settings.__init__()` 不在 `import` 期急切创建日志文件，仅在 `configure()` 或 CLI/Server/Living 入口显式初始化。
+- **延迟日志文件创建**：`_LazyRotatingFileHandler` 延迟至首条日志写入时才建目录与文件；`Settings.__init__()` 与 `configure()` 不在 `import` 期急切创建日志文件，仅在 CLI/Server/Living 入口及 FastAPI `lifespan` 显式调用 `configure_logging()` 初始化。
 
 ### 3.2 离线四阶段同步流水线 & 存储不变量
 1. `SyncManager.sync()` -> `ProviderManager.get_provider(table_id)` -> `TaskPlanner.plan()` 水位线规划。

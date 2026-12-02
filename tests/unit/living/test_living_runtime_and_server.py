@@ -1212,3 +1212,55 @@ async def test_rate_limiter_rpm_window_and_concurrency_semaphore(monkeypatch):
         pass
     assert len(sleep_calls) == 1
     assert sleep_calls[0] > 59.0
+
+
+@pytest.mark.asyncio
+async def test_living_ws_server_logs_query_and_subscription():
+    """验证 LivingWSServer 支持 logs 一次性查询、subscribe_logs 实时订阅与 unsubscribe_logs 退订。"""
+    from cq.data.logger import log_broadcaster
+
+    log_broadcaster.clear_history()
+    log_broadcaster.publish(
+        {
+            "timestamp": "2026-12-02 15:00:00.000",
+            "level": "INFO",
+            "logger": "cq.data.living.runtime",
+            "service": "living",
+            "message": "seed living log",
+        }
+    )
+
+    cfg = _build_test_config(include_index=False)
+    rt = LivingRuntime(cfg)
+    server = LivingWSServer(rt, cfg.server, manage_runtime=False)
+    async with server:
+        ws_uri = f"ws://127.0.0.1:{server.bound_port}/ws"
+        async with websockets.connect(ws_uri) as ws:
+            # 1) 一次性 logs 查询
+            await ws.send(json.dumps({"op": "logs", "req_id": "q1", "limit": 10, "service": "living", "keyword": "seed living"}))
+            logs_resp = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
+            assert logs_resp["type"] == "logs"
+            assert logs_resp["req_id"] == "q1"
+            assert len(logs_resp["items"]) == 1
+            assert logs_resp["items"][0]["message"] == "seed living log"
+
+            # 2) subscribe_logs + 实时推流 + unsubscribe_logs
+            await ws.send(json.dumps({"op": "subscribe_logs", "req_id": "s1", "history": 10, "level": "WARNING"}))
+            ack = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
+            assert ack["type"] == "ack" and ack["op"] == "subscribe_logs"
+
+            # history 仅包含 INFO，被 WARNING 过滤后应为空列表
+            hist = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
+            assert hist["type"] == "logs_history"
+            assert hist["items"] == []
+
+            # 发布 INFO (应被过滤) 与 ERROR (应实时推送)
+            log_broadcaster.publish({"level": "INFO", "service": "living", "logger": "x", "message": "ignored info"})
+            log_broadcaster.publish({"level": "ERROR", "service": "living", "logger": "x", "message": "alert error"})
+            pushed = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
+            assert pushed["type"] == "log"
+            assert pushed["data"]["message"] == "alert error"
+
+            await ws.send(json.dumps({"op": "unsubscribe_logs", "req_id": "u1"}))
+            unsub_ack = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
+            assert unsub_ack["type"] == "ack" and unsub_ack["op"] == "unsubscribe_logs"

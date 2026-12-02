@@ -8,7 +8,9 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 import polars as pl
-from loguru import logger
+from cq.data.logger import get_logger
+
+logger = get_logger(__name__)
 
 from ._parquet_compactor import (
     cleanup_partition_orphans,

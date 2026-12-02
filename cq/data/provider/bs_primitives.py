@@ -16,9 +16,11 @@ from contextlib import contextmanager
 from typing import Any, Callable, Iterator, Optional
 
 import baostock as bs
-from loguru import logger
+from cq.data.logger import get_logger
 
-from cq.data.utils.logger_utils import SuppressOutput
+logger = get_logger(__name__)
+
+from cq.data.logger import SuppressOutput
 
 # 全局可重入锁：保护进程内所有 Baostock 全局 Socket / 登录态调用
 BS_LOCK = threading.RLock()
