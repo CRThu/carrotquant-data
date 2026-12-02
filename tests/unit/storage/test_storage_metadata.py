@@ -12,7 +12,7 @@ from pathlib import Path
 
 import polars as pl
 
-from cq.data.living.scheduled import ScheduledTableRunner
+from cq.data.living.scheduled_runner import ScheduledTableRunner
 from cq.data.service.data_reader import DataReader
 from cq.data.service.sync_manager import SyncManager
 from cq.data.storage.metadata import (

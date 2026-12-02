@@ -21,9 +21,11 @@ from cq.data.entrypoints.cli import app
 from cq.data.living.config.models import (
     CalendarConfig,
     FallbackConfig,
+    LimiterConfig,
     LivingConfig,
     ProviderConfig,
     ServerConfig,
+    SourceItemConfig,
     StorageConfig,
     StreamConfig,
     SymbolsConfig,
@@ -103,6 +105,17 @@ class _StubCalendar:
     async def ensure_ready(self, *, save: bool = True) -> bool:
         return False
 
+    def seconds_until_next_session(self, max_sleep: float = 60.0) -> float:
+        return max_sleep
+
+    def get_status(self) -> Dict[str, Any]:
+        return {
+            "is_trading_day": self.in_session,
+            "in_session": self.in_session,
+            "valid": True,
+            "last_error": None,
+        }
+
 
 class _MockQuoteProvider(BaseQuoteProvider):
     """可控行情驱动替身，支持模拟失败、恢复与标的发现。"""
@@ -178,7 +191,7 @@ def _build_test_config(
             symbols="cn_ashare",
             interval=interval,
             fallback=FallbackConfig(max_failures=max_failures, health_check=health_check),
-            providers=[
+            sources=[
                 ProviderConfig(name="tencent", priority=1),
                 ProviderConfig(name="sina", priority=2),
                 ProviderConfig(name="eastmoney", priority=3),
@@ -193,7 +206,7 @@ def _build_test_config(
                 symbols="cn_aindex",
                 interval=interval,
                 fallback=FallbackConfig(max_failures=max_failures, health_check=health_check),
-                providers=[
+                sources=[
                     ProviderConfig(name="sina", priority=1),
                     ProviderConfig(name="tencent", priority=2),
                 ],
@@ -353,7 +366,7 @@ async def test_stream_runner_sleeps_outside_session():
         cal,
         SnapshotCache(),
         provider_factory=lambda pcfg, table: provider,
-        idle_sleep_seconds=0.05,
+        max_idle_sleep_seconds=0.05,
     )
     stop_event = asyncio.Event()
     task = asyncio.create_task(runner.run(stop_event))
@@ -723,16 +736,25 @@ def test_limiter_registry_shared_across_sources_and_explicit_ref():
             "eastmoney": LimiterConfig(concurrency=1, min_interval=1.5, jitter=(0.1, 0.2), rpm=30),
             "em_strict": LimiterConfig(concurrency=1, min_interval=3.0, jitter=(0.0, 0.0), rpm=10),
         }
-        LivingRuntime(cfg, calendar_factory=lambda cal_cfg, name: _StubCalendar())
+        rt = LivingRuntime(cfg, calendar_factory=lambda cal_cfg, name: _StubCalendar())
 
-        p_default = EastMoneyAShareProvider(ProviderConfig(name="eastmoney"))
-        s_default = EastMoneyAShareSymbolSource(SourceItemConfig(name="eastmoney"))
+        p_default = EastMoneyAShareProvider(
+            ProviderConfig(name="eastmoney"),
+            rate_limiter=rt.context.limiters.get("eastmoney"),
+        )
+        s_default = EastMoneyAShareSymbolSource(
+            SourceItemConfig(name="eastmoney"),
+            rate_limiter=rt.context.limiters.get("eastmoney"),
+        )
         assert p_default._rate_limiter is s_default._limiter
         assert p_default._rate_limiter.concurrency == 1
         assert p_default._rate_limiter.min_interval == 1.5
         assert p_default._rate_limiter.rpm == 30
 
-        p_strict = EastMoneyAShareProvider(ProviderConfig(name="eastmoney", limiter="em_strict"))
+        p_strict = EastMoneyAShareProvider(
+            ProviderConfig(name="eastmoney", limiter="em_strict"),
+            rate_limiter=rt.context.limiters.get("em_strict"),
+        )
         assert p_strict._rate_limiter is not p_default._rate_limiter
         assert p_strict._rate_limiter.min_interval == 3.0
         assert p_strict._rate_limiter.rpm == 10
@@ -789,3 +811,409 @@ def test_runtime_health_includes_calendars_and_symbols(tmp_path):
     health_deg = runtime.get_health()
     assert health_deg["status"] == "degraded"
     assert health_deg["symbols"]["cn_ashare"]["stale"] is True
+
+
+def test_living_context_limiter_isolation():
+    """验证不同 LivingContext 实例拥有完全隔离的 LimiterManager，不污染全局 RateLimiterRegistry。"""
+    from cq.data.living.context import LivingContext
+    from cq.data.living.limiter import RateLimiterRegistry
+
+    RateLimiterRegistry.clear()
+    try:
+        cfg_a = LivingConfig(limiters={"eastmoney": LimiterConfig(concurrency=1, min_interval=2.0, rpm=20)})
+        cfg_b = LivingConfig(limiters={"eastmoney": LimiterConfig(concurrency=2, min_interval=0.5, rpm=60)})
+        ctx_a = LivingContext(cfg_a)
+        ctx_b = LivingContext(cfg_b)
+
+        lim_a = ctx_a.limiters.get("eastmoney")
+        lim_b = ctx_b.limiters.get("eastmoney")
+        assert lim_a is not lim_b
+        assert lim_a.min_interval == 2.0 and lim_a.rpm == 20
+        assert lim_b.min_interval == 0.5 and lim_b.rpm == 60
+        assert "eastmoney" not in RateLimiterRegistry.list_registered()
+    finally:
+        RateLimiterRegistry.clear()
+
+
+@pytest.mark.asyncio
+async def test_runtime_end_to_end_limiter_wiring_across_stream_symbols_and_timeseries(tmp_path):
+    """验证 LivingRuntime 默认工厂将 context.limiters 注入 StreamRunner、SymbolPoolService 与 EastMoneyDailyKlineSource。"""
+    from cq.data.living.config.models import SymbolsConfig, TimeseriesConfig
+    from cq.data.living.limiter import RateLimiterRegistry
+    from cq.data.living.timeseries.eastmoney import EastMoneyDailyKlineSource
+
+    RateLimiterRegistry.clear()
+    cal_file = tmp_path / "cal.json"
+    cal_file.write_text('{"trading_days": ["2026-11-27"]}', encoding="utf-8")
+    sym_file = tmp_path / "sym.json"
+
+    cfg = LivingConfig(
+        storage=StorageConfig(enabled=False, dir=str(tmp_path)),
+        calendars={"cn_stock": CalendarConfig(file=str(cal_file), update_at=None)},
+        symbols={
+            "cn_ashare": SymbolsConfig(
+                kind="ashare",
+                file=str(sym_file),
+                update_at=None,
+                sources=[SourceItemConfig(name="eastmoney")],
+            )
+        },
+        limiters={"eastmoney": LimiterConfig(concurrency=1, min_interval=2.5, rpm=12)},
+        streams=[
+            StreamConfig(
+                table="ashare.snapshot",
+                calendar="cn_stock",
+                symbols="cn_ashare",
+                sources=[ProviderConfig(name="eastmoney")],
+            )
+        ],
+        timeseries=[
+            TimeseriesConfig(
+                table="ashare.kline.1d",
+                calendar="cn_stock",
+                sources=[SourceItemConfig(name="eastmoney")],
+            )
+        ],
+    )
+    rt = LivingRuntime(cfg)
+    expected_limiter = rt.context.limiters.get("eastmoney")
+    assert expected_limiter.min_interval == 2.5
+    assert expected_limiter.rpm == 12
+
+    await rt.runners["ashare.snapshot"].open()
+    try:
+        em_provider = rt.runners["ashare.snapshot"]._chain.active_slot.item
+        assert em_provider._rate_limiter is expected_limiter
+    finally:
+        await rt.runners["ashare.snapshot"].close()
+
+    rt.scheduled_runners["ashare.kline.1d"].open()
+    em_ts_src = rt.scheduled_runners["ashare.kline.1d"]._sources[0]
+    assert isinstance(em_ts_src, EastMoneyDailyKlineSource)
+    assert em_ts_src._provider._rate_limiter is expected_limiter
+    await rt.scheduled_runners["ashare.kline.1d"].close()
+
+    assert rt._symbol_pools["cn_ashare"]._limiters is rt.context.limiters
+    assert RateLimiterRegistry.get("eastmoney") is not expected_limiter
+    assert RateLimiterRegistry.get("eastmoney").rpm != 12
+
+
+@pytest.mark.asyncio
+async def test_stream_runner_priority_symbol_isolation_and_cooldown_skip(tmp_path):
+    """验证 StreamRunner 按 priority 排序、标的池异常隔离，以及东财冷却期直接跳过不阻塞。"""
+    from cq.data.living.calendar.service import TradeCalendarService
+    from cq.data.living.context import LivingContext
+    from cq.data.living.provider.eastmoney import EastMoneyAShareProvider
+
+    class _NamedProvider(BaseQuoteProvider):
+        def __init__(self, cfg: ProviderConfig) -> None:
+            super().__init__(cfg)
+            self.name = cfg.name
+            self.requires_symbols = True
+            self.supports_full_market = False
+
+        async def probe(self) -> ProbeResult:
+            return ProbeResult(ok=True, latency_ms=1.0, provider=self.name, table="t", sample_count=1)
+
+        async def fetch_quotes(self, symbols=None):
+            return []
+
+    cal = TradeCalendarService(CalendarConfig(file=str(tmp_path / "cal.json")))
+    cfg = StreamConfig(
+        table="ashare.snapshot",
+        calendar="cn_stock",
+        fallback=FallbackConfig(max_failures=1, health_check="30s"),
+        sources=[
+            ProviderConfig(name="backup_p2", priority=2),
+            ProviderConfig(name="primary_p1", priority=1),
+        ],
+    )
+    runner = StreamRunner(
+        cfg,
+        cal,
+        LivingContext(LivingConfig()).cache,
+        provider_factory=lambda pcfg, _: _NamedProvider(pcfg),
+    )
+    await runner.open()
+    assert runner.active_provider_name == "primary_p1"
+    assert await runner.poll_once() == 0
+    assert runner.active_provider_name == "primary_p1"
+    assert runner._chain.consecutive_failures == 0
+    assert runner.is_connected is True
+    await runner.close()
+
+    em = EastMoneyAShareProvider(ProviderConfig(name="eastmoney"), interval="60s")
+    em._last_poll_completed_at = 10**12
+    runner_em = StreamRunner(
+        StreamConfig(table="ashare.snapshot", calendar="cn_stock", sources=[ProviderConfig(name="eastmoney")]),
+        cal,
+        LivingContext(LivingConfig()).cache,
+        provider_factory=lambda _, __: em,
+    )
+    await runner_em.open()
+    try:
+        assert await runner_em.poll_once() == 0
+    finally:
+        await runner_em.close()
+
+
+@pytest.mark.asyncio
+async def test_runtime_start_rollback_and_server_serve_forever_cleanup(tmp_path):
+    """验证 LivingRuntime.start 半途失败回滚与 WS serve_forever 启动失败清理。"""
+    import cq.data.living.server as server_mod
+
+    closed_tables: list[str] = []
+
+    class _OpenControlProvider(BaseQuoteProvider):
+        def __init__(self, cfg: ProviderConfig, table: str, fail_open: bool) -> None:
+            super().__init__(cfg)
+            self.name = cfg.name
+            self.table = table
+            self._fail_open = fail_open
+
+        async def open(self) -> None:
+            if self._fail_open:
+                raise ConnectionError("open boom")
+
+        async def close(self) -> None:
+            closed_tables.append(self.table)
+
+        async def probe(self) -> ProbeResult:
+            return ProbeResult(ok=True, latency_ms=1.0, provider=self.name, table=self.table, sample_count=0)
+
+        async def fetch_quotes(self, symbols=None):
+            return []
+
+    cal_file = tmp_path / "cal.json"
+    cal_file.write_text('{"trading_days": ["2026-11-27"]}', encoding="utf-8")
+    cfg = LivingConfig(
+        storage=StorageConfig(enabled=False),
+        server=ServerConfig(ws="ws://127.0.0.1:0/ws"),
+        calendars={"cn_stock": CalendarConfig(file=str(cal_file), update_at=None)},
+        streams=[
+            StreamConfig(table="s1.snapshot", calendar="cn_stock", sources=[ProviderConfig(name="p1")]),
+            StreamConfig(table="s2.snapshot", calendar="cn_stock", sources=[ProviderConfig(name="p2")]),
+        ],
+    )
+    rt = LivingRuntime(
+        cfg,
+        provider_factory=lambda pcfg, tbl: _OpenControlProvider(pcfg, tbl, fail_open=(tbl == "s2.snapshot")),
+    )
+    with pytest.raises(RuntimeError, match="所有驱动均初始化失败"):
+        await rt.start()
+    assert "s1.snapshot" in closed_tables
+
+    cfg_ok = LivingConfig(
+        storage=StorageConfig(enabled=False),
+        server=ServerConfig(ws="ws://127.0.0.1:0/ws"),
+        calendars={"cn_stock": CalendarConfig(file=str(cal_file), update_at=None)},
+    )
+    rt_ok = LivingRuntime(cfg_ok)
+    server = LivingWSServer(rt_ok, cfg_ok.server, manage_runtime=True)
+
+    async def _fail_serve(*args, **kwargs):
+        raise OSError("address already in use")
+
+    orig_serve = server_mod.serve
+    server_mod.serve = _fail_serve
+    try:
+        with pytest.raises(OSError, match="address already in use"):
+            await server.serve_forever()
+        assert not rt_ok.scheduler.is_running
+    finally:
+        server_mod.serve = orig_serve
+
+
+@pytest.mark.asyncio
+async def test_runtime_health_prepare_order_force_stop_and_ws_bool_interval(tmp_path):
+    """验证 health 分类/archive_error、prepare 自愈顺序、强杀刷盘、跨日补偿不提前拉取及 WS 拒绝 bool interval_ms。"""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from cq.data.living.config.models import EventConfig, FieldConfig, TimeseriesConfig
+    from cq.data.living.context import LivingContext
+    from cq.data.living.model import TableFetchResult
+    from cq.data.living.scheduled_runner import ScheduledTableRunner
+    from cq.data.living.table_source import BaseTableSource, EastMoneyScheduledBase
+
+    tz_sh = ZoneInfo("Asia/Shanghai")
+    cal_file = tmp_path / "cal.json"
+    cal_file.write_text('{"trading_days": ["2026-11-26", "2026-11-27"]}', encoding="utf-8")
+
+    cfg = LivingConfig(
+        storage=StorageConfig(enabled=True, dir=str(tmp_path)),
+        server=ServerConfig(ws="ws://127.0.0.1:0/ws"),
+        calendars={"cn_stock": CalendarConfig(file=str(cal_file), update_at=None)},
+        limiters={"em_custom": LimiterConfig(concurrency=1, min_interval=0.0, rpm=7)},
+        streams=[StreamConfig(table="aindex.snapshot", calendar="cn_stock", sources=[ProviderConfig(name="sina")])],
+        events=[EventConfig(table="ashare.dragon_tiger", calendar="cn_stock", sources=[SourceItemConfig(name="eastmoney")])],
+        fields=[FieldConfig(table="ashare.concept", calendar="cn_stock", sources=[SourceItemConfig(name="eastmoney", limiter="em_custom")])],
+        timeseries=[TimeseriesConfig(table="ashare.kline.1d", calendar="cn_stock", sources=[SourceItemConfig(name="sina")])],
+    )
+
+    class _DummyFieldSource(EastMoneyScheduledBase):
+        def _fetch_sync(self, trade_date: str):
+            return ["symbol", "board"], [{"symbol": "sh.600000", "board": "B1"}]
+
+    class _DummySource(BaseTableSource):
+        name = "stub"
+
+        async def fetch(self, table: str, trade_date: str) -> TableFetchResult:
+            return TableFetchResult(columns=["symbol"], rows=[], source="stub")
+
+    class _BlockingProvider(BaseQuoteProvider):
+        name = "sina"
+        table = "aindex.snapshot"
+        requires_symbols = False
+        supports_full_market = True
+
+        async def probe(self) -> ProbeResult:
+            return ProbeResult(ok=True, latency_ms=1.0, provider="sina", table="aindex.snapshot", sample_count=1)
+
+        async def fetch_quotes(self, symbols=None):
+            return [
+                AIndexSnapshotFrame(
+                    symbol="sh.000001",
+                    timestamp=1795762800000,
+                    datetime="2026-11-27 14:59:00",
+                    date="2026-11-27",
+                    time="14:59:00",
+                    price=3000.0,
+                    open=3000.0,
+                    high=3010.0,
+                    low=2990.0,
+                    close=3000.0,
+                    pre_close=2995.0,
+                    volume=100.0,
+                    amount=1000.0,
+                )
+            ]
+
+    rt = LivingRuntime(
+        cfg,
+        provider_factory=lambda _, __: _BlockingProvider(ProviderConfig(name="sina")),
+        event_source_factory=lambda s, _, **kw: _DummySource(s, **kw),
+        field_source_factory=lambda s, _, **kw: _DummyFieldSource(s, **kw),
+        timeseries_source_factory=lambda s, _, **kw: _DummySource(s, **kw),
+    )
+
+    # 1) get_health 独立分类与 archive_error
+    health_ok = rt.get_health()
+    assert "ashare.kline.1d" in health_ok["timeseries"]
+    assert "ashare.kline.1d" not in health_ok["fields"]
+    rt._archive_runners["aindex.snapshot"]._last_error = "archive io error"
+    health_deg = rt.get_health()
+    assert health_deg["status"] == "degraded"
+    assert health_deg["streams"]["aindex.snapshot"]["archive_error"] == "archive io error"
+    rt._archive_runners["aindex.snapshot"]._last_error = None
+
+    # 2) prepare() 先 heal_pending 再 restore，且 EastMoneyScheduledBase 消费显式 limiter
+    observed: list[str] = []
+    orig_heal = rt._scheduled_storage.heal_pending
+    orig_restore = rt.scheduled_runners["ashare.concept"].restore
+
+    async def _spy_heal(table, *args, **kwargs):
+        if table == "ashare.concept":
+            observed.append("heal")
+        return await orig_heal(table, *args, **kwargs)
+
+    def _spy_restore(*args, **kwargs):
+        observed.append("restore")
+        return orig_restore(*args, **kwargs)
+
+    rt._scheduled_storage.heal_pending = _spy_heal
+    rt.scheduled_runners["ashare.concept"].restore = _spy_restore
+    await rt.prepare()
+    assert observed == ["heal", "restore"]
+
+    rt.scheduled_runners["ashare.concept"].open()
+    res_field = await rt.scheduled_runners["ashare.concept"]._sources[0].fetch("ashare.concept", "2026-11-27")
+    assert len(res_field.rows) == 1
+    assert len(rt.context.limiters.get("em_custom")._window) == 1
+    await rt.scheduled_runners["ashare.concept"].close()
+
+    # 3) 超时强杀仍将微批缓冲刷盘至 .staging
+    await rt.runners["aindex.snapshot"].open()
+    await rt.runners["aindex.snapshot"].poll_once()
+
+    class _HungJob:
+        name = "hung"
+
+        async def run(self, stop_event: asyncio.Event) -> None:
+            await asyncio.sleep(30.0)
+
+    rt.scheduler.add_job(_HungJob())
+    stop_ev = rt.context.reset_stop_event()
+    rt.scheduler.start(stop_ev)
+    rt.context.request_stop()
+    await rt.scheduler.stop(timeout=0.05)
+    await rt._close_runners()
+    assert rt._stream_storages["aindex.snapshot"].has_staged_data("2026-11-27") is True
+
+    # 4) events 跨日补偿落盘后在 update_at 前不提前拉取今日数据
+    fetch_count = 0
+
+    class _CountingEventSrc(BaseTableSource):
+        name = "eastmoney"
+
+        async def fetch(self, table: str, trade_date: str) -> TableFetchResult:
+            nonlocal fetch_count
+            fetch_count += 1
+            return TableFetchResult(columns=["symbol"], rows=[], source="eastmoney", trade_date=trade_date)
+
+    cal = rt.context.calendars["cn_stock"]
+    ctx = LivingContext(cfg)
+    ev_runner = ScheduledTableRunner(
+        EventConfig(table="ashare.dragon_tiger", update_at="17:30", sources=[SourceItemConfig(name="eastmoney")]),
+        kind="events",
+        calendar=cal,
+        cache=ctx.cache,
+        context=ctx,
+        storage=rt._scheduled_storage,
+        source_factory=lambda s, _, **kw: _CountingEventSrc(s),
+    )
+    ev_runner._pending_save = TableFetchResult(
+        columns=["trade_date", "symbol"],
+        rows=[{"trade_date": "2026-11-26", "symbol": "sh.600000"}],
+        source="eastmoney",
+        trade_date="2026-11-26",
+    )
+    ev_runner._updated_at = "2026-11-26T17:35:00+08:00"
+    assert await ev_runner.poll_once(now=datetime(2026, 11, 27, 9, 0, tzinfo=tz_sh)) is False
+    assert ev_runner._pending_save is None
+    assert fetch_count == 0
+
+    # 5) WS subscribe 拒绝布尔值 interval_ms
+    server = LivingWSServer(rt, cfg.server, manage_runtime=False)
+    async with server:
+        ws_uri = f"ws://127.0.0.1:{server.bound_port}/ws"
+        async with websockets.connect(ws_uri) as ws:
+            await ws.send(json.dumps({"op": "subscribe", "req_id": "sub-bool", "tables": ["aindex.snapshot"], "interval_ms": True}))
+            ack = json.loads(await ws.recv())
+            assert ack["type"] == "ack" and ack["req_id"] == "sub-bool" and ack["ok"] is False
+
+
+@pytest.mark.asyncio
+async def test_rate_limiter_rpm_window_and_concurrency_semaphore(monkeypatch):
+    """验证 AsyncRateLimiter 的 concurrency 信号量与 rpm 滑动窗口限流分支。"""
+    from cq.data.living.limiter import AsyncRateLimiter
+
+    sleep_calls: list[float] = []
+    clock = {"now": 100.0}
+
+    async def _fake_sleep(sec: float) -> None:
+        sleep_calls.append(sec)
+        clock["now"] += sec
+
+    monkeypatch.setattr("cq.data.living.limiter.asyncio.sleep", _fake_sleep)
+    monkeypatch.setattr("cq.data.living.limiter.time.monotonic", lambda: clock["now"])
+
+    limiter = AsyncRateLimiter(concurrency=1, min_interval=0.0, rpm=2)
+    async with limiter.slot():
+        pass
+    async with limiter:
+        pass
+    # 第 3 次请求仍在 60s 窗口内，应触发 rpm 窗口等待
+    async with limiter.slot():
+        pass
+    assert len(sleep_calls) == 1
+    assert sleep_calls[0] > 59.0

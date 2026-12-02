@@ -144,3 +144,85 @@ class TestMetadataManagerPath:
         mgr.save("ashare.kline.1d.adj.baostock", "parquet", data)
         loaded = mgr.load("ashare.kline.1d.adj.baostock", "parquet")
         assert loaded == data
+
+
+class TestMetadataManagerGenerate:
+    """覆盖 MetadataManager.generate 各种输入校验、自动推导与异常分支"""
+
+    def test_generate_rejects_invalid_category_and_missing_dir(self, tmp_path):
+        with pytest.raises(ValueError, match="无效的 category"):
+            MetadataManager.generate(tmp_path, category="unknown")
+
+        with pytest.raises(FileNotFoundError, match="不存在"):
+            MetadataManager.generate(tmp_path / "missing_dir", category="events")
+
+    def test_generate_rejects_mixed_or_empty_data_dir(self, tmp_path):
+        empty_dir = tmp_path / "empty"
+        empty_dir.mkdir()
+        with pytest.raises(ValueError, match="未找到任何"):
+            MetadataManager.generate(empty_dir, category="fields", table_id="t.empty")
+
+        mixed_dir = tmp_path / "mixed"
+        mixed_dir.mkdir()
+        (mixed_dir / "data.parquet").write_bytes(b"PAR1")
+        (mixed_dir / "data.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="同时存在"):
+            MetadataManager.generate(mixed_dir, category="fields", table_id="t.mixed")
+
+    def test_generate_csv_and_infer_table_id_from_existing_metadata(self, tmp_path):
+        import json
+        import polars as pl
+
+        table_dir = tmp_path / "ashare.kline.1d.raw.baostock.csv"
+        table_dir.mkdir()
+        pl.DataFrame({
+            "timestamp": [1704067200000],
+            "datetime": ["2024-01-01T15:00:00.000+08:00"],
+            "symbol": ["sh.600000"],
+            "close": [10.0],
+        }).write_csv(table_dir / "data.csv")
+        (table_dir / "metadata.json").write_text(
+            json.dumps({"table_id": "ashare.kline.1d.raw.baostock"}),
+            encoding="utf-8",
+        )
+
+        meta = MetadataManager.generate(table_dir, category="timeseries", attrs={})
+        assert meta["table_id"] == "ashare.kline.1d.raw.baostock"
+        assert meta["format"] == "csv"
+        assert meta["provider"] is None
+        assert "attrs" not in meta
+
+    def test_generate_falls_back_to_spec_attrs_and_errors_when_tid_missing(self, tmp_path):
+        import polars as pl
+
+        table_dir = tmp_path / "ashare.concept.eastmoney"
+        table_dir.mkdir()
+        pl.DataFrame({"symbol": ["sh.600000"], "concept": ["AI"]}).write_parquet(
+            table_dir / "data.parquet"
+        )
+        # 损坏的 metadata.json 不能推导 table_id
+        (table_dir / "metadata.json").write_text("{broken json", encoding="utf-8")
+        with pytest.raises(ValueError, match="未指定 table_id"):
+            MetadataManager.generate(table_dir, category="fields")
+
+        # 显式传入已注册表名时，自动继承 ProviderManager TableSpec.attrs
+        meta = MetadataManager.generate(
+            table_dir,
+            category="fields",
+            table_id="ashare.concept.eastmoney",
+            provider="eastmoney",
+        )
+        assert meta["table_id"] == "ashare.concept.eastmoney"
+        assert meta["provider"] == "eastmoney"
+        assert meta.get("attrs", {}).get("market") == "ashare"
+
+    def test_generate_empty_parquet_raises(self, tmp_path):
+        import polars as pl
+
+        empty_pq_dir = tmp_path / "empty_pq"
+        empty_pq_dir.mkdir()
+        pl.DataFrame({"symbol": pl.Series([], dtype=pl.String)}).write_parquet(
+            empty_pq_dir / "data.parquet"
+        )
+        with pytest.raises(ValueError, match="数据文件为空"):
+            MetadataManager.generate(empty_pq_dir, category="fields", table_id="t.empty_pq")

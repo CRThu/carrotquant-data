@@ -78,16 +78,18 @@ class _EastMoneyBaseProvider(BaseAsyncHttpProvider[TFrame]):
         config: Optional[ProviderConfig] = None,
         *,
         rate_limiter: Optional[AsyncRateLimiter] = None,
+        limiters: Optional[Any] = None,
         min_interval: Optional[float] = None,
         interval: Optional[Union[float, int, str]] = None,
         **kwargs,
     ):
         # 东财严禁高并发，强制压制并发数上限为 1
         kwargs.setdefault("max_concurrency", 1)
-        super().__init__(config=config, **kwargs)
+        super().__init__(config=config, limiters=limiters, **kwargs)
         self.max_concurrency = 1
         limiter_key = (config.get("limiter") if config is not None else None) or self.source_name
-        self._rate_limiter = rate_limiter or RateLimiterRegistry.get(
+        limiter_mgr = limiters if limiters is not None else RateLimiterRegistry
+        self._rate_limiter = rate_limiter or limiter_mgr.get(
             limiter_key,
             default_concurrency=1,
             default_min_interval=max(1.0, float(EM_MIN_INTERVAL)),
@@ -213,27 +215,32 @@ class _EastMoneyBaseProvider(BaseAsyncHttpProvider[TFrame]):
     def _parse_row(self, item: Dict[str, Any]) -> Optional[TFrame]:
         raise NotImplementedError
 
+    def cooldown_remaining(self) -> float:
+        """返回距离下次允许整轮轮询的剩余冷却秒数（0.0 表示可立即采集）。"""
+        if self.interval <= 0 or self._last_poll_completed_at <= 0:
+            return 0.0
+        elapsed = time.monotonic() - self._last_poll_completed_at
+        return max(0.0, self.interval - elapsed)
+
     async def _respect_poll_cooldown(self) -> None:
         """强制整轮轮询冷却，防止上层误配 3s 高频循环击穿东财风控。"""
-        if self.interval <= 0 or self._last_poll_completed_at <= 0:
-            return
-        elapsed = time.monotonic() - self._last_poll_completed_at
-        if elapsed < self.interval:
-            await asyncio.sleep(self.interval - elapsed)
+        remaining = self.cooldown_remaining()
+        if remaining > 0:
+            await asyncio.sleep(remaining)
 
     async def fetch_quotes(
         self,
         symbols: Optional[Sequence[str]] = None,
     ) -> List[TFrame]:
         await self._respect_poll_cooldown()
-        try:
-            normalized = self._validate_symbols(symbols)
-            if not normalized:
-                return await self._fetch_clist_full_market()
+        normalized = self._validate_symbols(symbols)
+        if not normalized:
+            result = await self._fetch_clist_full_market()
+        else:
             batches = chunk_sequence(normalized, self.batch_size)
-            return await self._gather_batches(batches, self._fetch_ulist_batch)
-        finally:
-            self._last_poll_completed_at = time.monotonic()
+            result = await self._gather_batches(batches, self._fetch_ulist_batch)
+        self._last_poll_completed_at = time.monotonic()
+        return result
 
     async def probe(self) -> ProbeResult:
         """探针仅用单只标的执行 1 次受限流保护的 ulist 请求，不触发整轮冷却。"""

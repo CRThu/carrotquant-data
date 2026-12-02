@@ -34,6 +34,8 @@ from cq.data.living.config.models import (
     SourceItemConfig,
     StorageConfig,
 )
+from cq.data.living.context import LivingContext
+from cq.data.living.scheduler import DailyRunner
 from cq.data.living.storage import ScheduledStorage
 from cq.data.living.events import (
     EastMoneyDragonTigerSource,
@@ -46,7 +48,9 @@ from cq.data.living.fields import (
     FieldSourceRegistry,
 )
 from cq.data.living.runtime import LivingRuntime
-from cq.data.living.scheduled import BaseTableSource, ScheduledTableRunner, TableFetchResult
+from cq.data.living.model import TableFetchResult
+from cq.data.living.scheduled_runner import ScheduledTableRunner
+from cq.data.living.table_source import BaseTableSource
 from cq.data.living.server import LivingWSServer
 from cq.data.living.cache import SnapshotCache
 
@@ -227,7 +231,7 @@ async def test_scheduled_runner_event_invalidates_across_day_and_no_fast_fail(tm
         kind="events",
         calendar=cal,
         cache=store,
-        source_factory=lambda _, __: stub_src,
+        source_factory=lambda _, __, **kw: stub_src,
         on_snapshot=on_snap,
         on_status=on_status,
     )
@@ -282,7 +286,7 @@ async def test_scheduled_runner_field_carries_previous_day_cache(tmp_path: Path)
         kind="fields",
         calendar=cal,
         cache=store,
-        source_factory=lambda _, __: _StubTableSource([]),
+        source_factory=lambda _, __, **kw: _StubTableSource([]),
         storage=storage,
     )
 
@@ -360,9 +364,9 @@ async def test_ws_server_on_change_subscribe_and_broadcast(tmp_path: Path):
     runtime = LivingRuntime(
         cfg,
         calendar_factory=lambda _, __: stub_cal,
-        event_source_factory=lambda _, __: stub_src,
-        field_source_factory=lambda _, __: stub_src,
-        idle_sleep_seconds=0.1,
+        event_source_factory=lambda _, __, **kw: stub_src,
+        field_source_factory=lambda _, __, **kw: stub_src,
+        max_idle_sleep_seconds=0.1,
     )
     server = LivingWSServer(runtime, cfg.server)
 
@@ -396,7 +400,7 @@ async def test_ws_server_on_change_subscribe_and_broadcast(tmp_path: Path):
                 ts=3000,
                 mode="events",
             )
-            await runtime._dispatch_snapshot("ashare.dragon_tiger", 3000)
+            await runtime.context.emit_snapshot("ashare.dragon_tiger", 3000)
             pushed = json.loads(await ws.recv())
             assert pushed["type"] == "snapshot"
             assert pushed["table"] == "ashare.dragon_tiger"
@@ -453,7 +457,7 @@ async def test_event_invalidates_clears_last_error_and_stop_signal_aborts(tmp_pa
         kind="events",
         calendar=cal,
         cache=store,
-        source_factory=lambda _, __: stub_src,
+        source_factory=lambda _, __, **kw: stub_src,
     )
     assert await runner.poll_once(now=datetime(2026, 11, 26, 17, 35, tzinfo=TZ_SH)) is True
     runner._last_error = "transient error"
@@ -542,9 +546,20 @@ async def test_scheduled_runner_fallback_cooldown_nontrading_and_interrupted(tmp
         kind="events",
         calendar=cal,
         cache=store,
-        source_factory=lambda scfg, _: sources_map[scfg.name],
+        source_factory=lambda scfg, _, **kw: sources_map[scfg.name],
     )
-    assert await runner.poll_once(now=datetime(2026, 11, 28, 18, 0, tzinfo=TZ_SH)) is False
+    daily = DailyRunner(
+        name="events-test",
+        calendar=cal,
+        update_at=cfg.update_at,
+        retry_interval_seconds=cfg.retry_interval_seconds,
+        fn=lambda: runner.poll_once(now=datetime(2026, 11, 28, 18, 0, tzinfo=TZ_SH)),
+        get_updated_at=lambda: runner.updated_at,
+        trading_days_only=True,
+        require_cutoff_when_empty=True,
+        on_new_day=runner.invalidate_if_new_day,
+    )
+    assert await daily.tick_once(now=datetime(2026, 11, 28, 18, 0, tzinfo=TZ_SH)) is False
     assert len(src_b.calls) == 0 and len(src_a.calls) == 0
 
     # 2) 多源按 priority 排序：priority=1 的 src_b 返回空时，应继续回退到 src_a 并成功
@@ -553,17 +568,27 @@ async def test_scheduled_runner_fallback_cooldown_nontrading_and_interrupted(tmp
     assert len(src_b.calls) == 1 and len(src_a.calls) == 1
     assert runner.get_status()["active_source"] == "src_a"
 
-    # 3) retry_interval="60s" 冷却窗口：首次抛错后，窗口内再次 poll_once 不重复请求
+    # 3) retry_interval="60s" 冷却窗口：首次抛错后，窗口内再次 tick_once 不重复请求
     src_fail = _StubTableSource([RuntimeError("err1"), RuntimeError("err2")])
     runner2 = ScheduledTableRunner(
         EventConfig(table="ashare.inst_trade", update_at="17:30", retry_interval="60s", sources=[SourceItemConfig(name="s")]),
         kind="events",
         calendar=cal,
         cache=store,
-        source_factory=lambda _, __: src_fail,
+        source_factory=lambda _, __, **kw: src_fail,
     )
-    assert await runner2.poll_once(now=now_ok) is False
-    assert await runner2.poll_once(now=now_ok) is False
+    daily2 = DailyRunner(
+        name="events-retry-test",
+        calendar=cal,
+        update_at="17:30",
+        retry_interval_seconds=60.0,
+        fn=lambda: runner2.poll_once(now=now_ok),
+        get_updated_at=lambda: runner2.updated_at,
+        trading_days_only=True,
+        require_cutoff_when_empty=True,
+    )
+    assert await daily2.tick_once(now=now_ok) is False
+    assert await daily2.tick_once(now=now_ok) is False
     assert len(src_fail.calls) == 1  # 冷却期内未重复发起
 
     # 4) InterruptedError 通过 poll_once 时优雅返回 False 且不记录 last_error
@@ -573,7 +598,7 @@ async def test_scheduled_runner_fallback_cooldown_nontrading_and_interrupted(tmp
         kind="fields",
         calendar=cal,
         cache=store,
-        source_factory=lambda _, __: src_int,
+        source_factory=lambda _, __, **kw: src_int,
     )
     assert await runner3.poll_once(now=now_ok) is False
     assert runner3.get_status()["last_error"] is None
@@ -585,7 +610,7 @@ async def test_scheduled_runner_fallback_cooldown_nontrading_and_interrupted(tmp
             kind="events",
             calendar=cal,
             cache=store,
-            source_factory=lambda _, __: src_int,
+            source_factory=lambda _, __, **kw: src_int,
         ).open()
 
 
@@ -602,15 +627,29 @@ async def test_event_waits_for_update_at_when_empty_while_field_fetches_immediat
         kind="events",
         calendar=cal,
         cache=store,
-        source_factory=lambda _, __: event_src,
+        source_factory=lambda _, __, **kw: event_src,
+    )
+    t_before = datetime(2026, 11, 27, 13, 55, tzinfo=TZ_SH)
+    t_after = datetime(2026, 11, 27, 17, 30, tzinfo=TZ_SH)
+    current_t = t_before
+    event_daily = DailyRunner(
+        name="events-cutoff-test",
+        calendar=cal,
+        update_at="17:30",
+        retry_interval_seconds=0.05,
+        fn=lambda: event_runner.poll_once(now=current_t),
+        get_updated_at=lambda: event_runner.updated_at,
+        trading_days_only=True,
+        require_cutoff_when_empty=True,
     )
 
     # 盘中 13:55 尚未到 17:30，event 无缓存也不应提前发起请求
-    assert await event_runner.poll_once(now=datetime(2026, 11, 27, 13, 55, tzinfo=TZ_SH)) is False
+    assert await event_daily.tick_once(now=t_before) is False
     assert len(event_src.calls) == 0
 
     # 到达 17:30 后正常拉取
-    assert await event_runner.poll_once(now=datetime(2026, 11, 27, 17, 30, tzinfo=TZ_SH)) is True
+    current_t = t_after
+    assert await event_daily.tick_once(now=t_after) is True
     assert len(event_src.calls) == 1
 
     # field 无缓存时即使未到 update_at 也应立即补齐
@@ -622,9 +661,19 @@ async def test_event_waits_for_update_at_when_empty_while_field_fetches_immediat
         kind="fields",
         calendar=cal,
         cache=store,
-        source_factory=lambda _, __: field_src,
+        source_factory=lambda _, __, **kw: field_src,
     )
-    assert await field_runner.poll_once(now=datetime(2026, 11, 27, 13, 55, tzinfo=TZ_SH)) is True
+    field_daily = DailyRunner(
+        name="fields-cutoff-test",
+        calendar=cal,
+        update_at="17:30",
+        retry_interval_seconds=0.05,
+        fn=lambda: field_runner.poll_once(now=t_before),
+        get_updated_at=lambda: field_runner.updated_at,
+        trading_days_only=True,
+        require_cutoff_when_empty=False,
+    )
+    assert await field_daily.tick_once(now=t_before) is True
     assert len(field_src.calls) == 1
 
 
@@ -678,12 +727,11 @@ def test_runtime_stream_filter_and_missing_calendar_validation(tmp_path: Path):
     rt = LivingRuntime(cfg, stream_filter="ashare.dragon_tiger")
     assert list(rt.scheduled_runners.keys()) == ["ashare.dragon_tiger"]
 
-    bad_cfg = LivingConfig(
-        calendars={"cn_stock": CalendarConfig(file=str(cal_file), update_at=None, sources=[SourceItemConfig(name="szse")])},
-        events=[EventConfig(table="ashare.dragon_tiger", calendar="missing_cal", sources=[SourceItemConfig(name="eastmoney")])],
-    )
-    with pytest.raises(ValueError, match="未在 calendars 配置中找到日历定义"):
-        LivingRuntime(bad_cfg)
+    with pytest.raises(ValueError, match="未定义的 calendar"):
+        LivingConfig(
+            calendars={"cn_stock": CalendarConfig(file=str(cal_file), update_at=None, sources=[SourceItemConfig(name="szse")])},
+            events=[EventConfig(table="ashare.dragon_tiger", calendar="missing_cal", sources=[SourceItemConfig(name="eastmoney")])],
+        )
 
 
 @pytest.mark.asyncio
@@ -703,6 +751,7 @@ async def test_xdxr_event_source_registered_and_adj_factor_empty_cache_skips_log
     await cal.ensure_ready(save=False)
 
     cache = SnapshotCache()
+    ctx = LivingContext(LivingConfig(), cache=cache)
     xdxr_runner = ScheduledTableRunner(
         config=EventConfig(
             table="ashare.xdxr",
@@ -712,12 +761,13 @@ async def test_xdxr_event_source_registered_and_adj_factor_empty_cache_skips_log
         kind="events",
         calendar=cal,
         cache=cache,
-        source_factory=lambda cfg, tbl: xdxr_src,
+        context=ctx,
+        source_factory=lambda cfg, tbl, **kw: xdxr_src,
     )
     with patch("cq.data.living.events.eastmoney.fetch_xdxr_rows", return_value=(["symbol"], [])):
         await xdxr_runner.poll_once(now=datetime(2026, 5, 15, 8, 35, tzinfo=TZ_SH))
 
-    src = BaostockAdjFactorSource(config=SourceItemConfig(name="baostock", xdxr="ashare.xdxr"))
+    src = BaostockAdjFactorSource(config=SourceItemConfig(name="baostock", xdxr="ashare.xdxr"), context=ctx)
     runner = ScheduledTableRunner(
         config=EventConfig(
             table="ashare.adj_factor",
@@ -727,13 +777,14 @@ async def test_xdxr_event_source_registered_and_adj_factor_empty_cache_skips_log
         kind="events",
         calendar=cal,
         cache=cache,
-        source_factory=lambda cfg, tbl: src,
+        context=ctx,
+        source_factory=lambda cfg, tbl, **kw: src,
     )
     with patch("cq.data.living.events.baostock.bs.login") as mock_login:
         refreshed = await runner.poll_once(now=datetime(2026, 5, 15, 20, 5, tzinfo=TZ_SH))
         mock_login.assert_not_called()
 
-    assert refreshed is False
+    assert refreshed is True
     assert runner._ready is True
     assert runner._updated_at is not None
 
@@ -752,8 +803,8 @@ async def test_baostock_adj_factor_queries_only_xdxr_symbols():
         ts=ts_ms,
         mode="events",
     )
-    src = BaostockAdjFactorSource(config=SourceItemConfig(name="baostock", xdxr="ashare.xdxr"))
-    src.bind_cache(cache)
+    ctx = LivingContext(LivingConfig(), cache=cache)
+    src = BaostockAdjFactorSource(config=SourceItemConfig(name="baostock", xdxr="ashare.xdxr"), context=ctx)
 
     class _FakeRS:
         def __init__(self, rows: List[List[str]]) -> None:
@@ -795,8 +846,7 @@ async def test_baostock_adj_factor_queries_only_xdxr_symbols():
     }
 
     # 当显式设置 xdxr=None 时，即使 cache 中已有 ashare.xdxr，也应走 Baostock 全市场扫描
-    src_full = BaostockAdjFactorSource(config=SourceItemConfig(name="baostock", xdxr=None))
-    src_full.bind_cache(cache)
+    src_full = BaostockAdjFactorSource(config=SourceItemConfig(name="baostock", xdxr=None), context=ctx)
     with (
         patch("cq.data.living.events.baostock.bs.login", return_value=login_ok),
         patch("cq.data.living.events.baostock.bs.logout"),
@@ -843,8 +893,8 @@ async def test_baostock_adj_factor_stale_cache_errors_and_validation():
         mode="events",
         trade_date="2026-05-14",
     )
-    src_stale = BaostockAdjFactorSource(config=SourceItemConfig(name="baostock", xdxr="ashare.xdxr"))
-    src_stale.bind_cache(stale_cache)
+    stale_ctx = LivingContext(LivingConfig(), cache=stale_cache)
+    src_stale = BaostockAdjFactorSource(config=SourceItemConfig(name="baostock", xdxr="ashare.xdxr"), context=stale_ctx)
 
     with (
         patch("cq.data.living.events.baostock.bs.login", return_value=login_ok),
@@ -905,12 +955,15 @@ async def test_baostock_adj_factor_stale_cache_errors_and_validation():
         with pytest.raises(RuntimeError, match="query_adjust_factor"):
             await src_explicit.fetch("ashare.adj_factor", "2026-05-15")
 
-    stop_ev = asyncio.Event()
-    stop_ev.set()
-    src_explicit.bind_stop_event(stop_ev)
+    stop_ctx = LivingContext(LivingConfig())
+    stop_ctx.reset_stop_event().set()
+    src_stopped = BaostockAdjFactorSource(
+        config=SourceItemConfig(name="baostock", symbols=["sz.000001"]),
+        context=stop_ctx,
+    )
     with (
         patch("cq.data.living.events.baostock.bs.login", return_value=login_ok),
         patch("cq.data.living.events.baostock.bs.logout"),
     ):
         with pytest.raises(InterruptedError):
-            await src_explicit.fetch("ashare.adj_factor", "2026-05-15")
+            await src_stopped.fetch("ashare.adj_factor", "2026-05-15")

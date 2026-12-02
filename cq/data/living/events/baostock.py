@@ -12,7 +12,7 @@ from loguru import logger
 
 from cq.data.living.events.registry import register_event_source
 from cq.data.living.model import TableFetchResult
-from cq.data.living.scheduled import BaseTableSource
+from cq.data.living.table_source import BaseTableSource
 from cq.data.provider.bs_primitives import bs_session, parse_positive_float
 from cq.data.utils.logger_utils import SuppressOutput
 
@@ -34,8 +34,8 @@ class BaostockAdjFactorSource(BaseTableSource):
 
     name = "baostock"
 
-    def __init__(self, config: Any = None, *, bs_module: Any = None) -> None:
-        super().__init__(config)
+    def __init__(self, config: Any = None, *, bs_module: Any = None, **kwargs: Any) -> None:
+        super().__init__(config, **kwargs)
         self._bs = bs_module
 
     def _resolve_target_symbols(self, trade_date: str) -> Tuple[Optional[List[str]], bool]:
@@ -49,9 +49,9 @@ class BaostockAdjFactorSource(BaseTableSource):
             if raw_xdxr is not None and str(raw_xdxr).strip():
                 xdxr_table = str(raw_xdxr).strip()
 
-        if xdxr_table and self._cache is not None and self._cache.has_table(xdxr_table):
-            _, rows, source, ts = self._cache.get_snapshot_rows(xdxr_table)
-            cached_td = self._cache.get_table_trade_date(xdxr_table)
+        if xdxr_table and self.cache is not None and self.cache.has_table(xdxr_table):
+            _, rows, source, ts = self.cache.get_snapshot_rows(xdxr_table)
+            cached_td = self.cache.get_table_trade_date(xdxr_table)
             is_today_hit = False
             if source is not None:
                 if cached_td is not None:

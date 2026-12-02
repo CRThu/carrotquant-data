@@ -73,7 +73,7 @@ def test_living_config_defaults_and_expansion():
             StreamConfig(
                 table="test.snapshot",
                 calendar="cn_stock",
-                providers=[
+                sources=[
                     "eastmoney",
                     ProviderConfig(name="tencent", timeout="2s", batch_size=500),
                     "sina",
@@ -118,13 +118,13 @@ def test_living_config_defaults_and_expansion():
     assert stream.fallback.max_failures == 2
     assert stream.fallback.health_check_seconds == 30.0
 
-    # 验证 providers 按顺序自动赋予优先级
-    assert [p.name for p in stream.providers] == ["eastmoney", "tencent", "sina"]
-    assert [p.priority for p in stream.providers] == [1, 2, 3]
+    # 验证 sources 按顺序自动赋予优先级
+    assert [p.name for p in stream.sources] == ["eastmoney", "tencent", "sina"]
+    assert [p.priority for p in stream.sources] == [1, 2, 3]
     # 验证字典展开项的属性
-    assert stream.providers[1].timeout_seconds == 2.0
-    assert stream.providers[1].batch_size == 500
-    assert stream.providers[1].get("batch_size") == 500
+    assert stream.sources[1].timeout_seconds == 2.0
+    assert stream.sources[1].batch_size == 500
+    assert stream.sources[1].get("batch_size") == 500
 
 
 def test_load_living_yaml(config_dir):
@@ -169,23 +169,23 @@ def test_load_living_yaml(config_dir):
     assert stock_stream.table == "ashare.snapshot"
     assert stock_stream.calendar == "cn_stock"
     assert stock_stream.symbols == "cn_ashare"
-    assert len(stock_stream.providers) == 5
-    assert [p.name for p in stock_stream.providers] == [
+    assert len(stock_stream.sources) == 5
+    assert [p.name for p in stock_stream.sources] == [
         "sina",
         "tencent",
         "wallstreetcn",
         "xueqiu",
         "eastmoney",
     ]
-    assert stock_stream.providers[0].priority == 1
-    assert stock_stream.providers[-1].get("interval") == "60s"
+    assert stock_stream.sources[0].priority == 1
+    assert stock_stream.sources[-1].get("interval") == "60s"
 
     index_stream = cfg.get_stream("aindex.snapshot")
     assert index_stream is not None
     assert index_stream.table == "aindex.snapshot"
     assert index_stream.calendar == "cn_stock"
-    assert len(index_stream.providers) == 5
-    assert index_stream.providers[0].name == "sina"
+    assert len(index_stream.sources) == 5
+    assert index_stream.sources[0].name == "sina"
 
 
 def test_ashare_snapshot_frame_to_dict():
@@ -361,3 +361,57 @@ living:
     from cq.data.living.cli import _resolve_living_config_path
     assert _resolve_living_config_path(None) == str(yaml_path)
     assert _resolve_living_config_path(str(custom_yaml)) == str(custom_yaml)
+
+
+def test_living_config_validates_refs_session_hours_jitter_and_flush():
+    """验证 LivingConfig 引用完整性、parse_session 单数字小时、LimiterConfig.jitter 与 FlushConfig 校验。"""
+    from pydantic import ValidationError
+    from cq.data.living.config.models import (
+        FlushConfig,
+        LimiterConfig,
+        ProviderConfig,
+        SymbolsConfig,
+    )
+
+    with pytest.raises(ValueError, match="未定义的 calendar"):
+        LivingConfig(
+            streams=[
+                StreamConfig(
+                    table="ashare.snapshot",
+                    calendar="no_such_cal",
+                    sources=[ProviderConfig(name="sina")],
+                )
+            ]
+        )
+
+    with pytest.raises(ValueError, match="未定义的 symbols"):
+        LivingConfig(
+            streams=[
+                StreamConfig(
+                    table="ashare.snapshot",
+                    calendar="cn_stock",
+                    symbols="no_such_pool",
+                    sources=[ProviderConfig(name="sina")],
+                )
+            ]
+        )
+
+    cal_cfg = CalendarConfig(retry_interval="2m")
+    sym_cfg = SymbolsConfig(retry_interval="90s")
+    assert cal_cfg.retry_interval_seconds == 120.0
+    assert sym_cfg.retry_interval_seconds == 90.0
+
+    sess = parse_session("9:30-11:30")
+    assert sess.start == "09:30:00"
+    assert sess.end == "11:30:00"
+    assert sess.cross_midnight is False
+    with pytest.raises(ValueError, match="非法时段"):
+        parse_session("bad-time")
+
+    with pytest.raises(ValueError, match="jitter"):
+        LimiterConfig(jitter=(0.5, 0.1))
+
+    with pytest.raises(ValidationError):
+        FlushConfig(archive="")
+    with pytest.raises(ValidationError):
+        FlushConfig(archive="25:99")

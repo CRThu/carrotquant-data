@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Tuple
 
 from cq.data.living.fields.registry import register_field_source
-from cq.data.living.scheduled import EastMoneyScheduledBase
+from cq.data.living.table_source import EastMoneyScheduledBase
 from cq.data.provider.em_primitives import BOARD_CONS_SCHEMA, fetch_all_board_cons_rows
 
 

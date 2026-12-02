@@ -35,15 +35,18 @@ class SymbolPoolService:
         *,
         pool_name: str = "default",
         sources: Optional[Sequence[BaseSymbolSource]] = None,
-        refresh_retry_seconds: float = 300.0,
+        refresh_retry_seconds: Optional[float] = None,
         max_stale_days: Optional[int] = 7,
+        limiters: Optional[Any] = None,
     ):
         self.config = config or SymbolsConfig()
         self.pool_name = pool_name
         self._tz = ZoneInfo(self.config.timezone)
         self._explicit_sources = list(sources) if sources is not None else None
-        self._refresh_retry_seconds = max(0.0, float(refresh_retry_seconds))
+        retry_val = self.config.retry_interval_seconds if refresh_retry_seconds is None else refresh_retry_seconds
+        self._refresh_retry_seconds = max(0.0, float(retry_val))
         self._max_stale_days = max_stale_days
+        self._limiters = limiters
         self._last_refresh_attempt_mono: Optional[float] = None
         self._symbols: List[str] = []
         self._names: Dict[str, str] = {}
@@ -109,7 +112,13 @@ class SymbolPoolService:
             now=now,
         )
 
-    async def ensure_ready(self, *, save: bool = True, now: Optional[datetime] = None) -> bool:
+    async def ensure_ready(
+        self,
+        *,
+        save: bool = True,
+        now: Optional[datetime] = None,
+        respect_cooldown: bool = True,
+    ) -> bool:
         """
         确保本地标的池已加载且在有效期内；空池、超期或到达刷新时间时自动执行同步，返回是否触发了同步。
         无有效缓存或已超 ``max_stale_days`` 失效时，全源失败直接抛错；未超期例行刷新失败打 error 日志并按冷却间隔重试。
@@ -120,8 +129,8 @@ class SymbolPoolService:
             is_valid_fn=lambda: self.is_cache_valid(now=now),
             needs_refresh_fn=lambda: self.needs_refresh(now=now),
             sync_fn=lambda: self.sync(save=save),
-            last_attempt_mono=self._last_refresh_attempt_mono,
-            retry_seconds=self._refresh_retry_seconds,
+            last_attempt_mono=self._last_refresh_attempt_mono if respect_cooldown else None,
+            retry_seconds=self._refresh_retry_seconds if respect_cooldown else 0.0,
             tag=f"Symbols:{self.pool_name}",
             on_error=lambda err: setattr(self, "_last_error", err),
         )
@@ -134,7 +143,10 @@ class SymbolPoolService:
             should_close = False
         else:
             sorted_cfgs = sorted(self.config.sources, key=lambda c: c.priority)
-            ordered_sources = [SymbolSourceRegistry.create(cfg, self.config.kind) for cfg in sorted_cfgs]
+            ordered_sources = [
+                SymbolSourceRegistry.create(cfg, self.config.kind, limiters=self._limiters)
+                for cfg in sorted_cfgs
+            ]
             should_close = True
 
         if not ordered_sources:

@@ -43,7 +43,8 @@ from cq.data.living.config.models import (
 from cq.data.living.model.frame import AShareSnapshotFrame
 from cq.data.living.provider.base import BaseQuoteProvider, ProbeResult
 from cq.data.living.runtime import LivingRuntime
-from cq.data.living.scheduled import BaseTableSource, TableFetchResult
+from cq.data.living.model import TableFetchResult
+from cq.data.living.table_source import BaseTableSource
 from cq.data.living.server import LivingWSServer
 from cq.data.provider.em_primitives import LHB_SCHEMA
 from cq.data.service.data_reader import DataReader
@@ -160,7 +161,7 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
                 calendar="cn_stock",
                 interval="40ms",
                 flush=FlushConfig(chunk="1s", archive="15:05"),
-                providers=[ProviderConfig(name="tencent")],
+                sources=[ProviderConfig(name="tencent")],
             )
         ],
         events=[
@@ -252,11 +253,11 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         cfg,
         provider_factory=lambda _, __: provider,
         calendar_factory=lambda _, __: cal,
-        event_source_factory=lambda _, __: _LocalTableSource(ev_res),
-        field_source_factory=lambda _, __: _LocalTableSource(fld_res),
-        timeseries_source_factory=lambda _, __: _LocalTableSource(ts_res),
+        event_source_factory=lambda _, __, **kw: _LocalTableSource(ev_res),
+        field_source_factory=lambda _, __, **kw: _LocalTableSource(fld_res),
+        timeseries_source_factory=lambda _, __, **kw: _LocalTableSource(ts_res),
         symbols_override={"ashare.snapshot": ["sh.600000", "sz.000001"]},
-        idle_sleep_seconds=0.05,
+        max_idle_sleep_seconds=0.05,
     )
     server = LivingWSServer(runtime, cfg.server, manage_runtime=True)
 
@@ -309,7 +310,9 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         assert DataReader(data_dir=tmp_path).read_series("ashare.snapshot").is_empty()
 
         # 3. 到达盘后归档时间点：当日 + 停牌历史日一并归档
-        await runner.maybe_persist(now=datetime(2026, 11, 27, 15, 5, 0, tzinfo=ZoneInfo("Asia/Shanghai")))
+        await runtime._archive_runners["ashare.snapshot"].tick_once(
+            now=datetime(2026, 11, 27, 15, 5, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+        )
         assert runner._storage.has_staged_data() is False
     finally:
         await server.stop()
@@ -345,9 +348,9 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         cfg,
         provider_factory=lambda _, __: provider,
         calendar_factory=lambda _, __: cal,
-        event_source_factory=lambda _, __: _LocalTableSource(ev_res),
-        field_source_factory=lambda _, __: _LocalTableSource(fld_res),
-        timeseries_source_factory=lambda _, __: _LocalTableSource(ts_res),
+        event_source_factory=lambda _, __, **kw: _LocalTableSource(ev_res),
+        field_source_factory=lambda _, __, **kw: _LocalTableSource(fld_res),
+        timeseries_source_factory=lambda _, __, **kw: _LocalTableSource(ts_res),
         symbols_override={"ashare.snapshot": ["sh.600000", "sz.000001"]},
     )
     await rt_recover.prepare()

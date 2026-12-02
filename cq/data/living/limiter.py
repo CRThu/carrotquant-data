@@ -131,10 +131,70 @@ class AsyncRateLimiter:
             sem.release()
 
 
-class RateLimiterRegistry:
-    """进程内共享限流器注册表，按策略名维护单例实例。"""
+class LimiterManager:
+    """可实例化的限流器容器，按策略名维护独立的 AsyncRateLimiter 实例。"""
 
-    _limiters: Dict[str, AsyncRateLimiter] = {}
+    def __init__(self) -> None:
+        self._limiters: Dict[str, AsyncRateLimiter] = {}
+
+    def configure(
+        self,
+        name: str,
+        *,
+        concurrency: Optional[int] = None,
+        min_interval: float = 0.0,
+        jitter_range: Tuple[float, float] = (0.0, 0.0),
+        rpm: Optional[int] = None,
+    ) -> AsyncRateLimiter:
+        """注册或覆盖指定名称的限流器实例。"""
+        key = name.strip().lower()
+        if not key:
+            raise ValueError("limiter name must be non-empty")
+        limiter = AsyncRateLimiter(
+            concurrency=concurrency,
+            min_interval=min_interval,
+            jitter_range=jitter_range,
+            rpm=rpm,
+        )
+        self._limiters[key] = limiter
+        return limiter
+
+    def get(
+        self,
+        name: str,
+        *,
+        default_concurrency: Optional[int] = None,
+        default_min_interval: float = 0.0,
+        default_jitter_range: Tuple[float, float] = (0.0, 0.0),
+        default_rpm: Optional[int] = None,
+    ) -> AsyncRateLimiter:
+        """获取指定名称的限流器；未注册时按默认参数惰性创建。"""
+        key = name.strip().lower()
+        if key not in self._limiters:
+            self._limiters[key] = AsyncRateLimiter(
+                concurrency=default_concurrency,
+                min_interval=default_min_interval,
+                jitter_range=default_jitter_range,
+                rpm=default_rpm,
+            )
+        return self._limiters[key]
+
+    def list_registered(self) -> List[str]:
+        """列出所有已注册的限流策略名称。"""
+        return sorted(self._limiters.keys())
+
+    def clear(self) -> None:
+        """清空容器内限流器。"""
+        self._limiters.clear()
+
+
+_DEFAULT_LIMITER_MANAGER = LimiterManager()
+
+
+class RateLimiterRegistry:
+    """进程内默认共享限流器注册表门面（独立场景使用；LivingRuntime 使用实例级 LimiterManager）。"""
+
+    _limiters = _DEFAULT_LIMITER_MANAGER._limiters
 
     @classmethod
     def configure(
@@ -147,17 +207,13 @@ class RateLimiterRegistry:
         rpm: Optional[int] = None,
     ) -> AsyncRateLimiter:
         """注册或覆盖指定名称的共享限流器实例。"""
-        key = name.strip().lower()
-        if not key:
-            raise ValueError("limiter name must be non-empty")
-        limiter = AsyncRateLimiter(
+        return _DEFAULT_LIMITER_MANAGER.configure(
+            name,
             concurrency=concurrency,
             min_interval=min_interval,
             jitter_range=jitter_range,
             rpm=rpm,
         )
-        cls._limiters[key] = limiter
-        return limiter
 
     @classmethod
     def get(
@@ -170,22 +226,20 @@ class RateLimiterRegistry:
         default_rpm: Optional[int] = None,
     ) -> AsyncRateLimiter:
         """获取指定名称的共享限流器；未注册时按默认参数惰性创建。"""
-        key = name.strip().lower()
-        if key not in cls._limiters:
-            cls._limiters[key] = AsyncRateLimiter(
-                concurrency=default_concurrency,
-                min_interval=default_min_interval,
-                jitter_range=default_jitter_range,
-                rpm=default_rpm,
-            )
-        return cls._limiters[key]
+        return _DEFAULT_LIMITER_MANAGER.get(
+            name,
+            default_concurrency=default_concurrency,
+            default_min_interval=default_min_interval,
+            default_jitter_range=default_jitter_range,
+            default_rpm=default_rpm,
+        )
 
     @classmethod
     def list_registered(cls) -> List[str]:
         """列出所有已注册的限流策略名称。"""
-        return sorted(cls._limiters.keys())
+        return _DEFAULT_LIMITER_MANAGER.list_registered()
 
     @classmethod
     def clear(cls) -> None:
         """清空注册表（用于测试隔离）。"""
-        cls._limiters.clear()
+        _DEFAULT_LIMITER_MANAGER.clear()

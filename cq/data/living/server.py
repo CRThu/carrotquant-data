@@ -299,6 +299,9 @@ class LivingWSServer:
             return
 
         interval_raw = msg.get("interval_ms", DEFAULT_INTERVAL_MS)
+        if isinstance(interval_raw, bool):
+            self._enqueue_json(session, _error_ack(req_id, "subscribe", "'interval_ms' 必须是整数"))
+            return
         try:
             interval_ms = int(interval_raw)
         except (TypeError, ValueError):
@@ -542,9 +545,9 @@ class LivingWSServer:
 
     async def serve_forever(self, stop_event: Optional[asyncio.Event] = None) -> None:
         """前台持续运行网关直至收到取消信号或 ``stop_event``。"""
-        await self.start()
         wait_event = stop_event or asyncio.Event()
         try:
+            await self.start()
             await wait_event.wait()
         except (KeyboardInterrupt, asyncio.CancelledError):
             pass

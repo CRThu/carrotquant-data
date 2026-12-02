@@ -44,13 +44,15 @@ class _EastMoneySymbolBaseSource(AsyncHttpSessionMixin, BaseSymbolSource):
         *,
         session: Optional[AsyncSession] = None,
         rate_limiter: Optional[AsyncRateLimiter] = None,
+        limiters: Optional[Any] = None,
         page_size: int = 100,
         **kwargs,
     ):
-        super().__init__(config=config, **kwargs)
+        super().__init__(config=config, limiters=limiters, **kwargs)
         self._init_http_session(session)
         limiter_key = (config.get("limiter") if config is not None else None) or self.source_name
-        self._limiter = rate_limiter or RateLimiterRegistry.get(
+        limiter_mgr = limiters if limiters is not None else RateLimiterRegistry
+        self._limiter = rate_limiter or limiter_mgr.get(
             limiter_key,
             default_concurrency=1,
             default_min_interval=1.0,
@@ -93,6 +95,7 @@ class _EastMoneySymbolBaseSource(AsyncHttpSessionMixin, BaseSymbolSource):
                 data = resp.json()
                 if isinstance(data, dict) and data.get("data"):
                     return data["data"]
+                last_exc = RuntimeError(f"EM clist empty data from {url}")
             except Exception as exc:
                 last_exc = exc
 

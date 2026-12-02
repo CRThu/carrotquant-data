@@ -34,7 +34,7 @@ from cq.data.living.model import AIndexSnapshotFrame, AShareSnapshotFrame, Table
 from cq.data.living.storage import ScheduledStorage, StreamStorage
 from cq.data.living.provider.base import BaseQuoteProvider, ProbeResult
 from cq.data.living.runtime import LivingRuntime
-from cq.data.living.scheduled import BaseTableSource
+from cq.data.living.table_source import BaseTableSource
 from cq.data.service.data_reader import DataReader
 from cq.data.service.metadata_reader import MetadataReader
 
@@ -590,7 +590,7 @@ async def test_runtime_persistence_lifecycle_and_disabled_flag(tmp_path):
                 table="aindex.snapshot",
                 calendar="cn_stock",
                 flush=FlushConfig(chunk="10m", archive="15:05"),
-                providers=[ProviderConfig(name="tencent")],
+                sources=[ProviderConfig(name="tencent")],
             )
         ],
         events=[
@@ -630,8 +630,8 @@ async def test_runtime_persistence_lifecycle_and_disabled_flag(tmp_path):
         cfg,
         provider_factory=lambda _, __: _StubQuoteProvider([frame]),
         calendar_factory=lambda _, __: _StubCalendar(),
-        event_source_factory=lambda _, __: _StubTableSource(ev_res),
-        field_source_factory=lambda _, __: _StubTableSource(fld_res),
+        event_source_factory=lambda _, __, **kw: _StubTableSource(ev_res),
+        field_source_factory=lambda _, __, **kw: _StubTableSource(fld_res),
         symbols_override={"aindex.snapshot": ["sh.000001"]},
     )
 
@@ -646,8 +646,10 @@ async def test_runtime_persistence_lifecycle_and_disabled_flag(tmp_path):
     assert runner._storage.pending_count() == 0
     assert runner._storage.has_staged_data("2026-11-27") is True
 
-    # 模拟到达 15:05 盘后归档时间点
-    await runner.maybe_persist(now=datetime(2026, 11, 27, 15, 5, 0, tzinfo=ZoneInfo("Asia/Shanghai")))
+    # 模拟到达 15:05 盘后归档时间点（由独立 DailyRunner 驱动）
+    await runtime._archive_runners["aindex.snapshot"].tick_once(
+        now=datetime(2026, 11, 27, 15, 5, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+    )
     assert runner._storage.has_staged_data("2026-11-27") is False
     assert (tmp_path / "aindex.snapshot" / "year=2026" / "month=11" / "day=27" / "data.parquet").is_file()
 
@@ -663,8 +665,8 @@ async def test_runtime_persistence_lifecycle_and_disabled_flag(tmp_path):
         cfg,
         provider_factory=lambda _, __: _StubQuoteProvider([frame]),
         calendar_factory=lambda _, __: _StubCalendar(),
-        event_source_factory=lambda _, __: _StubTableSource(ev_res),
-        field_source_factory=lambda _, __: _StubTableSource(fld_res),
+        event_source_factory=lambda _, __, **kw: _StubTableSource(ev_res),
+        field_source_factory=lambda _, __, **kw: _StubTableSource(fld_res),
         symbols_override={"aindex.snapshot": ["sh.000001"]},
         storage_dir=str(disabled_dir),
         storage_enabled=False,
@@ -720,7 +722,7 @@ async def test_stream_runner_run_loop_chunk_session_exit_archive_and_graceful_st
                 calendar="cn_stock",
                 interval="30ms",
                 flush=FlushConfig(chunk="1s", archive="15:05"),
-                providers=[ProviderConfig(name="tencent")],
+                sources=[ProviderConfig(name="tencent")],
             )
         ],
     )
@@ -729,7 +731,7 @@ async def test_stream_runner_run_loop_chunk_session_exit_archive_and_graceful_st
         provider_factory=lambda _, __: _SeqProvider(ProviderConfig(name="tencent")),
         calendar_factory=lambda _, __: cal,
         symbols_override={"ashare.snapshot": ["sh.600000", "sz.000001"]},
-        idle_sleep_seconds=0.05,
+        max_idle_sleep_seconds=0.05,
     )
 
     await runtime.start()
@@ -752,7 +754,7 @@ async def test_stream_runner_run_loop_chunk_session_exit_archive_and_graceful_st
             await asyncio.sleep(0.03)
         assert runner._storage.pending_count() == 0
 
-        # 3. 到达 15:05 盘后归档：当日与停牌股历史日分片一并归档；当日不重复归档，次日自动复位
+        # 3. 到达 15:05 盘后归档（由独立 DailyRunner 驱动）：当日与停牌股历史日分片一并归档；当日不重复归档，次日自动复位
         archive_calls = 0
         orig_archive = runner._storage.archive
 
@@ -762,21 +764,22 @@ async def test_stream_runner_run_loop_chunk_session_exit_archive_and_graceful_st
             return await orig_archive(*args, **kwargs)
 
         runner._storage.archive = _spy_archive
+        archive_job = runtime._archive_runners["ashare.snapshot"]
         t_close_d1 = datetime(2026, 11, 27, 15, 5, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
-        await runner.maybe_persist(now=t_close_d1)
-        await runner.maybe_persist(now=t_close_d1)
+        await archive_job.tick_once(now=t_close_d1)
+        await archive_job.tick_once(now=t_close_d1)
         assert archive_calls == 1
         assert runner._storage.has_staged_data() is False
 
         # 次日再收到新数据且到达 15:05 应允许重新归档
         ts_next = int(datetime(2026, 11, 28, 14, 59, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
         runner._storage.append([_make_stock_frame("sh.600000", 11.2, ts_next)])
-        await runner.maybe_persist(now=datetime(2026, 11, 28, 15, 5, 0, tzinfo=ZoneInfo("Asia/Shanghai")))
+        await archive_job.tick_once(now=datetime(2026, 11, 28, 15, 5, 0, tzinfo=ZoneInfo("Asia/Shanghai")))
         assert archive_calls == 2
     finally:
         await runtime.stop()
 
-    assert not runtime._tasks
+    assert not runtime.scheduler.is_running
     reader = DataReader(data_dir=tmp_path)
     df = reader.read_series("ashare.snapshot")
     assert set(df["symbol"].to_list()) == {"sh.600000", "sz.000001"}
@@ -817,7 +820,7 @@ async def test_scheduled_table_runner_retry_on_persist_failure(tmp_path):
     rt = LivingRuntime(
         cfg,
         calendar_factory=lambda _, __: _StubCalendar(),
-        event_source_factory=lambda _, __: _CountingSource(SourceItemConfig(name="eastmoney")),
+        event_source_factory=lambda _, __, **kw: _CountingSource(SourceItemConfig(name="eastmoney")),
     )
     runner = rt.scheduled_runners["ashare.dragon_tiger"]
     assert rt._scheduled_storage is not None
@@ -834,12 +837,15 @@ async def test_scheduled_table_runner_retry_on_persist_failure(tmp_path):
     rt._scheduled_storage.save_result = _flaky_save
 
     # 首轮 fetch 成功，save_result 抛错被捕获隔离，保留 _pending_save
-    assert await runner.poll_once() is True
+    daily = next(j for j in rt.scheduler.jobs if j.name == "events-ashare.dragon_tiger")
+    assert await daily.tick_once() is True
     assert fetch_calls["n"] == 1
     assert runner._pending_save is not None
 
-    # 次轮不再重打外部数据源，自动完成补偿落盘
-    await runner.poll_once()
+    # 次轮过冷却期后由 DailyRunner 自动触发补偿落盘，不再重打外部数据源
+    import asyncio
+    await asyncio.sleep(0.06)
+    assert await daily.tick_once() is True
     assert fetch_calls["n"] == 1
     assert runner._pending_save is None
     df = DataReader(data_dir=tmp_path).read_events("ashare.dragon_tiger")
@@ -880,7 +886,7 @@ async def test_scheduled_runner_pending_save_does_not_starve_new_fetch(tmp_path)
     rt = LivingRuntime(
         cfg,
         calendar_factory=lambda _, __: _StubCalendar(),
-        field_source_factory=lambda _, __: _FieldSource(SourceItemConfig(name="eastmoney")),
+        field_source_factory=lambda _, __, **kw: _FieldSource(SourceItemConfig(name="eastmoney")),
     )
     runner = rt.scheduled_runners["ashare.concept"]
     runner._pending_save = TableFetchResult(
@@ -906,71 +912,6 @@ async def test_scheduled_runner_pending_save_does_not_starve_new_fetch(tmp_path)
     assert runner._pending_save is None
     df = DataReader(data_dir=tmp_path).read_events("ashare.concept")
     assert df["board_code"].to_list() == ["BK_TODAY"]
-
-
-def test_flush_config_validation_and_living_status_cli(tmp_path):
-    """验证 FlushConfig 非法时间格式拦截与 cqdata living status / run 参数边界。"""
-    from unittest.mock import patch
-    from pydantic import ValidationError
-    from typer.testing import CliRunner
-    from cq.data.entrypoints.cli import app
-
-    with pytest.raises(ValidationError):
-        FlushConfig(archive="")
-    with pytest.raises(ValidationError):
-        FlushConfig(archive="25:99")
-
-    yaml_path = tmp_path / "living.yaml"
-    yaml_path.write_text(
-        "living:\n  storage:\n    enabled: true\n  streams: []\n",
-        encoding="utf-8",
-    )
-
-    runner = CliRunner()
-    status_res = runner.invoke(app, ["living", "status", "-c", str(yaml_path)])
-    assert status_res.exit_code == 0, status_res.output
-    assert "Living 服务配置地址" in status_res.output
-
-    captured: Dict[str, Any] = {}
-
-    async def fake_serve(cfg, *, stream_filter=None):
-        captured["enabled"] = cfg.storage.enabled
-        captured["dir"] = cfg.storage.dir
-
-    with patch("cq.data.living.cli._serve_living", side_effect=fake_serve):
-        # 仅传 --no-storage 且原 dir=None 时，保持 dir 为 None 不强塞默认路径
-        res = runner.invoke(app, ["living", "run", "-c", str(yaml_path), "--no-storage", "--data-dir", "   "])
-        assert res.exit_code == 0, res.output
-        assert captured == {"enabled": False, "dir": None}
-
-
-def test_cli_living_run_storage_overrides(tmp_path):
-    """验证 cqdata living run 的 --data-dir 与 --no-storage 参数覆写到 cfg.storage。"""
-    from unittest.mock import patch
-    from typer.testing import CliRunner
-    from cq.data.entrypoints.cli import app
-
-    yaml_path = tmp_path / "living.yaml"
-    yaml_path.write_text(
-        "living:\n  storage:\n    enabled: true\n    dir: data/living\n  streams: []\n",
-        encoding="utf-8",
-    )
-
-    captured: Dict[str, Any] = {}
-
-    async def fake_serve(cfg, *, stream_filter=None):
-        captured["enabled"] = cfg.storage.enabled
-        captured["dir"] = cfg.storage.dir
-
-    runner = CliRunner()
-    with patch("cq.data.living.cli._serve_living", side_effect=fake_serve):
-        res1 = runner.invoke(app, ["living", "run", "-c", str(yaml_path), "--data-dir", str(tmp_path / "custom")])
-        assert res1.exit_code == 0, res1.output
-        assert captured == {"enabled": True, "dir": str(tmp_path / "custom")}
-
-        res2 = runner.invoke(app, ["living", "run", "-c", str(yaml_path), "--no-storage"])
-        assert res2.exit_code == 0, res2.output
-        assert captured == {"enabled": False, "dir": "data/living"}
 
 
 @pytest.mark.asyncio

@@ -61,7 +61,7 @@ async def _probe_streams(
 
     for s in matched:
         typer.echo(f"--- 数据流 [{s.table}] ---")
-        for p in s.providers:
+        for p in s.sources:
             try:
                 provider = LivingProviderRegistry.create(p, table=s.table)
                 async with provider:
@@ -108,12 +108,12 @@ def run_cmd(
     前台启动 Living 实时行情采集与 WebSocket 广播守护进程
     """
     resolved_config = _resolve_living_config_path(config)
-    cfg = load_living_config(resolved_config, root=root)
+    clean_data_dir = data_dir.strip() if data_dir is not None and data_dir.strip() else None
+    cfg = load_living_config(resolved_config, root=root, storage_dir=clean_data_dir)
     resolved_log_dir = log_dir or cfg.log.dir or settings.log_dir
     resolved_log_level = (log_level or cfg.log.level or settings.log_level).upper()
     resolved_storage_enabled = False if no_storage else cfg.storage.enabled
-    clean_data_dir = data_dir.strip() if data_dir is not None and data_dir.strip() else None
-    resolved_data_dir = clean_data_dir or cfg.storage.dir or settings.data_dir
+    resolved_data_dir = cfg.storage.dir or clean_data_dir or settings.data_dir
     settings.log_dir = resolved_log_dir
     settings.log_level = resolved_log_level
     setup_logger(log_level=resolved_log_level, log_dir=resolved_log_dir, log_file_prefix="living")
@@ -122,10 +122,10 @@ def run_cmd(
             ws=ws if ws is not None else cfg.server.ws,
             token=token if token is not None else cfg.server.token,
         )
-    if clean_data_dir is not None or no_storage:
+    if no_storage:
         cfg.storage = StorageConfig(
             enabled=resolved_storage_enabled,
-            dir=clean_data_dir if clean_data_dir is not None else cfg.storage.dir,
+            dir=cfg.storage.dir,
         )
 
     active_streams = [s for s in cfg.streams if stream is None or s.table == stream or s.name == stream]
@@ -150,7 +150,7 @@ def run_cmd(
         fg=typer.colors.GREEN,
     )
     for s in active_streams:
-        typer.echo(f"    - [stream]     {s.table} (采样周期: {s.interval}, 驱动源: {len(s.providers)})")
+        typer.echo(f"    - [stream]     {s.table} (采样周期: {s.interval}, 驱动源: {len(s.sources)})")
     for e in active_events:
         typer.echo(f"    - [event]      {e.table} (定时: {e.update_at}, 重试: {e.retry_interval})")
     for f in active_fields:

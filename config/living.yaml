@@ -107,7 +107,7 @@ living:
       calendar: cn_stock              # 显式复用顶层定义的 cn_stock 交易日历
       symbols: cn_ashare              # 显式复用顶层定义的 cn_ashare 标的代码池
       # 报价驱动顺位列表 (书写顺序即优先级)；东财限流由 limiters.eastmoney 控制，interval 为单源整轮冷却
-      providers:
+      sources:
         - sina
         - tencent
         - wallstreetcn
@@ -116,7 +116,7 @@ living:
           interval: 60s
 
       # --- [如需针对特定源展开微调参数，原生支持字典展开] ---
-      # providers:
+      # sources:
       #   - tencent
       #   - name: sina
       #     timeout: 2s
@@ -137,7 +137,7 @@ living:
     - table: aindex.snapshot
       calendar: cn_stock              # 显式复用 cn_stock 交易日历
       symbols: cn_aindex              # 显式复用 cn_aindex 标的代码池
-      providers:
+      sources:
         - sina
         - tencent
         - wallstreetcn
@@ -151,7 +151,7 @@ living:
     # --------------------------------------------------------------------------
     # - table: aetf.snapshot
     #   calendar: cn_stock
-    #   providers:
+    #   sources:
     #     - eastmoney
     #     - tencent
     #     - sina
@@ -162,7 +162,7 @@ living:
     # --------------------------------------------------------------------------
     # - table: cfutures.snapshot
     #   calendar: cn_futures
-    #   providers:
+    #   sources:
     #     - openctp
     #   interval: 1s
 

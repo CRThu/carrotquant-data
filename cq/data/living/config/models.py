@@ -40,17 +40,27 @@ class SessionItem(BaseModel):
     cross_midnight: bool = False
 
 
+def _normalize_session_time(raw: str) -> str:
+    parts = [p.strip() for p in raw.strip().split(":")]
+    if len(parts) not in (2, 3) or any(not p.isdigit() for p in parts):
+        raise ValueError(f"非法时段格式: {raw!r}，应为 HH:MM 或 HH:MM:SS")
+    hh = int(parts[0])
+    mm = int(parts[1])
+    ss = int(parts[2]) if len(parts) == 3 else 0
+    if not (0 <= hh <= 23 and 0 <= mm <= 59 and 0 <= ss <= 59):
+        raise ValueError(f"时段超出合法范围: {raw!r}")
+    return f"{hh:02d}:{mm:02d}:{ss:02d}"
+
+
 def parse_session(s: str) -> SessionItem:
     """
-    解析字符串时段区间 (如 '09:30-11:30' 或 '21:00-02:30')。
+    解析字符串时段区间 (如 '09:30-11:30'、'9:30-11:30' 或 '21:00-02:30')。
     """
     parts = s.split("-")
-    start = parts[0].strip()
-    end = parts[1].strip()
-    if len(start) == 5:
-        start += ":00"
-    if len(end) == 5:
-        end += ":00"
+    if len(parts) != 2:
+        raise ValueError(f"非法时段区间格式: {s!r}，应为 'HH:MM-HH:MM'")
+    start = _normalize_session_time(parts[0])
+    end = _normalize_session_time(parts[1])
     return SessionItem(start=start, end=end, cross_midnight=(end < start))
 
 
@@ -99,6 +109,7 @@ class CachedSourceConfig(BaseModel):
     """带本地 JSON 缓存、每日定时刷新 (update_at) 与顺位回退数据源的公共配置基类。"""
     file: str = Field(..., description="本地缓存文件路径")
     update_at: Optional[str] = Field(default="08:30", description="每日自动刷新时间 (HH:MM)；设为 null 关闭自动更新")
+    retry_interval: str = Field(default="5m", description="拉取失败时的冷却重试间隔")
     timezone: str = Field(default="Asia/Shanghai", description="所属市场 IANA 时区")
     sources: List[SourceItemConfig] = Field(default_factory=list, description="顺位回退数据源列表")
 
@@ -106,6 +117,11 @@ class CachedSourceConfig(BaseModel):
     @classmethod
     def validate_update_at(cls, value: Optional[str]) -> Optional[str]:
         return parse_update_at(value)
+
+    @property
+    def retry_interval_seconds(self) -> float:
+        """重试冷却间隔转换为秒数。"""
+        return parse_duration(self.retry_interval)
 
     @model_validator(mode="before")
     @classmethod
@@ -209,7 +225,7 @@ class StreamConfig(BaseModel):
     calendar: str = Field(default="cn_stock", description="显式关联的市场日历标识 (对应顶层 calendars 中的定义)")
     symbols: Optional[str] = Field(default=None, description="显式关联的标的代码池标识 (对应顶层 symbols 中的定义)")
     name: Optional[str] = Field(default=None, description="流通道别名 (默认等于 table)")
-    providers: List[ProviderConfig] = Field(default_factory=list, description="驱动源顺位列表")
+    sources: List[ProviderConfig] = Field(default_factory=list, description="驱动源顺位列表")
     interval: str = Field(default="3s", description="轮询采样周期")
     flush: FlushConfig = Field(default_factory=FlushConfig, description="分级落盘配置")
     fallback: FallbackConfig = Field(default_factory=FallbackConfig, description="顺位回退配置")
@@ -219,10 +235,10 @@ class StreamConfig(BaseModel):
     @classmethod
     def normalize_fields(cls, data: Any) -> Any:
         if isinstance(data, dict):
-            # 归一化 providers: 支持纯字符串、字典与 ProviderConfig 实例混写，自动按序赋予 priority
-            if "providers" in data and isinstance(data["providers"], list):
+            # 归一化 sources: 支持纯字符串、字典与 ProviderConfig 实例混写，自动按序赋予 priority
+            if "sources" in data and isinstance(data["sources"], list):
                 normalized = []
-                for idx, p in enumerate(data["providers"]):
+                for idx, p in enumerate(data["sources"]):
                     if isinstance(p, str):
                         item = {"name": p, "priority": idx + 1}
                     elif isinstance(p, dict):
@@ -236,7 +252,7 @@ class StreamConfig(BaseModel):
                     else:
                         item = p
                     normalized.append(item)
-                data["providers"] = normalized
+                data["sources"] = normalized
 
             if not data.get("name") and data.get("table"):
                 data["name"] = data["table"]
@@ -392,6 +408,16 @@ class LimiterConfig(BaseModel):
     jitter: Tuple[float, float] = Field(default=(0.0, 0.0), description="随机防指纹抖动范围 [min, max] (秒)")
     rpm: Optional[int] = Field(default=None, ge=1, description="每分钟最大请求数 (滑动窗口上限)")
 
+    @field_validator("jitter")
+    @classmethod
+    def validate_jitter(cls, value: Tuple[float, float]) -> Tuple[float, float]:
+        low, high = float(value[0]), float(value[1])
+        if low < 0 or high < 0:
+            raise ValueError("limiter.jitter 不能为负数")
+        if high < low:
+            raise ValueError("limiter.jitter 上界必须大于等于下界")
+        return (low, high)
+
 
 def _resolve_storage_file(
     file_val: Optional[str],
@@ -443,7 +469,7 @@ class LivingConfig(BaseModel):
 
     @model_validator(mode="after")
     def resolve_and_validate(self) -> "LivingConfig":
-        """校验表名唯一性，并在 root 非默认 '.' 时按 root 重定向所有相对路径。"""
+        """校验表名唯一性、calendar/symbols 引用完整性，并在 root 非默认 '.' 时重定向相对路径。"""
         seen: Dict[str, str] = {}
         for section, items in (
             ("streams", self.streams),
@@ -457,6 +483,14 @@ class LivingConfig(BaseModel):
                         f"重复的数据表定义 '{item.table}' (同时出现在 {seen[item.table]} 与 {section})"
                     )
                 seen[item.table] = section
+                if item.calendar not in self.calendars:
+                    raise ValueError(
+                        f"{section} 表 '{item.table}' 引用了未定义的 calendar '{item.calendar}'"
+                    )
+                if item.symbols is not None and item.symbols not in self.symbols:
+                    raise ValueError(
+                        f"{section} 表 '{item.table}' 引用了未定义的 symbols '{item.symbols}'"
+                    )
 
         if self.root != ".":
             self.apply_root(self.root)
@@ -531,6 +565,7 @@ def load_living_config(
     config_path: Union[str, Path],
     *,
     root: Optional[str] = None,
+    storage_dir: Optional[str] = None,
 ) -> LivingConfig:
     """
     从 YAML 或 JSON 文件加载并校验 LivingConfig（支持 ${VAR:-default} 环境变量插值）。
@@ -540,5 +575,9 @@ def load_living_config(
     root_data = dict(raw_dict.get("living", raw_dict))
     if root is not None and root.strip():
         root_data["root"] = root.strip()
+    if storage_dir is not None and storage_dir.strip():
+        storage_sec = dict(root_data.get("storage") or {})
+        storage_sec["dir"] = storage_dir.strip()
+        root_data["storage"] = storage_sec
 
     return LivingConfig.model_validate(root_data)

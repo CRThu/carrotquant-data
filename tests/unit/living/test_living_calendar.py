@@ -308,3 +308,80 @@ async def test_calendar_ensure_ready_cache_fallback_and_cooldown(tmp_path):
     assert warm_svc.needs_refresh(now=out_of_range_now) is True
     with pytest.raises(RuntimeError, match="All calendar sources failed"):
         await warm_svc.ensure_ready(save=True, now=out_of_range_now)
+
+
+def test_calendar_seconds_until_next_session_and_night_session(tmp_path):
+    """验证 seconds_until_next_session 在日间、午休、盘后、跨午夜夜盘与空日历下的行为。"""
+    from zoneinfo import ZoneInfo
+
+    tz_sh = ZoneInfo("Asia/Shanghai")
+    cal = TradeCalendarService(
+        CalendarConfig(
+            file=str(tmp_path / "cal.json"),
+            sessions=["09:30-11:30", "13:00-15:00"],
+        )
+    )
+    assert cal.seconds_until_next_session(max_sleep=30.0) == 30.0
+
+    cal._set_trading_days(["2026-11-27", "2026-11-30"], start_date="2026-11-01", end_date="2026-12-31")
+    assert cal.seconds_until_next_session(datetime(2026, 11, 27, 10, 0, 0, tzinfo=tz_sh)) == 0.0
+    assert cal.seconds_until_next_session(datetime(2026, 11, 27, 12, 59, 50, tzinfo=tz_sh), max_sleep=60.0) == pytest.approx(10.0)
+    assert cal.seconds_until_next_session(datetime(2026, 11, 27, 15, 1, 0, tzinfo=tz_sh), max_sleep=60.0) == 60.0
+
+    night_cal = TradeCalendarService(
+        CalendarConfig(
+            file=str(tmp_path / "night_cal.json"),
+            sessions=["09:00-11:30", "21:00-02:30"],
+        )
+    )
+    night_cal._set_trading_days(["2026-11-27"], start_date="2026-01-01", end_date="2026-12-31")
+    assert night_cal.is_in_session(datetime(2026, 11, 28, 1, 0, 0, tzinfo=tz_sh)) is True
+    assert night_cal.seconds_until_next_session(datetime(2026, 11, 28, 1, 0, 0, tzinfo=tz_sh)) == 0.0
+    assert night_cal.seconds_until_next_session(
+        datetime(2026, 11, 27, 20, 59, 45, tzinfo=tz_sh),
+        max_sleep=60.0,
+    ) == pytest.approx(15.0)
+
+
+@pytest.mark.asyncio
+async def test_calendar_single_cooldown_with_respect_cooldown_false(tmp_path):
+    """验证 ensure_ready(respect_cooldown=False) 允许由外部调度器单层控制重试冷却。"""
+    from zoneinfo import ZoneInfo
+    from cq.data.living.scheduler import DailyRunner
+
+    tz_sh = ZoneInfo("Asia/Shanghai")
+    calls = 0
+
+    class _FlakyCalSource(BaseCalendarSource):
+        name = "flaky"
+
+        async def fetch_range(self, start_date: str, end_date: str):
+            nonlocal calls
+            calls += 1
+            raise RuntimeError("transient network error")
+
+    cal = TradeCalendarService(
+        CalendarConfig(file=str(tmp_path / "cal.json"), update_at="08:30", retry_interval="50ms"),
+        sources=[_FlakyCalSource()],
+        refresh_retry_seconds=60.0,
+    )
+    cal._set_trading_days(["2026-12-02"], start_date="2026-01-01", end_date="2026-12-31")
+    cal._updated_at = "2026-12-01T08:30:00+08:00"
+
+    now_t = datetime(2026, 12, 2, 9, 0, tzinfo=tz_sh)
+    daily = DailyRunner(
+        name="cal-single-cooldown",
+        calendar=cal,
+        update_at="08:30",
+        retry_interval_seconds=0.05,
+        fn=lambda: cal.ensure_ready(save=False, now=now_t, respect_cooldown=False),
+        get_updated_at=lambda: cal._updated_at,
+        needs_refresh_fn=lambda dt: cal.needs_refresh(now=dt),
+        trading_days_only=False,
+        require_cutoff_when_empty=False,
+    )
+    await daily.tick_once(now=now_t)
+    assert calls == 1
+    await asyncio.sleep(0.06)
+    await daily.tick_once(now=now_t)
+    assert calls == 2

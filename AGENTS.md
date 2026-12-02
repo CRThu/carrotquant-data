@@ -40,11 +40,21 @@ CarrotQuant.Data/
 │       │   ├── cli.py                # cqdata living 子命令组 (run, probe, status)
 │       │   ├── config/               # living 配置模型与时段/时区装配器 (ServerConfig, CalendarConfig, StreamConfig)
 │       │   ├── calendar/             # 交易日历顺位回退同步与交易时段门控 (TradeCalendarService)
+│       │   ├── symbols/              # 标的池发现与本地缓存同步 (SymbolPoolService, SymbolSourceRegistry)
+│       │   ├── events/               # 盘后事件表采集源 (EventSourceRegistry, Baostock/EastMoney)
+│       │   ├── fields/               # 非时变截面表采集源 (FieldSourceRegistry, EastMoney)
+│       │   ├── timeseries/           # 盘后定时日线采集源 (TimeseriesSourceRegistry, EastMoney/Sina)
 │       │   ├── model/                # 实时数据模型 (AShareSnapshotFrame, AIndexSnapshotFrame, TableFetchResult)
 │       │   ├── provider/             # 实时高频采集驱动 (腾讯/新浪/华尔街见闻/雪球/东财)
+│       │   ├── context.py            # LivingContext 共享运行时上下文、事件广播与 LimiterManager 容器
+│       │   ├── failover.py           # FailoverChain 通用主备熔断切换状态机
+│       │   ├── limiter.py            # AsyncRateLimiter / LimiterManager / RateLimiterRegistry 限流器
+│       │   ├── scheduler.py          # DailyRunner / Scheduler 异步定时调度内核
+│       │   ├── scheduled_runner.py   # ScheduledTableRunner 定时表执行器 (events / fields / timeseries)
+│       │   ├── table_source.py       # BaseTableSource / EastMoneyScheduledBase 定时数据源契约
 │       │   ├── cache.py              # SnapshotCache 多表内存最新截面缓存与 compact/object 序列化
 │       │   ├── storage.py            # StreamStorage / ScheduledStorage 二级 Parquet 存储适配器
-│       │   ├── runtime.py            # LivingRuntime / StreamRunner 异步调度与熔断切换引擎
+│       │   ├── runtime.py            # LivingRuntime / StreamRunner 异步调度与编排协调器
 │       │   └── server.py             # LivingWSServer 纯 WebSocket 协议网关与 Token 握手鉴权
 │       ├── provider/                 # 离线数据源驱动层 (Baostock, EastMoney, TDX, StockDB, DataCleaner, ProviderManager)
 │       ├── service/                  # 离线业务逻辑层 (SyncManager, SyncTracker, DataReader, TaskPlanner, MetadataManager 等)
@@ -58,7 +68,7 @@ CarrotQuant.Data/
 │   ├── conftest.py                   # 全局 Fixtures 与根目录绝对路径单点抽象
 │   ├── fixtures/                     # 微型离线二进制测试桩 (如 tests/fixtures/tdx/vipdoc/)
 │   ├── unit/                         # 单元测试 (config, entrypoints, examples, living, provider, service, storage, utils)
-│   └── integration/                  # 集成测试 (entrypoints, provider, storage, sync)
+│   └── integration/                  # 集成测试 (entrypoints, living, provider, storage, sync)
 └── pyproject.toml                    # 项目构建与依赖配置 (含 pytest-xdist -n auto 与 bumpversion 闭环)
 ```
 
@@ -187,7 +197,9 @@ LivingRuntime & StreamRunner (异步多流调度协调器)
 
 ### 4.3 实时数据服务模块 (Living Daemon)
 - **版本归属**：`cq.data.living` 强绑定宿主包版本，单点权威引用 `from cq.data import __version__`，严禁独立维护版本号。
-- **`LivingRuntime` / `StreamRunner`** (`runtime.py`): 异步多流调度协调器，基于 `TradeCalendarService` 进行交易时段门控（非盘中零请求休眠），支持自动标的池发现与主备源连续失败熔断切换、探活恢复及 `StatusEvent` 状态广播。
+- **`LivingContext` / `LimiterManager`** (`context.py`, `limiter.py`): 共享运行时上下文，集中管理 `SnapshotCache`、`LimiterManager` 实例级限流器（多源按 `limiter_key` 共享配额，构造时直接注入）、`stop_event` 及快照/状态监听器。
+- **`LivingRuntime` / `StreamRunner` / `FailoverChain`** (`runtime.py`, `failover.py`): 异步多流调度协调器，基于 `TradeCalendarService` 进行交易时段门控（非盘中零请求休眠），支持自动标的池发现与主备源连续失败熔断切换、探活恢复及 `StatusEvent` 状态广播。
+- **`Scheduler` / `DailyRunner` / `ScheduledTableRunner` / `BaseTableSource`** (`scheduler.py`, `scheduled_runner.py`, `table_source.py`): 通用每日定时调度器与 `events`/`fields`/`timeseries` 定时表执行内核（跨日失效、Pending 补偿落盘），数据源统一通过构造注入 `context` 与 `symbol_pool`。
 - **`SnapshotCache`** (`cache.py`): 线程安全的内存最新截面缓存，按 `AShareSnapshotFrame` (33 列) 与 `AIndexSnapshotFrame` (13 列) 忠实序列化为 `compact` 矩阵或 `object` 数组。
 - **`LivingWSServer`** (`server.py`): 基于原生 `websockets` 的纯 WebSocket 服务网关（默认 `ws://127.0.0.1:8765/ws`），支持握手阶段可选 Token 鉴权（`Authorization: Bearer <token>` 或 `?token=<token>`）、`subscribe`/`unsubscribe`/`snapshot`/`health`/`ping` 指令及慢消费者有界队列旧帧淘汰保护。
 - **`StreamStorage` / `ScheduledStorage`** (`storage.py`): 复用 `ParquetStorage` 与 `MetadataManager` 实现二级持久化：`streams` 按 `year=YYYY/month=MM/day=DD/.staging` 微批暂存并于 `flush.archive`（或启动自愈）合并为 `data.parquet`；`events` 按 `year=YYYY/month=MM/data.parquet` 月度分区按 `trade_date` 幂等覆盖累积，`fields` 按平铺 `data.parquet` 全量覆盖最新截面。

@@ -702,3 +702,15 @@ async def test_symbol_pool_saves_names_and_detects_st(tmp_path: Path):
     assert svc_legacy.load() is True
     assert svc_legacy.symbols == ["sh.600000", "sz.000001"]
     assert svc_legacy.names == {}
+
+
+@pytest.mark.asyncio
+async def test_eastmoney_failure_does_not_trigger_cooldown():
+    """验证 EastMoneyAShareProvider.fetch_quotes 异常退出时不刷新 _last_poll_completed_at。"""
+    from unittest.mock import AsyncMock, patch
+
+    em = EastMoneyAShareProvider(ProviderConfig(name="eastmoney"), interval="60s")
+    with patch.object(em, "_fetch_clist_full_market", new=AsyncMock(side_effect=RuntimeError("network err"))):
+        with pytest.raises(RuntimeError, match="network err"):
+            await em.fetch_quotes(symbols=None)
+    assert em.cooldown_remaining() == 0.0

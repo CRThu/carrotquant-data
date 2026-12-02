@@ -23,7 +23,7 @@ import pytest
 from cq.data.living.config.models import LivingConfig, SourceItemConfig, SymbolsConfig, load_living_config
 from cq.data.living.model import AShareSnapshotFrame, TableFetchResult
 from cq.data.living.runtime import LivingRuntime
-from cq.data.living.scheduled import BaseTableSource
+from cq.data.living.table_source import BaseTableSource
 from cq.data.living.storage import ScheduledStorage
 from cq.data.living.symbols import SymbolPoolService
 from cq.data.living.timeseries import (
@@ -155,7 +155,7 @@ async def test_runtime_wires_timeseries_runner() -> None:
 
     runtime = LivingRuntime(
         cfg,
-        timeseries_source_factory=lambda s, t: _StubSource(config=s),
+        timeseries_source_factory=lambda s, t, **kw: _StubSource(config=s),
     )
     assert "ashare.kline.1d" in runtime.scheduled_runners
     assert runtime.scheduled_runners["ashare.kline.1d"].kind == "timeseries"
@@ -179,8 +179,7 @@ async def test_sina_daily_kline_source_and_living_yaml_valid(tmp_path: Path) -> 
     pool.ensure_ready = AsyncMock(return_value=True)
     pool._symbols = ["sh.600000"]
 
-    src = SinaDailyKlineSource(config=SourceItemConfig(name="sina"))
-    src.bind_symbol_pool(pool)
+    src = SinaDailyKlineSource(config=SourceItemConfig(name="sina"), symbol_pool=pool)
     fake_frame = AShareSnapshotFrame(
         symbol="sh.600000",
         timestamp=1796108400000,
@@ -344,3 +343,40 @@ async def test_scheduled_storage_timeseries_heal_pending(tmp_path: Path) -> None
     out = pl.read_parquet(tmp_path / "ashare.kline.1d/year=2026/data.parquet")
     assert len(out) == 1
     assert out["close"][0] == pytest.approx(10.4)
+
+
+@pytest.mark.asyncio
+async def test_eastmoney_daily_kline_source_fetch_end_to_end():
+    """验证 EastMoneyDailyKlineSource.fetch() 经 _provider.fetch_quotes 到 frames_to_daily_result 的完整链路。"""
+    from cq.data.living.config.models import LimiterConfig
+    from cq.data.living.context import LivingContext
+    from cq.data.living.timeseries.eastmoney import EastMoneyDailyKlineSource
+
+    ctx = LivingContext(LivingConfig(limiters={"eastmoney": LimiterConfig(concurrency=1, min_interval=0.0, rpm=60)}))
+    src = EastMoneyDailyKlineSource(config=SourceItemConfig(name="eastmoney"), context=ctx)
+    assert src._provider._rate_limiter is ctx.limiters.get("eastmoney")
+
+    fake_frame = AShareSnapshotFrame(
+        symbol="sh.600519",
+        timestamp=1796108400000,
+        datetime="2026-12-01 15:00:00",
+        date="2026-12-01",
+        time="15:00:00",
+        price=1500.0,
+        open=1490.0,
+        high=1510.0,
+        low=1485.0,
+        close=1500.0,
+        pre_close=1495.0,
+        volume=10000.0,
+        amount=15000000.0,
+    )
+    with patch.object(src._provider, "fetch_quotes", new=AsyncMock(return_value=[fake_frame])) as mock_fetch:
+        res = await src.fetch("ashare.kline.1d", "2026-12-01")
+        mock_fetch.assert_awaited_once_with(symbols=None)
+
+    assert res.source == "eastmoney"
+    assert len(res.rows) == 1
+    assert res.rows[0]["symbol"] == "sh.600519"
+    assert res.rows[0]["close"] == pytest.approx(1500.0)
+    await src.close()

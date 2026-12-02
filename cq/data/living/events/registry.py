@@ -6,7 +6,7 @@ from typing import Any, List, Optional, Type
 
 from cq.data.living.config.models import SourceItemConfig
 from cq.data.living.registry import ScopedClassRegistry, ScopedKey
-from cq.data.living.scheduled import BaseTableSource
+from cq.data.living.table_source import BaseTableSource
 
 EventSourceKey = ScopedKey
 

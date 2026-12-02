@@ -59,8 +59,10 @@ class BaseQuoteProvider(abc.ABC, Generic[TFrame]):
         timeout_seconds: Optional[float] = None,
         batch_size: Optional[int] = None,
         max_concurrency: Optional[int] = None,
+        limiters: Optional[Any] = None,
     ):
         self.config = config
+        self._limiters = limiters
         self.name = config.name if config is not None else self.source_name
 
         if timeout_seconds is not None:
@@ -92,6 +94,10 @@ class BaseQuoteProvider(abc.ABC, Generic[TFrame]):
     async def close(self) -> None:
         """释放底层网络连接池或客户端句柄。"""
         return None
+
+    def cooldown_remaining(self) -> float:
+        """返回整轮冷却剩余秒数；默认无冷却。"""
+        return 0.0
 
     async def __aenter__(self) -> Self:
         await self.open()

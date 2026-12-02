@@ -38,13 +38,14 @@ class TradeCalendarService:
         *,
         sources: Optional[Sequence[BaseCalendarSource]] = None,
         market: str = "cn_stock",
-        refresh_retry_seconds: float = 300.0,
+        refresh_retry_seconds: Optional[float] = None,
     ):
         self.config = config or CalendarConfig()
         self.market = market
         self._tz = ZoneInfo(self.config.timezone)
         self._explicit_sources = list(sources) if sources is not None else None
-        self._refresh_retry_seconds = max(0.0, float(refresh_retry_seconds))
+        retry_val = self.config.retry_interval_seconds if refresh_retry_seconds is None else refresh_retry_seconds
+        self._refresh_retry_seconds = max(0.0, float(retry_val))
         self._last_refresh_attempt_mono: Optional[float] = None
         self._trading_days_set: Set[str] = set()
         self._trading_days_sorted: List[str] = []
@@ -118,7 +119,13 @@ class TradeCalendarService:
             now=now,
         )
 
-    async def ensure_ready(self, *, save: bool = True, now: Optional[datetime] = None) -> bool:
+    async def ensure_ready(
+        self,
+        *,
+        save: bool = True,
+        now: Optional[datetime] = None,
+        respect_cooldown: bool = True,
+    ) -> bool:
         """
         确保本地日历已加载且在有效期内；需要刷新时自动执行同步，返回是否触发了同步。
         无有效缓存或已超出覆盖范围时，全源失败直接抛错；有效期内例行刷新失败打 error 日志并按冷却间隔重试。
@@ -129,8 +136,8 @@ class TradeCalendarService:
             is_valid_fn=lambda: self.is_cache_valid(now=now),
             needs_refresh_fn=lambda: self.needs_refresh(now=now),
             sync_fn=lambda: self.sync(save=save),
-            last_attempt_mono=self._last_refresh_attempt_mono,
-            retry_seconds=self._refresh_retry_seconds,
+            last_attempt_mono=self._last_refresh_attempt_mono if respect_cooldown else None,
+            retry_seconds=self._refresh_retry_seconds if respect_cooldown else 0.0,
             tag=f"Calendar:{self.market}",
             on_error=lambda err: setattr(self, "_last_error", err),
         )
@@ -294,6 +301,56 @@ class TradeCalendarService:
         if idx > 0:
             return self._trading_days_sorted[idx - 1]
         return None
+
+    def seconds_until_next_session(
+        self,
+        dt: Optional[datetime] = None,
+        *,
+        max_sleep: float = 60.0,
+    ) -> float:
+        """
+        计算距离下一个开盘时段的等待秒数（以 ``max_sleep`` 封顶防止时钟跳变或日历动态刷新漏检）。
+        若当前已在交易时段内，返回 0.0。
+        """
+        if dt is None:
+            local_dt = datetime.now(self._tz)
+        elif dt.tzinfo is None:
+            local_dt = dt.replace(tzinfo=self._tz)
+        else:
+            local_dt = dt.astimezone(self._tz)
+
+        if self.is_in_session(local_dt):
+            return 0.0
+
+        cap = max(0.05, float(max_sleep))
+        sessions = self.config.parsed_sessions
+        if not sessions or not self._trading_days_sorted:
+            return cap
+
+        today_str = local_dt.strftime("%Y-%m-%d")
+        candidate_days: List[str] = []
+        if today_str in self._trading_days_set:
+            candidate_days.append(today_str)
+        next_day = self.get_next_trading_day(today_str)
+        if next_day is not None:
+            candidate_days.append(next_day)
+
+        best_delta: Optional[float] = None
+        for day_str in candidate_days:
+            day_date = date.fromisoformat(day_str)
+            for sess in sessions:
+                hh, mm, ss = (int(x) for x in sess.start.split(":"))
+                open_dt = datetime(
+                    day_date.year, day_date.month, day_date.day,
+                    hh, mm, ss, tzinfo=self._tz,
+                )
+                delta = (open_dt - local_dt).total_seconds()
+                if delta > 0 and (best_delta is None or delta < best_delta):
+                    best_delta = delta
+
+        if best_delta is None:
+            return cap
+        return min(cap, max(0.05, best_delta))
 
     def get_status(self) -> Dict[str, Any]:
         """返回交易日历健康状态摘要（供 LivingRuntime.get_health 聚合）。"""

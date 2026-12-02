@@ -7,7 +7,7 @@ from typing import List
 from cq.data.living.config.models import ProviderConfig, SourceItemConfig
 from cq.data.living.model import TableFetchResult
 from cq.data.living.provider.sina import SinaAShareProvider
-from cq.data.living.scheduled import BaseTableSource
+from cq.data.living.table_source import BaseTableSource
 from cq.data.living.symbols.sources.sina import SinaAShareSymbolSource
 from cq.data.living.timeseries._utils import frames_to_daily_result
 from cq.data.living.timeseries.registry import register_timeseries_source
@@ -19,8 +19,8 @@ class SinaDailyKlineSource(BaseTableSource):
 
     name = "sina"
 
-    def __init__(self, config: SourceItemConfig | None = None) -> None:
-        super().__init__(config=config)
+    def __init__(self, config: SourceItemConfig | None = None, **kwargs) -> None:
+        super().__init__(config=config, **kwargs)
         timeout = float(config.get("timeout", 3.0)) if config is not None else 3.0
         batch_size = int(config.get("batch_size", 800)) if config is not None else 800
         self._provider = SinaAShareProvider(
