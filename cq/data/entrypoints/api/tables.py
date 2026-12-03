@@ -15,7 +15,14 @@ import polars as pl
 from fastapi import APIRouter, Query
 
 from cq.data.config import settings
-from cq.data.entrypoints.api.common import handle_endpoint_exception
+from cq.data.entrypoints.api.common import (
+    apply_column_projection,
+    build_data_response,
+    handle_endpoint_exception,
+    parse_comma_param,
+    parse_filter_params,
+    slice_and_paginate_df,
+)
 from cq.data.entrypoints.python_api import (
     get_row_count,
     get_schema,
@@ -260,3 +267,52 @@ def api_get_boards(
         }
     except Exception as e:
         handle_endpoint_exception(e, f"GET boards for {table_id}")
+
+
+@router.get("/tables/{table_id}/data")
+def api_get_table_data(
+    table_id: str,
+    symbols: Optional[str] = Query(None, description="股票代码或逗号分隔的代码列表 (如 sh.600000,sz.000001)"),
+    filter: Optional[List[str]] = Query(None, description="通用列过滤，格式 column:value 或 column:v1,v2，可重复传参或用分号分隔"),
+    start_date: Optional[str] = Query(None, description="起始日期 YYYY-MM-DD"),
+    end_date: Optional[str] = Query(None, description="结束日期 YYYY-MM-DD"),
+    columns: Optional[str] = Query(None, description="选挑字段清单，以逗号分隔 (如 timestamp,close)"),
+    format: str = Query("auto", description="存储格式 (auto, parquet, csv)"),
+    page: int = Query(1, ge=1, description="当前页码 (从1开始)"),
+    page_size: int = Query(5000, ge=1, description="每页记录数"),
+    order: str = Query("asc", description="时序排序规则：asc (升序，默认)，desc (降序，最新在前)"),
+):
+    """物理表直读切片接口：按 table_id 直接浏览原始存储数据，不做模态校验或复权计算。"""
+    try:
+        parsed_symbols = parse_comma_param(symbols)
+        parsed_columns = parse_comma_param(columns)
+        parsed_filters = parse_filter_params(filter)
+        need_full_cols = bool(parsed_filters and parsed_columns and any(c not in parsed_columns for c in parsed_filters))
+
+        df = read(
+            table_id=table_id,
+            symbols=parsed_symbols,
+            start_date=start_date,
+            end_date=end_date,
+            columns=None if need_full_cols else parsed_columns,
+            format=format,
+        )
+        total, total_pages, sliced_df = slice_and_paginate_df(
+            df,
+            filters=parsed_filters,
+            order=order,
+            page=page,
+            page_size=page_size,
+        )
+        if need_full_cols:
+            sliced_df = apply_column_projection(sliced_df, parsed_columns)
+        return build_data_response(
+            table_id=table_id,
+            sliced_df=sliced_df,
+            total=total,
+            page=page,
+            page_size=page_size,
+            total_pages=total_pages,
+        )
+    except Exception as e:
+        handle_endpoint_exception(e, f"GET data for {table_id}")

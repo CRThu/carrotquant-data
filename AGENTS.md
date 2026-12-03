@@ -18,11 +18,11 @@
 carrotquant-data/
 ├── config/cqdata.yaml                # 统一配置文件模板 (不打包进 wheel)
 ├── cq/data/
-│   ├── __init__.py                   # 统一导出 (ashare, aetf, aindex, read, sync 等)，0 业务逻辑
+│   ├── __init__.py                   # 统一导出 (timeseries, events, fields, read, scan, write, sync 等)，0 业务逻辑
 │   ├── config/                       # 全局配置 (models.py: OfflineConfig, settings.py: Settings, loader.py)
 │   ├── entrypoints/
-│   │   ├── accessors/                # OOP 链式访问层 (base.py, ashare.py, aetf.py, aindex.py)
-│   │   ├── python_api.py             # SDK 核心 API (read, write, sync, configure, register_provider 等)
+│   │   ├── api/                      # 模块化 REST 路由 (tables, query, sync, logs, system)
+│   │   ├── python_api.py             # SDK 核心 API (timeseries, events, fields, read, scan, write, sync 等)
 │   │   ├── cli.py                    # Typer CLI 主入口 (sync, server, wizard, tables, sources, info, tdx, metadata)
 │   │   └── rest_api.py               # FastAPI REST API + SSE 推流 + 托管 static/ SPA
 │   ├── living/                       # Living 实时数据服务模块
@@ -40,7 +40,7 @@ carrotquant-data/
 │   │   └── server.py                 # LivingWSServer 纯 WebSocket 网关 + Token 握手鉴权
 │   ├── logger/                       # 统一日志子系统 (get_logger, LogManager, Queue-Drain, LogBroadcaster, archive/)
 │   ├── provider/                     # 离线数据源驱动 (Baostock, EastMoney, TDX, StockDB, DataCleaner, ProviderManager)
-│   ├── service/                      # 离线业务层 (SyncManager, DataReader, MetadataReader, DataWriter, DataAdjuster, TaskPlanner, MetadataManager, wizard)
+│   ├── service/                      # 离线业务层 (SyncManager, SyncRunner, TableWriteLock, OfflineContext, modality, DataReader, MetadataReader, DataWriter, DataAdjuster, TaskPlanner, MetadataManager)
 │   ├── storage/                      # 持久化层 (ParquetStorage, CSVStorage, StorageFactory, DataMerger, resolver.py, metadata.py)
 │   └── utils/                        # 工具 (time_utils.py)
 ├── web/                              # React Web 金融终端 (src/, e2e/, package.json)

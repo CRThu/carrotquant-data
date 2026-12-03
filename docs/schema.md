@@ -3,7 +3,7 @@
 > **导航**：[Wiki 首页](README.md) | [Config 配置规范](config.md) | [CLI 命令行指南](cli.md) | [Python SDK 指南](sdk.md) | [REST API 指南](rest_api.md) | **Schema 与数据结构** | [Web 终端指南](web.md) | [Living 实时服务](living.md)
 
 本文档为 `CarrotQuant.Data` (`cqdata`) 的全局数据字典与字段权威定义。
-供 Python SDK (`cq.data.read`, `cq.data.ashare.*`, `cq.data.aetf.*`, `cq.data.aindex.*`)、RESTful API (`/api/v1/query`) 以及前端数据面板查阅字段定义、数据类型及各数据源（StockDB / TDX / Baostock / EastMoney）特化差异。
+供 Python SDK (`cq.data.timeseries`, `cq.data.events`, `cq.data.fields`, `cq.data.read`)、RESTful API (`/api/v1/{timeseries,events,fields}` 与 `/api/v1/tables/{table_id}/data`) 以及前端数据面板查阅字段定义、数据类型及各数据源（StockDB / TDX / Baostock / EastMoney）特化差异。
 
 ---
 

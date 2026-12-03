@@ -145,9 +145,9 @@ export const DataMatrixView: React.FC<DataMatrixViewProps> = ({
       let res: QueryMatrixResponse;
 
       if (isKline) {
-        const dynamicRes = await apiClient.fetchMarketData({
+        res = await apiClient.fetchTimeseries({
           market,
-          category: 'kline',
+          domain: 'kline',
           symbols: symbolInput,
           freq,
           adj,
@@ -156,18 +156,8 @@ export const DataMatrixView: React.FC<DataMatrixViewProps> = ({
           page_size: pageSize,
           order: sortOrder,
         });
-        res = {
-          table_id: dynamicRes.resolved_table_id || dynamicRes.table_id || activeTableId,
-          total: dynamicRes.total,
-          page: dynamicRes.page,
-          page_size: dynamicRes.page_size,
-          total_pages: dynamicRes.total_pages,
-          count: dynamicRes.count,
-          columns: dynamicRes.columns,
-          data: dynamicRes.data,
-        };
       } else {
-        res = await apiClient.queryData({
+        res = await apiClient.fetchTableData({
           table_id: activeTableId,
           symbols: symbolInput,
           page,

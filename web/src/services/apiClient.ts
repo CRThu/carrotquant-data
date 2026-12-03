@@ -8,8 +8,10 @@ import type {
   SyncStatusResponse,
   TdxCheckResponse,
   FileSystemListResponse,
-  FetchMarketDataParams,
-  DynamicMarketDataResponse,
+  FetchTimeseriesParams,
+  FetchEventsParams,
+  FetchFieldsParams,
+  FetchTableDataParams,
 } from '../types/api';
 
 /**
@@ -77,40 +79,47 @@ export const apiClient = {
   },
 
   /**
-   * 通用动态业务语义切片查询接口 (GET /api/v1/data/{market}/{category})
-   * 服务端自动调用 OOP 访问器与动态复权引擎，支持通达信/StockDB 动态折算后复权
+   * 时序数据查询接口 (GET /api/v1/timeseries)
+   * 支持语义寻址与服务端动态后复权折算
    */
-  async fetchMarketData(params: FetchMarketDataParams): Promise<DynamicMarketDataResponse> {
-    const { market, category, ...queryParams } = params;
-    const key = `fetchMarketData:${market}:${category}:${JSON.stringify(queryParams)}`;
+  async fetchTimeseries(params: FetchTimeseriesParams): Promise<QueryMatrixResponse> {
+    const key = `fetchTimeseries:${JSON.stringify(params)}`;
     return deduplicateGet(key, async () => {
-      const res = await api.get(`/data/${market}/${category}`, { params: queryParams });
-      const data = res.data;
-      if (data && !data.table_id && data.resolved_table_id) {
-        data.table_id = data.resolved_table_id;
-      }
-      return data;
+      const res = await api.get('/timeseries', { params });
+      return res.data;
     });
   },
 
   /**
-   * 统一切片查询接口 (GET /api/v1/query)，集成在途请求合并 deduplication
+   * 离散事件流查询接口 (GET /api/v1/events)
    */
-  async queryData(params: {
-    table_id: string;
-    symbols?: string;
-    board_code?: string;
-    start_date?: string;
-    end_date?: string;
-    columns?: string;
-    format?: string;
-    page?: number;
-    page_size?: number;
-    order?: 'asc' | 'desc';
-  }): Promise<QueryMatrixResponse> {
-    const key = `queryData:${JSON.stringify(params)}`;
+  async fetchEvents(params: FetchEventsParams): Promise<QueryMatrixResponse> {
+    const key = `fetchEvents:${JSON.stringify(params)}`;
     return deduplicateGet(key, async () => {
-      const res = await api.get('/query', { params });
+      const res = await api.get('/events', { params });
+      return res.data;
+    });
+  },
+
+  /**
+   * 静态/截面映射查询接口 (GET /api/v1/fields)
+   */
+  async fetchFields(params: FetchFieldsParams): Promise<QueryMatrixResponse> {
+    const key = `fetchFields:${JSON.stringify(params)}`;
+    return deduplicateGet(key, async () => {
+      const res = await api.get('/fields', { params });
+      return res.data;
+    });
+  },
+
+  /**
+   * 物理表直读切片接口 (GET /api/v1/tables/{table_id}/data)
+   */
+  async fetchTableData(params: FetchTableDataParams): Promise<QueryMatrixResponse> {
+    const { table_id, ...queryParams } = params;
+    const key = `fetchTableData:${table_id}:${JSON.stringify(queryParams)}`;
+    return deduplicateGet(key, async () => {
+      const res = await api.get(`/tables/${table_id}/data`, { params: queryParams });
       return res.data;
     });
   },

@@ -180,10 +180,10 @@ export const useMarketData = (
       let res: QueryMatrixResponse;
 
       if (isKline) {
-        // 核心升级：通过新功能端点查询，默认使用 order="desc" 降序切片加载最新数据
-        const dynamicRes = await apiClient.fetchMarketData({
+        // 核心升级：通过 timeseries 端点查询，默认使用 order="desc" 降序切片加载最新数据
+        res = await apiClient.fetchTimeseries({
           market,
-          category: 'kline',
+          domain: 'kline',
           symbols: symbol,
           freq,
           adj,
@@ -192,19 +192,9 @@ export const useMarketData = (
           page_size: 1000,
           order: 'desc',
         });
-        res = {
-          table_id: dynamicRes.resolved_table_id || dynamicRes.table_id || tableId,
-          total: dynamicRes.total,
-          page: dynamicRes.page,
-          page_size: dynamicRes.page_size,
-          total_pages: dynamicRes.total_pages,
-          count: dynamicRes.count,
-          columns: dynamicRes.columns,
-          data: dynamicRes.data,
-        };
       } else {
-        // 非行情或物理表回退走底层 queryData (同样支持 order="desc" 降序切片)
-        res = await apiClient.queryData({
+        // 非行情或物理表走物理表直读端点 (同样支持 order="desc" 降序切片)
+        res = await apiClient.fetchTableData({
           table_id: tableId,
           symbols: symbol,
           page: 1,
@@ -262,9 +252,9 @@ export const useMarketData = (
 
       let moreRes: QueryMatrixResponse;
       if (isKline) {
-        const dynamicRes = await apiClient.fetchMarketData({
+        moreRes = await apiClient.fetchTimeseries({
           market,
-          category: 'kline',
+          domain: 'kline',
           symbols: symbol,
           freq,
           adj,
@@ -273,18 +263,8 @@ export const useMarketData = (
           page_size: 1000,
           order: 'desc',
         });
-        moreRes = {
-          table_id: dynamicRes.resolved_table_id || dynamicRes.table_id || tableId,
-          total: dynamicRes.total,
-          page: dynamicRes.page,
-          page_size: dynamicRes.page_size,
-          total_pages: dynamicRes.total_pages,
-          count: dynamicRes.count,
-          columns: dynamicRes.columns,
-          data: dynamicRes.data,
-        };
       } else {
-        moreRes = await apiClient.queryData({
+        moreRes = await apiClient.fetchTableData({
           table_id: tableId,
           symbols: symbol,
           page: nextPage,

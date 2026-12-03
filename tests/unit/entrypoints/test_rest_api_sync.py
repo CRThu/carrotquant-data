@@ -134,7 +134,7 @@ def test_api_dynamic_market_category_metadata_fallback(client, tmp_path, monkeyp
     monkeypatch.setattr(settings, "mounts", [])
 
     # 1. 无匹配表时返回 404
-    res_404 = client.get("/api/v1/data/us/unknown_cat")
+    res_404 = client.get("/api/v1/timeseries", params={"market": "us", "domain": "unknown_cat"})
     assert res_404.status_code == 404
 
     # 2. 写入两张外部 custom kline 表 (不同 freq/adj 与 provider)，验证 disambiguation
@@ -178,23 +178,23 @@ def test_api_dynamic_market_category_metadata_fallback(client, tmp_path, monkeyp
     )
 
     res = client.get(
-        "/api/v1/data/us/kline",
-        params={"freq": "1m", "adj": "raw", "source": "custom_src"},
+        "/api/v1/timeseries",
+        params={"market": "us", "domain": "kline", "freq": "1m", "adj": "raw", "source": "custom_src"},
     )
     assert res.status_code == 200, res.text
     body = res.json()
-    assert body["resolved_table_id"] == "us.kline.1m.raw.custom"
+    assert body["table_id"] == "us.kline.1m.raw.custom"
     assert body["count"] == 1
     close_idx = body["columns"].index("close")
     assert body["data"][0][close_idx] == pytest.approx(190.0)
 
     # 不传 source 时通过 freq/adj 消歧命中 us.kline.1d.adj.other
     res2 = client.get(
-        "/api/v1/data/us/kline",
-        params={"freq": "1d", "adj": "adj", "order": "desc"},
+        "/api/v1/timeseries",
+        params={"market": "us", "domain": "kline", "freq": "1d", "adj": "adj", "order": "desc"},
     )
     assert res2.status_code == 200, res2.text
-    assert res2.json()["resolved_table_id"] == "us.kline.1d.adj.other"
+    assert res2.json()["table_id"] == "us.kline.1d.adj.other"
 
 
 def test_sse_stream_endpoints_headers_and_generators():

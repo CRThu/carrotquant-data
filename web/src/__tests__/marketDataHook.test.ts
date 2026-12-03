@@ -3,7 +3,7 @@ import { apiClient } from '../services/apiClient';
 
 describe('useMarketData Hook Data Reuse', () => {
   it('skips duplicate network requests when switching back to tab with same table_id and symbol', async () => {
-    const querySpy = vi.spyOn(apiClient, 'queryData').mockResolvedValue({
+    const querySpy = vi.spyOn(apiClient, 'fetchTableData').mockResolvedValue({
       table_id: 'ashare.kline.1d.raw.baostock',
       total: 1,
       page: 1,
@@ -23,7 +23,7 @@ describe('useMarketData Hook Data Reuse', () => {
     if (lastFetched === fetchKey && hasData) {
       // 静默跳过
     } else {
-      await apiClient.queryData({ table_id: 'ashare.kline.1d.raw.baostock', symbols: 'sh.600000' });
+      await apiClient.fetchTableData({ table_id: 'ashare.kline.1d.raw.baostock', symbols: 'sh.600000' });
       networkCalled = true;
     }
 

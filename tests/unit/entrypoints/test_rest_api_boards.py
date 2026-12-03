@@ -30,7 +30,7 @@ def test_list_boards_and_api_endpoint(tmp_path, monkeypatch):
     meta_mgr = MetadataManager(str(tmp_path))
     dummy_meta = {
         "table_id": table_id,
-        "category": "event",
+        "category": "fields",
         "format": "parquet",
         "partition": "none",
         "layout": "flat",
@@ -62,8 +62,8 @@ def test_list_boards_and_api_endpoint(tmp_path, monkeypatch):
     assert search_data["total"] == 1
     assert search_data["boards"][0]["board_code"] == "BK0001"
 
-    # 4. 测试 /api/v1/query 带 board_code 过滤成分股
-    query_resp = client.get(f"/api/v1/query?table_id={table_id}&board_code=BK0001&format=parquet")
+    # 4. 测试 /api/v1/fields 带通用 filter=board_code:BK0001 过滤成分股
+    query_resp = client.get(f"/api/v1/fields?table_id={table_id}&filter=board_code:BK0001&format=parquet")
     assert query_resp.status_code == 200
     q_data = query_resp.json()
     assert q_data["total"] == 2
@@ -90,7 +90,7 @@ def test_list_boards_industry(tmp_path, monkeypatch):
     meta_mgr = MetadataManager(str(tmp_path))
     dummy_meta = {
         "table_id": table_id,
-        "category": "event",
+        "category": "fields",
         "format": "parquet",
         "partition": "none",
         "layout": "flat",

@@ -25,14 +25,14 @@ def test_read_unified_polars():
         assert isinstance(res_pl, pl.DataFrame)
         assert res_pl.height == 1
 
-    mock_event_df = pl.DataFrame({
+    mock_fields_df = pl.DataFrame({
         "symbol": ["sh.600000"],
         "board_name": ["银行"]
     })
-    with patch("cq.data.service.data_reader.read_events", return_value=mock_event_df):
-        res_event = python_api.read("ashare.concept.eastmoney")
-        assert isinstance(res_event, pl.DataFrame)
-        assert res_event.height == 1
+    with patch("cq.data.service.data_reader.read_fields", return_value=mock_fields_df):
+        res_fields = python_api.read("ashare.concept.eastmoney")
+        assert isinstance(res_fields, pl.DataFrame)
+        assert res_fields.height == 1
 
 
 def test_read_invalid_table_id_raises_error():
@@ -128,16 +128,22 @@ def test_configure():
         assert mock_conf.called
 
 
-def test_top_level_scan_and_read_matrix_exports():
-    """测试 cq.data 顶层导出的 scan、read_matrix 与 MatrixData"""
+def test_top_level_scan_and_modality_sdk_exports():
+    """测试 cq.data 顶层导出的 scan、timeseries/events/fields 三模态入口与 MatrixData"""
     import numpy as np
 
     assert hasattr(cq.data, "scan")
-    assert hasattr(cq.data, "read_matrix")
-    assert hasattr(cq.data, "read_events_as_matrix")
+    assert hasattr(cq.data, "timeseries")
+    assert hasattr(cq.data, "events")
+    assert hasattr(cq.data, "fields")
     assert hasattr(cq.data, "MatrixData")
     assert hasattr(cq.data, "AdjustmentFactors")
     assert hasattr(cq.data, "DataAdjuster")
+    assert not hasattr(cq.data, "ashare")
+    assert not hasattr(cq.data, "aetf")
+    assert not hasattr(cq.data, "aindex")
+    assert not hasattr(cq.data, "read_matrix")
+    assert not hasattr(cq.data, "read_events_as_matrix")
 
     mock_lf = pl.DataFrame({"timestamp": [1704067200000], "symbol": ["sh.600000"], "close": [10.5]}).lazy()
     with patch("cq.data.service.data_reader.scan_series", return_value=mock_lf):
@@ -150,34 +156,23 @@ def test_top_level_scan_and_read_matrix_exports():
         symbols=["sh.600000"],
         arrays={"close": np.array([[10.5]])},
     )
-    with patch("cq.data.service.data_reader.read_matrix", return_value=mock_matrix):
-        res_mat = cq.data.read_matrix("ashare.kline.1d.raw.baostock", fields="close")
+    with patch("cq.data.service.modality.matrix_timeseries", return_value=mock_matrix):
+        res_mat = cq.data.timeseries.matrix(fields="close", table_id="ashare.kline.1d.raw.baostock")
         assert isinstance(res_mat, cq.data.MatrixData)
         assert res_mat.shape == (1, 1)
 
-    with patch("cq.data.service.data_reader.read_events_as_matrix", return_value=mock_matrix):
-        res_ev = cq.data.read_events_as_matrix(
-            "ashare.adj_factor.baostock",
-            fields="back_adj_factor",
+    with patch("cq.data.service.modality.matrix_events", return_value=mock_matrix):
+        res_ev = cq.data.events.matrix(
+            "back_adj_factor",
             dates=np.array([1704067200000], dtype=np.int64),
             symbols=["sh.600000"],
+            table_id="ashare.adj_factor.baostock",
         )
         assert isinstance(res_ev, cq.data.MatrixData)
         assert res_ev.shape == (1, 1)
 
     with pytest.raises(ValueError, match="non-empty string"):
         cq.data.scan("")
-
-    with pytest.raises(ValueError, match="non-empty string"):
-        cq.data.read_matrix("", fields="close")
-
-    with pytest.raises(ValueError, match="non-empty string"):
-        cq.data.read_events_as_matrix(
-            "",
-            fields="back_adj_factor",
-            dates=np.array([1704067200000], dtype=np.int64),
-            symbols=["sh.600000"],
-        )
 
     assert hasattr(cq.data, "register_table")
     assert cq.data.register_table is python_api.register_table

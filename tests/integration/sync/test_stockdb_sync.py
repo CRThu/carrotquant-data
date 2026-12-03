@@ -169,8 +169,8 @@ class TestStockDBSyncIntegration:
             assert kline_meta.exists()
             assert factor_meta.exists()
 
-            # 使用 OOP aetf 访问器进行动态后复权读取
-            df_adj = cq.data.aetf.kline.get(freq="1m", adj="adj", format="parquet")
+            # 使用 timeseries SDK 进行动态后复权读取
+            df_adj = cq.data.timeseries.read(market="aetf", domain="kline", freq="1m", adj="adj", format="parquet")
             assert not df_adj.is_empty()
             assert "close" in df_adj.columns
 

@@ -403,7 +403,7 @@ data/living/
 | :--- | :--- | :--- |
 | `subscribe` | `ack` + `snapshot` / `status` | 支持 `tables`（或 `["*"]`）、`symbols`、`interval_ms`（`0` 为每帧即时推流，默认 `3000`） |
 | `unsubscribe` | `ack` | 取消指定表或全部（`["*"]`）订阅推流 |
-| `snapshot` | `snapshot` | 按 `table`（单表）或 `tables`（多表 `results` 字典）执行一次性截面点查，与 `/api/v1/query` 历史查询正交 |
+| `snapshot` | `snapshot` | 按 `table`（单表）或 `tables`（多表 `results` 字典）执行一次性截面点查，与 `/api/v1/{timeseries,events,fields}` 及 `/api/v1/tables/{table_id}/data` 历史查询正交 |
 | `health` | `health` | 返回服务状态、版本、在线 WS 客户端数、运行时长及 `streams` / `events` / `fields` / `timeseries` / `calendars` / `symbols` 运行状态 |
 | `ping` | `pong` | 心跳保活探测 |
 

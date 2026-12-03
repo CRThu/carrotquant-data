@@ -48,6 +48,7 @@ def test_rest_api_full_flow_with_physical_storage(temp_data_dir, monkeypatch):
         metadata={
             "table_id": table_id,
             "category": "timeseries",
+            "attrs": {"market": "ashare", "domain": "kline", "freq": "1d", "adj": "raw"},
             "schema": {"timestamp": "Int64", "datetime": "String", "symbol": "String", "open": "Float64", "high": "Float64", "low": "Float64", "close": "Float64", "volume": "Float64"},
             "statistics": {
                 "start_datetime": "2024-01-01T15:00:00.000+08:00",
@@ -72,8 +73,8 @@ def test_rest_api_full_flow_with_physical_storage(temp_data_dir, monkeypatch):
     assert resp_schema.status_code == 200
     assert "close" in resp_schema.json()["schema"]
 
-    # 3. 验证 GET 切片查询与物理分页 (page=1, page_size=2)
-    query_url_p1 = f"/api/v1/query?table_id={table_id}&page=1&page_size=2"
+    # 3. 验证 GET 物理表直读切片与分页 (page=1, page_size=2)
+    query_url_p1 = f"/api/v1/tables/{table_id}/data?page=1&page_size=2"
     resp_q1 = client.get(query_url_p1)
     assert resp_q1.status_code == 200
     data_p1 = resp_q1.json()
@@ -86,7 +87,7 @@ def test_rest_api_full_flow_with_physical_storage(temp_data_dir, monkeypatch):
     assert len(data_p1["data"]) == 2
 
     # 验证 GET 切片查询 (page=2, page_size=2)
-    query_url_p2 = f"/api/v1/query?table_id={table_id}&page=2&page_size=2"
+    query_url_p2 = f"/api/v1/tables/{table_id}/data?page=2&page_size=2"
     resp_q2 = client.get(query_url_p2)
     assert resp_q2.status_code == 200
     data_p2 = resp_q2.json()
@@ -96,7 +97,7 @@ def test_rest_api_full_flow_with_physical_storage(temp_data_dir, monkeypatch):
     assert data_p2["data"][0][sym_idx] in {"sh.600000", "sz.000001"}
 
     # 4. 验证带符号和列过滤的 GET 切片查询
-    filtered_url = f"/api/v1/query?table_id={table_id}&symbols=sh.600000&columns=timestamp,symbol,close&page=1&page_size=10"
+    filtered_url = f"/api/v1/tables/{table_id}/data?symbols=sh.600000&columns=timestamp,symbol,close&page=1&page_size=10"
     resp_f = client.get(filtered_url)
     assert resp_f.status_code == 200
     data_f = resp_f.json()
@@ -106,14 +107,13 @@ def test_rest_api_full_flow_with_physical_storage(temp_data_dir, monkeypatch):
     for row in data_f["data"]:
         assert row[1] == "sh.600000"
 
-    # 5. 验证通用动态业务语义端点 GET /api/v1/data/ashare/kline
-    dynamic_url = "/api/v1/data/ashare/kline?symbols=sh.600000&freq=1d&adj=raw&columns=timestamp,symbol,close"
+    # 5. 验证三模态端点 GET /api/v1/timeseries
+    dynamic_url = "/api/v1/timeseries?market=ashare&domain=kline&symbols=sh.600000&freq=1d&adj=raw&columns=timestamp,symbol,close"
     resp_dyn = client.get(dynamic_url)
     assert resp_dyn.status_code == 200
     dyn_data = resp_dyn.json()
-    assert dyn_data["market"] == "ashare"
-    assert dyn_data["category"] == "kline"
-    assert dyn_data["resolved_table_id"] == "ashare.kline.1d.raw.baostock"
+    assert dyn_data["category"] == "timeseries"
+    assert dyn_data["table_id"] == "ashare.kline.1d.raw.baostock"
     assert dyn_data["total"] == 2
     assert dyn_data["count"] == 2
     assert dyn_data["columns"] == ["timestamp", "symbol", "close"]
@@ -174,7 +174,7 @@ def _assert_route_cases(cases: list[tuple[str, str, float]]) -> None:
         resp = client.get(url)
         assert resp.status_code == 200, f"{url} -> {resp.text}"
         body = resp.json()
-        assert body["resolved_table_id"] == expected_table
+        assert body["table_id"] == expected_table
         assert body["count"] == 1
         close_idx = body["columns"].index("close")
         assert body["data"][0][close_idx] == pytest.approx(expected_close)
@@ -182,7 +182,7 @@ def _assert_route_cases(cases: list[tuple[str, str, float]]) -> None:
 
 def test_rest_api_dynamic_routes_ashare(temp_data_dir, monkeypatch):
     """
-    真实物理存储端到端验证 REST /api/v1/data/ashare/kline：
+    真实物理存储端到端验证 REST /api/v1/timeseries (ashare)：
     覆盖 1d/5m/1m × raw/adj(静态+动态) × parquet/csv。
     """
     from cq.data.service.data_writer import DataWriter
@@ -214,18 +214,18 @@ def test_rest_api_dynamic_routes_ashare(temp_data_dir, monkeypatch):
     )
 
     _assert_route_cases([
-        ("/api/v1/data/ashare/kline?freq=1d&adj=raw&source=baostock&symbols=sh.600000", "ashare.kline.1d.raw.baostock", 10.4),
-        ("/api/v1/data/ashare/kline?freq=1d&adj=adj&source=baostock&symbols=sh.600000", "ashare.kline.1d.adj.baostock", 88.0),
-        ("/api/v1/data/ashare/kline?freq=1d&adj=adj&source=tdx&symbols=sh.600000", "ashare.kline.1d.raw.tdx", 10.4 * 1.5),
-        ("/api/v1/data/ashare/kline?freq=5m&adj=adj&source=tdx&symbols=sh.600000", "ashare.kline.5m.raw.tdx", 10.2 * 1.5),
-        ("/api/v1/data/ashare/kline?freq=1m&adj=adj&source=tdx&symbols=sh.600000", "ashare.kline.1m.raw.tdx", 10.5 * 1.5),
-        ("/api/v1/data/ashare/kline?freq=1d&adj=adj&source=tdx&format=csv&symbols=sh.600000", "ashare.kline.1d.raw.tdx", 10.4 * 1.5),
+        ("/api/v1/timeseries?market=ashare&domain=kline&freq=1d&adj=raw&source=baostock&symbols=sh.600000", "ashare.kline.1d.raw.baostock", 10.4),
+        ("/api/v1/timeseries?market=ashare&domain=kline&freq=1d&adj=adj&source=baostock&symbols=sh.600000", "ashare.kline.1d.adj.baostock", 88.0),
+        ("/api/v1/timeseries?market=ashare&domain=kline&freq=1d&adj=adj&source=tdx&symbols=sh.600000", "ashare.kline.1d.raw.tdx", 10.4 * 1.5),
+        ("/api/v1/timeseries?market=ashare&domain=kline&freq=5m&adj=adj&source=tdx&symbols=sh.600000", "ashare.kline.5m.raw.tdx", 10.2 * 1.5),
+        ("/api/v1/timeseries?market=ashare&domain=kline&freq=1m&adj=adj&source=tdx&symbols=sh.600000", "ashare.kline.1m.raw.tdx", 10.5 * 1.5),
+        ("/api/v1/timeseries?market=ashare&domain=kline&freq=1d&adj=adj&source=tdx&format=csv&symbols=sh.600000", "ashare.kline.1d.raw.tdx", 10.4 * 1.5),
     ])
 
 
 def test_rest_api_dynamic_routes_etf_index_and_custom_attrs(temp_data_dir, monkeypatch):
     """
-    真实物理存储端到端验证 REST /api/v1/data/{market}/kline：
+    真实物理存储端到端验证 REST /api/v1/timeseries：
     覆盖 aetf 1d/1m 动态复权、aindex 1d/1m 及 adj=adj 拦截、自定义 attrs 外部表路由。
     """
     from cq.data.service.data_writer import DataWriter
@@ -262,15 +262,15 @@ def test_rest_api_dynamic_routes_etf_index_and_custom_attrs(temp_data_dir, monke
     )
 
     _assert_route_cases([
-        ("/api/v1/data/aetf/kline?freq=1d&adj=raw&symbols=sh.510300", "aetf.kline.1d.raw.stockdb", 3.6),
-        ("/api/v1/data/aetf/kline?freq=1d&adj=adj&symbols=sh.510300", "aetf.kline.1d.raw.stockdb", 3.6 * 1.2),
-        ("/api/v1/data/aetf/kline?freq=1m&adj=adj&symbols=sh.510300", "aetf.kline.1m.raw.stockdb", 3.6 * 1.2),
-        ("/api/v1/data/aindex/kline?freq=1d&symbols=sh.000001", "aindex.kline.1d.raw.baostock", 3100.0),
-        ("/api/v1/data/aindex/kline?freq=1m&source=tdx&symbols=sh.000001", "aindex.kline.1m.raw.tdx", 3105.0),
+        ("/api/v1/timeseries?market=aetf&domain=kline&freq=1d&adj=raw&symbols=sh.510300", "aetf.kline.1d.raw.stockdb", 3.6),
+        ("/api/v1/timeseries?market=aetf&domain=kline&freq=1d&adj=adj&symbols=sh.510300", "aetf.kline.1d.raw.stockdb", 3.6 * 1.2),
+        ("/api/v1/timeseries?market=aetf&domain=kline&freq=1m&adj=adj&symbols=sh.510300", "aetf.kline.1m.raw.stockdb", 3.6 * 1.2),
+        ("/api/v1/timeseries?market=aindex&domain=kline&freq=1d&symbols=sh.000001", "aindex.kline.1d.raw.baostock", 3100.0),
+        ("/api/v1/timeseries?market=aindex&domain=kline&freq=1m&source=tdx&symbols=sh.000001", "aindex.kline.1m.raw.tdx", 3105.0),
     ])
 
     # 验证 aindex/kline 显式传 adj=adj 时返回 400，拒绝静默降级
-    resp_idx_adj = client.get("/api/v1/data/aindex/kline?freq=1d&adj=adj&symbols=sh.000001")
+    resp_idx_adj = client.get("/api/v1/timeseries?market=aindex&domain=kline&freq=1d&adj=adj&symbols=sh.000001")
     assert resp_idx_adj.status_code == 400
 
     # 验证通过 POST /api/v1/write 写入带 attrs 的外部表（表名不含前缀）纯靠 attrs 命中动态路由
@@ -285,9 +285,9 @@ def test_rest_api_dynamic_routes_etf_index_and_custom_attrs(temp_data_dir, monke
         },
     )
     assert resp_write.status_code == 200
-    resp_crypto = client.get("/api/v1/data/crypto/kline?source=binance&symbols=BTC.USDT")
+    resp_crypto = client.get("/api/v1/timeseries?market=crypto&domain=kline&source=binance&symbols=BTC.USDT")
     assert resp_crypto.status_code == 200
-    assert resp_crypto.json()["resolved_table_id"] == "my_custom_crypto_alias"
+    assert resp_crypto.json()["table_id"] == "my_custom_crypto_alias"
     assert resp_crypto.json()["count"] == 1
 
     # 同 market/domain 下存在多张外部表 (不同 freq/adj 及 provider) 时按 attrs 与 provider 精确收敛
@@ -311,9 +311,9 @@ def test_rest_api_dynamic_routes_etf_index_and_custom_attrs(temp_data_dir, monke
         provider="okx",
         attrs={"market": "crypto", "domain": "kline", "freq": "5m", "adj": "adj"},
     )
-    resp_okx = client.get("/api/v1/data/crypto/kline?source=okx&freq=5m&adj=adj&symbols=BTC.USDT")
+    resp_okx = client.get("/api/v1/timeseries?market=crypto&domain=kline&source=okx&freq=5m&adj=adj&symbols=BTC.USDT")
     assert resp_okx.status_code == 200
-    assert resp_okx.json()["resolved_table_id"] == "crypto_5m_adj_okx"
+    assert resp_okx.json()["table_id"] == "crypto_5m_adj_okx"
     assert resp_okx.json()["data"][0][resp_okx.json()["columns"].index("close")] == pytest.approx(68500.0)
 
 
@@ -399,15 +399,15 @@ def test_rest_api_dynamic_routes_events_and_fields(temp_data_dir, monkeypatch):
     )
 
     for url, expected_table in [
-        ("/api/v1/data/ashare/concept?board_code=BK0612", "ashare.concept.eastmoney"),
-        ("/api/v1/data/ashare/industry?board_code=BK0475", "ashare.industry.eastmoney"),
-        ("/api/v1/data/ashare/adj_factor?symbols=sh.600000", "ashare.adj_factor.baostock"),
-        ("/api/v1/data/aetf/adj_factor?symbols=sh.510300", "aetf.adj_factor.stockdb"),
-        ("/api/v1/data/ashare/dragon_tiger?symbols=sh.600000", "ashare.dragon_tiger.eastmoney"),
-        ("/api/v1/data/ashare/inst_trade?symbols=sh.600000", "ashare.inst_trade.eastmoney"),
+        ("/api/v1/fields?market=ashare&domain=concept&filter=board_code:BK0612", "ashare.concept.eastmoney"),
+        ("/api/v1/fields?market=ashare&domain=industry&filter=board_code:BK0475", "ashare.industry.eastmoney"),
+        ("/api/v1/events?market=ashare&domain=adj_factor&symbols=sh.600000", "ashare.adj_factor.baostock"),
+        ("/api/v1/events?market=aetf&domain=adj_factor&symbols=sh.510300", "aetf.adj_factor.stockdb"),
+        ("/api/v1/events?market=ashare&domain=dragon_tiger&symbols=sh.600000", "ashare.dragon_tiger.eastmoney"),
+        ("/api/v1/events?market=ashare&domain=inst_trade&symbols=sh.600000", "ashare.inst_trade.eastmoney"),
     ]:
         r = client.get(url)
         assert r.status_code == 200, f"{url} -> {r.text}"
-        assert r.json()["resolved_table_id"] == expected_table
+        assert r.json()["table_id"] == expected_table
         assert r.json()["count"] == 1
 

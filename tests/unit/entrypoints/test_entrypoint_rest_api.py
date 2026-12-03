@@ -88,9 +88,9 @@ def test_get_query_basic_and_pagination():
         "close": [10.0 + i for i in range(5)]
     })
 
-    with patch("cq.data.entrypoints.api.query.read", return_value=mock_df) as mock_read:
+    with patch("cq.data.entrypoints.api.tables.read", return_value=mock_df) as mock_read:
         # 第一页，每页2条
-        url = "/api/v1/query?table_id=ashare.kline.1d.adj.baostock&symbols=sh.600000,sz.000001&columns=timestamp,close&page=1&page_size=2"
+        url = "/api/v1/tables/ashare.kline.1d.adj.baostock/data?symbols=sh.600000,sz.000001&columns=timestamp,close&page=1&page_size=2"
         response = client.get(url)
         assert response.status_code == 200
         data = response.json()
@@ -101,7 +101,7 @@ def test_get_query_basic_and_pagination():
         assert data["page_size"] == 2
         assert data["total_pages"] == 3
         assert data["count"] == 2
-        assert data["columns"] == ["timestamp", "datetime", "symbol", "close"]
+        assert set(data["columns"]) == {"timestamp", "datetime", "symbol", "close"}
         assert len(data["data"]) == 2
         assert data["data"][0][0] == 100
         assert data["data"][1][0] == 200
@@ -117,7 +117,7 @@ def test_get_query_basic_and_pagination():
         )
 
         # 第二页，每页2条
-        url_page2 = "/api/v1/query?table_id=ashare.kline.1d.adj.baostock&page=2&page_size=2"
+        url_page2 = "/api/v1/tables/ashare.kline.1d.adj.baostock/data?page=2&page_size=2"
         resp_p2 = client.get(url_page2)
         assert resp_p2.status_code == 200
         d2 = resp_p2.json()
@@ -127,7 +127,7 @@ def test_get_query_basic_and_pagination():
         assert d2["data"][1][0] == 400
 
         # 超出范围的页码
-        url_p10 = "/api/v1/query?table_id=ashare.kline.1d.adj.baostock&page=10&page_size=2"
+        url_p10 = "/api/v1/tables/ashare.kline.1d.adj.baostock/data?page=10&page_size=2"
         resp_p10 = client.get(url_p10)
         assert resp_p10.status_code == 200
         d10 = resp_p10.json()
@@ -138,22 +138,22 @@ def test_get_query_basic_and_pagination():
 
 
 def test_get_query_error_handling():
-    """测试 GET /query 异常处理与 HTTP 状态码转化"""
+    """测试 GET /tables/{table_id}/data 异常处理与 HTTP 状态码转化"""
     # 验证请求参数异常返回 400 Bad Request
-    with patch("cq.data.entrypoints.api.query.read", side_effect=ValueError("Test Invalid Parameter")):
-        response_err = client.get("/api/v1/query?table_id=invalid_table")
+    with patch("cq.data.entrypoints.api.tables.read", side_effect=ValueError("Test Invalid Parameter")):
+        response_err = client.get("/api/v1/tables/invalid_table/data")
         assert response_err.status_code == 400
         assert "Test Invalid Parameter" in response_err.json()["detail"]
 
     # 验证资源不存在异常返回 404 Not Found
-    with patch("cq.data.entrypoints.api.query.read", side_effect=FileNotFoundError("Table metadata missing")):
-        response_err404 = client.get("/api/v1/query?table_id=missing_table")
+    with patch("cq.data.entrypoints.api.tables.read", side_effect=FileNotFoundError("Table metadata missing")):
+        response_err404 = client.get("/api/v1/tables/missing_table/data")
         assert response_err404.status_code == 404
         assert "Table metadata missing" in response_err404.json()["detail"]
 
     # 验证系统内部异常返回 500 Internal Server Error
-    with patch("cq.data.entrypoints.api.query.read", side_effect=RuntimeError("Internal Server Exception")):
-        response_err500 = client.get("/api/v1/query?table_id=error_table")
+    with patch("cq.data.entrypoints.api.tables.read", side_effect=RuntimeError("Internal Server Exception")):
+        response_err500 = client.get("/api/v1/tables/error_table/data")
         assert response_err500.status_code == 500
         assert "Internal Server Exception" in response_err500.json()["detail"]
 
@@ -166,8 +166,8 @@ def test_cors_middleware_headers():
 
 
 def test_query_method_not_allowed_for_post():
-    """验证 POST 方法请求切片查询路由被禁止 (返回 405 Method Not Allowed)"""
-    response = client.post("/api/v1/query", json={"table_id": "ashare.kline.1d.adj.baostock"})
+    """验证 POST 方法请求只读切片路由被禁止 (返回 405 Method Not Allowed)"""
+    response = client.post("/api/v1/tables/ashare.kline.1d.adj.baostock/data", json={})
     assert response.status_code == 405
 
 
@@ -327,7 +327,7 @@ def test_log_broadcaster_and_stream(tmp_path):
         assert "Unit test broadcast message" in response.text
 
 
-    resp_query = client.get("/api/v1/query", params={"table_id": "ashare.kline.1d.raw.baostock", "symbols": "sh.600000", "page_size": 10})
+    resp_query = client.get("/api/v1/tables/ashare.kline.1d.raw.baostock/data", params={"symbols": "sh.600000", "page_size": 10})
     assert resp_query.status_code == 200
 
     resp_boards = client.get("/api/v1/tables/ashare.concept.eastmoney/boards")
@@ -352,100 +352,217 @@ def test_list_sources():
         assert "ashare.kline.1d.raw.baostock" in by_src["baostock"]["supported_tables"]
 
 
-def test_dynamic_market_data_built_in_kline_with_adj():
-    """测试通用动态路由 GET /api/v1/data/ashare/kline 享用服务端后复权与分页"""
-    mock_df = pl.DataFrame({
-        "timestamp": [1704067200000, 1704153600000],
-        "symbol": ["sh.600000", "sh.600000"],
-        "open": [10.0, 10.5],
-        "close": [10.5, 11.0],
-        "volume": [1000, 1200]
-    })
-    import cq.data
-    with patch.object(cq.data.ashare.kline, "get", return_value=mock_df) as mock_get:
-        response = client.get(
-            "/api/v1/data/ashare/kline",
-            params={"symbols": "sh.600000", "freq": "1d", "adj": "adj", "source": "tdx"}
-        )
-        assert response.status_code == 200
-        data = response.json()
-        assert data["market"] == "ashare"
-        assert data["category"] == "kline"
-        assert data["resolved_table_id"] == "ashare.kline.1d.raw.tdx"
-        assert data["total"] == 2
-        assert data["count"] == 2
-        assert data["columns"] == ["timestamp", "symbol", "open", "close", "volume"]
-        assert len(data["data"]) == 2
+def test_timeseries_kline_with_dynamic_adj(tmp_path, monkeypatch):
+    """测试 GET /api/v1/timeseries 语义寻址、动态后复权、factor_table_id 与 adj_columns"""
+    from cq.data.service.data_writer import DataWriter
 
-        # 验证调用入参正确传递到 AShareKline.get
-        mock_get.assert_called_once()
-        _, kwargs = mock_get.call_args
-        assert kwargs["symbols"] == ["sh.600000"]
-        assert kwargs["freq"] == "1d"
-        assert kwargs["adj"] == "adj"
-        assert kwargs["source"] == "tdx"
+    monkeypatch.setattr("cq.data.config.settings.data_dir", str(tmp_path))
+    monkeypatch.setattr("cq.data.config.settings.mounts", [])
+    writer = DataWriter(data_dir=tmp_path)
 
-
-def test_dynamic_market_data_built_in_concept_with_board_code():
-    """测试通用动态路由 GET /api/v1/data/ashare/concept 配合 board_code 过滤"""
-    mock_df = pl.DataFrame({
-        "symbol": ["sh.600000", "sz.000001", "sh.600036"],
-        "board_code": ["BK0612", "BK0999", "BK0612"],
-        "board_name": ["低空经济", "人工智能", "低空经济"]
-    })
-    import cq.data
-    with patch.object(cq.data.ashare.concept, "get", return_value=mock_df):
-        response = client.get(
-            "/api/v1/data/ashare/concept",
-            params={"board_code": "BK0612"}
-        )
-        assert response.status_code == 200
-        data = response.json()
-        assert data["market"] == "ashare"
-        assert data["category"] == "concept"
-        assert data["total"] == 2  # 过滤后只有 2 行
-        assert data["count"] == 2
-
-
-def test_dynamic_market_data_custom_imported_table():
-    """测试通用动态路由未命中内置访问器时，纯基于 metadata.json['attrs'] 匹配外部导入表"""
-    mock_df = pl.DataFrame({
-        "timestamp": [1704067200000],
-        "symbol": ["BTC.USDT"],
-        "close": [42500.0]
-    })
-    with patch("cq.data.entrypoints.api.query.MetadataReader.find_tables", return_value=["crypto_custom_alias"]), \
-         patch("cq.data.entrypoints.api.query.MetadataReader.get_attrs", return_value={"market": "crypto", "domain": "kline", "source": "binance", "freq": "1d", "adj": "raw"}), \
-         patch("cq.data.entrypoints.api.query.read", return_value=mock_df):
-        response = client.get(
-            "/api/v1/data/crypto/kline",
-            params={"source": "binance", "symbols": "BTC.USDT"}
-        )
-        assert response.status_code == 200
-        data = response.json()
-        assert data["market"] == "crypto"
-        assert data["category"] == "kline"
-        assert data["resolved_table_id"] == "crypto_custom_alias"
-        assert data["total"] == 1
-        assert data["columns"] == ["timestamp", "symbol", "close"]
-
-
-def test_dynamic_market_data_not_found_raises_404():
-    """测试通用动态路由请求不存在的表时抛出 404"""
-    with patch("cq.data.entrypoints.api.query.MetadataReader.find_tables", return_value=[]):
-        response = client.get("/api/v1/data/nonexistent/category")
-        assert response.status_code == 404
-        assert "Resource not found" in response.json()["detail"]
-
-
-def test_dynamic_market_data_aindex_kline_rejects_adj_explicitly():
-    """测试请求 aindex/kline 显式传入 adj=adj 时返回 400，拒绝静默降级为 raw"""
-    response = client.get(
-        "/api/v1/data/aindex/kline",
-        params={"symbols": "sh.000001", "adj": "adj"}
+    writer.write(
+        "ashare.kline.1d.raw.tdx",
+        pl.DataFrame({
+            "timestamp": [1704067200000, 1704153600000],
+            "datetime": ["2024-01-01T15:00:00.000+08:00", "2024-01-02T15:00:00.000+08:00"],
+            "symbol": ["sh.600000", "sh.600000"],
+            "open": [10.0, 10.5],
+            "close": [10.5, 11.0],
+            "vwap": [10.2, 10.8],
+            "volume": [1000, 1200],
+        }),
+        category="timeseries",
+        formats=["parquet"],
+        mode="overwrite",
     )
-    assert response.status_code == 400
-    assert "does not support adjustment mode" in response.json()["detail"]
+    writer.write(
+        "ashare.adj_factor.baostock",
+        pl.DataFrame({
+            "timestamp": [1704067200000],
+            "datetime": ["2024-01-01T15:00:00.000+08:00"],
+            "symbol": ["sh.600000"],
+            "back_adj_factor": [2.0],
+        }),
+        category="events",
+        formats=["parquet"],
+        mode="overwrite",
+    )
+
+    response = client.get(
+        "/api/v1/timeseries",
+        params={"market": "ashare", "domain": "kline", "symbols": "sh.600000", "freq": "1d", "adj": "adj", "source": "tdx"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["category"] == "timeseries"
+    assert data["table_id"] == "ashare.kline.1d.raw.tdx"
+    assert data["total"] == 2
+    assert data["count"] == 2
+    close_idx = data["columns"].index("close")
+    assert data["data"][0][close_idx] == pytest.approx(21.0)
+
+    # 显式传 table_id + factor_table_id + adj_columns + columns 裁剪
+    resp_custom = client.get(
+        "/api/v1/timeseries",
+        params={
+            "table_id": "ashare.kline.1d.raw.tdx",
+            "adj": "adj",
+            "factor_table_id": "ashare.adj_factor.baostock",
+            "adj_columns": "vwap",
+            "columns": "timestamp,close,vwap",
+        },
+    )
+    assert resp_custom.status_code == 200
+    body = resp_custom.json()
+    assert body["columns"] == ["timestamp", "close", "vwap"]
+    assert body["data"][0][1] == pytest.approx(10.5)  # close 未在 adj_columns 中，保持原值
+    assert body["data"][0][2] == pytest.approx(20.4)  # vwap 被复权
+
+
+def test_fields_concept_with_filter_and_column_projection(tmp_path, monkeypatch):
+    """测试 GET /api/v1/fields 语义寻址、通用 filter (单值/多值/分号/多条件) 与列投影"""
+    from cq.data.service.data_writer import DataWriter
+
+    monkeypatch.setattr("cq.data.config.settings.data_dir", str(tmp_path))
+    monkeypatch.setattr("cq.data.config.settings.mounts", [])
+    writer = DataWriter(data_dir=tmp_path)
+    writer.write(
+        "ashare.concept.eastmoney",
+        pl.DataFrame({
+            "symbol": ["sh.600000", "sz.000001", "sh.600036"],
+            "board_code": ["BK0612", "BK0999", "BK0612"],
+            "board_name": ["低空经济", "人工智能", "低空经济"],
+            "weight": [10, 20, 30],
+        }),
+        category="fields",
+        formats=["parquet"],
+        mode="overwrite",
+    )
+
+    response = client.get(
+        "/api/v1/fields",
+        params={"market": "ashare", "domain": "concept", "filter": "board_code:BK0612", "columns": "symbol,board_name"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["category"] == "fields"
+    assert data["table_id"] == "ashare.concept.eastmoney"
+    assert data["total"] == 2
+    assert data["count"] == 2
+    assert data["columns"] == ["symbol", "board_name"]
+
+    # 多值 IN + 数值列强类型过滤 + 分号组合
+    resp_in = client.get(
+        "/api/v1/fields",
+        params={"table_id": "ashare.concept.eastmoney", "filter": "board_code:BK0612,BK0999;weight:20,30"},
+    )
+    assert resp_in.status_code == 200
+    assert resp_in.json()["total"] == 2
+
+    # 值中包含冒号 (如时间戳) 时只按首个冒号切分
+    from cq.data.entrypoints.api.common import parse_filter_params
+    assert parse_filter_params(["datetime:2024-01-01T15:00:00.000+08:00"]) == {
+        "datetime": ["2024-01-01T15:00:00.000+08:00"]
+    }
+
+    # 非法过滤表达式 / 不存在列名 / 非法数值 -> 400
+    assert client.get("/api/v1/fields", params={"table_id": "ashare.concept.eastmoney", "filter": "bad_expr"}).status_code == 400
+    assert client.get("/api/v1/fields", params={"table_id": "ashare.concept.eastmoney", "filter": "board_code:"}).status_code == 400
+    assert client.get("/api/v1/fields", params={"table_id": "ashare.concept.eastmoney", "filter": "nonexistent_col:1"}).status_code == 400
+    assert client.get("/api/v1/fields", params={"table_id": "ashare.concept.eastmoney", "filter": "weight:not_a_number"}).status_code == 400
+
+
+def test_timeseries_custom_imported_table(tmp_path, monkeypatch):
+    """测试 GET /api/v1/timeseries 基于 metadata attrs 匹配外部导入表"""
+    from cq.data.service.data_writer import DataWriter
+
+    monkeypatch.setattr("cq.data.config.settings.data_dir", str(tmp_path))
+    monkeypatch.setattr("cq.data.config.settings.mounts", [])
+    DataWriter(data_dir=tmp_path).write(
+        "crypto_custom_alias",
+        pl.DataFrame({
+            "timestamp": [1704067200000],
+            "datetime": ["2024-01-01T15:00:00.000+08:00"],
+            "symbol": ["BTC.USDT"],
+            "close": [42500.0],
+        }),
+        category="timeseries",
+        formats=["parquet"],
+        mode="overwrite",
+        attrs={"market": "crypto", "domain": "kline", "source": "binance", "freq": "1d", "adj": "raw"},
+    )
+
+    response = client.get(
+        "/api/v1/timeseries",
+        params={"market": "crypto", "domain": "kline", "source": "binance", "symbols": "BTC.USDT"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["category"] == "timeseries"
+    assert data["table_id"] == "crypto_custom_alias"
+    assert data["total"] == 1
+    assert set(data["columns"]) == {"timestamp", "datetime", "symbol", "close"}
+
+
+def test_modality_endpoints_error_and_mismatch_branches(tmp_path, monkeypatch):
+    """测试三模态端点 404、缺少参数 400、模态不匹配 400 与 aindex adj=adj 拒绝"""
+    from cq.data.service.data_writer import DataWriter
+
+    monkeypatch.setattr("cq.data.config.settings.data_dir", str(tmp_path))
+    monkeypatch.setattr("cq.data.config.settings.mounts", [])
+    writer = DataWriter(data_dir=tmp_path)
+    writer.write(
+        "aindex.kline.1d.raw.baostock",
+        pl.DataFrame({
+            "timestamp": [1704067200000],
+            "datetime": ["2024-01-01T15:00:00.000+08:00"],
+            "symbol": ["sh.000001"],
+            "close": [3100.0],
+        }),
+        category="timeseries",
+        formats=["parquet"],
+        mode="overwrite",
+    )
+    writer.write(
+        "ashare.concept.eastmoney",
+        pl.DataFrame({"symbol": ["sh.600000"], "board_code": ["BK0612"], "board_name": ["低空经济"]}),
+        category="fields",
+        formats=["parquet"],
+        mode="overwrite",
+    )
+
+    # 1. 不存在的市场/域 -> 404
+    assert client.get("/api/v1/timeseries", params={"market": "nonexistent", "domain": "kline"}).status_code == 404
+
+    # 2. 缺少 table_id 且缺少 market/domain -> 400
+    assert client.get("/api/v1/events").status_code == 400
+
+    # 3. 不支持的 adj 模式 -> 400
+    assert client.get("/api/v1/timeseries", params={"table_id": "aindex.kline.1d.raw.baostock", "adj": "qfq"}).status_code == 400
+
+    # 4. aindex/kline 显式传入 adj=adj -> 400 (无复权因子表)
+    resp_idx = client.get(
+        "/api/v1/timeseries",
+        params={"market": "aindex", "domain": "kline", "symbols": "sh.000001", "adj": "adj"},
+    )
+    assert resp_idx.status_code == 400
+    assert "not supported" in resp_idx.json()["detail"]
+
+    # 5. 模态不匹配 (用 /fields 查 timeseries 表，或用 /events 查 fields 表) -> 400
+    assert client.get("/api/v1/fields", params={"table_id": "aindex.kline.1d.raw.baostock"}).status_code == 400
+    assert client.get("/api/v1/events", params={"table_id": "ashare.concept.eastmoney"}).status_code == 400
+    assert client.get("/api/v1/timeseries", params={"market": "ashare", "domain": "concept"}).status_code == 400
+
+    # 6. 非 events 表作为 factor_table_id -> 400
+    resp_bad_factor = client.get(
+        "/api/v1/timeseries",
+        params={
+            "table_id": "aindex.kline.1d.raw.baostock",
+            "adj": "adj",
+            "factor_table_id": "ashare.concept.eastmoney",
+        },
+    )
+    assert resp_bad_factor.status_code == 400
 
 
 def test_rest_api_health_endpoint():
@@ -552,6 +669,109 @@ def test_system_filesystem_tdx_logs_and_spa_edge_cases(tmp_path):
     assert fallback_resp.status_code == 200
 
 
+def test_api_parameter_and_filter_edge_branches(tmp_path, monkeypatch):
+    """补全 filter 浮点/布尔/空段、/timeseries source/freq 404、factor_source、缺失 market、空 df 复权及延迟列裁剪分支。"""
+    from cq.data.entrypoints.api.common import apply_column_projection
+    from cq.data.service.data_writer import DataWriter
+
+    monkeypatch.setattr("cq.data.config.settings.data_dir", str(tmp_path))
+    monkeypatch.setattr("cq.data.config.settings.mounts", [])
+    writer = DataWriter(data_dir=tmp_path)
+
+    # 1. apply_column_projection(df, None) 直接透传
+    raw_df = pl.DataFrame({"a": [1]})
+    assert apply_column_projection(raw_df, None).equals(raw_df)
+
+    # 2. 写入含 Float64 / Boolean 列的 fields 表，验证 filter 类型强转与 /tables/{id}/data 延迟投影
+    writer.write(
+        "custom.stock_meta",
+        pl.DataFrame({
+            "symbol": ["sh.600000", "sz.000001"],
+            "pe": [8.5, 12.25],
+            "is_st": [False, True],
+        }),
+        category="fields",
+        formats=["parquet"],
+        mode="overwrite",
+    )
+    res_float = client.get(
+        "/api/v1/tables/custom.stock_meta/data",
+        params={"filter": "pe:8.5;;is_st:0", "columns": "symbol"},
+    )
+    assert res_float.status_code == 200
+    assert res_float.json()["columns"] == ["symbol"]
+    assert res_float.json()["data"] == [["sh.600000"]]
+
+    assert client.get("/api/v1/fields", params={"table_id": "custom.stock_meta", "filter": "is_st:true"}).json()["data"][0][0] == "sz.000001"
+    assert client.get("/api/v1/fields", params={"table_id": "custom.stock_meta", "filter": "pe:bad_float"}).status_code == 400
+    assert client.get("/api/v1/fields", params={"table_id": "custom.stock_meta", "filter": "is_st:maybe"}).status_code == 400
+
+    # 3. 写入 events 表验证 /events 延迟列裁剪 (filter 列不在 columns 中)
+    writer.write(
+        "ashare.adj_factor.baostock",
+        pl.DataFrame({
+            "timestamp": [1704067200000, 1704153600000],
+            "datetime": ["2024-01-01T15:00:00.000+08:00", "2024-01-02T15:00:00.000+08:00"],
+            "symbol": ["sh.600000", "sz.000001"],
+            "back_adj_factor": [1.5, 2.0],
+        }),
+        category="events",
+        formats=["parquet"],
+        mode="overwrite",
+    )
+    res_ev = client.get(
+        "/api/v1/events",
+        params={"market": "ashare", "domain": "adj_factor", "filter": "back_adj_factor:2.0", "columns": "symbol"},
+    )
+    assert res_ev.status_code == 200
+    assert res_ev.json()["columns"] == ["symbol"]
+    assert res_ev.json()["data"] == [["sz.000001"]]
+
+    # 4. /timeseries 语义寻址 source/freq 404、factor_source、缺失 market 400 与空 df 复权
+    writer.write(
+        "ashare.kline.1d.raw.tdx",
+        pl.DataFrame({
+            "timestamp": [1704067200000],
+            "datetime": ["2024-01-01T15:00:00.000+08:00"],
+            "symbol": ["sh.600000"],
+            "close": [10.0],
+        }),
+        category="timeseries",
+        formats=["parquet"],
+        mode="overwrite",
+    )
+    writer.write(
+        "custom.no_market_ts",
+        pl.DataFrame({
+            "timestamp": [1704067200000],
+            "datetime": ["2024-01-01T15:00:00.000+08:00"],
+            "symbol": ["sh.600000"],
+            "close": [10.0],
+        }),
+        category="timeseries",
+        formats=["parquet"],
+        mode="overwrite",
+    )
+
+    assert client.get("/api/v1/timeseries", params={"market": "ashare", "domain": "kline", "source": "no_such_src"}).status_code == 404
+    assert client.get("/api/v1/timeseries", params={"market": "ashare", "domain": "kline", "freq": "5m"}).status_code == 404
+    assert client.get("/api/v1/timeseries", params={"table_id": "custom.no_market_ts", "adj": "adj"}).status_code == 400
+
+    res_fs = client.get(
+        "/api/v1/timeseries",
+        params={"market": "ashare", "domain": "kline", "adj": "adj", "factor_source": "baostock", "symbols": "sh.600000"},
+    )
+    assert res_fs.status_code == 200
+    assert res_fs.json()["data"][0][res_fs.json()["columns"].index("close")] == pytest.approx(15.0)
+
+    res_empty_adj = client.get(
+        "/api/v1/timeseries",
+        params={"table_id": "ashare.kline.1d.raw.tdx", "adj": "adj", "symbols": "sh.999999"},
+    )
+    assert res_empty_adj.status_code == 200
+    assert res_empty_adj.json()["count"] == 0
+
+
 def test_rest_api_logs_stream_endpoint():
     """测试 GET /api/v1/logs/stream SSE 端点参数及防缓冲 Header 规范"""
     with patch("cq.data.entrypoints.api.logs.StreamingResponse") as mock_stream:
@@ -605,42 +825,3 @@ def test_tables_boards_and_error_branches():
             err_res = client.get(path)
             assert err_res.status_code == 500
 
-
-def test_system_filesystem_tdx_logs_and_spa_edge_cases(tmp_path):
-    """补全 /filesystem/list 文件/不存在路径、/tdx/check 异常、/logs file 400 及 SPAStaticFiles 分支。"""
-    import asyncio
-    from starlette.exceptions import HTTPException as StarletteHTTPException
-    from cq.data.entrypoints.rest_api import SPAStaticFiles
-
-    # 1. filesystem/list: 不存在路径 & 单文件
-    res_missing = client.get("/api/v1/filesystem/list", params={"path": str(tmp_path / "nope")})
-    assert res_missing.status_code == 200
-    assert res_missing.json()["exists"] is False
-
-    sample_file = tmp_path / "demo.txt"
-    sample_file.write_text("hello", encoding="utf-8")
-    res_file = client.get("/api/v1/filesystem/list", params={"path": str(sample_file)})
-    assert res_file.status_code == 200
-    assert res_file.json()["is_dir"] is False
-    assert res_file.json()["total"] == 1
-
-    # 2. tdx/check 异常分支
-    with patch("cq.data.entrypoints.api.system.discover_tdx_symbols_from_local", side_effect=RuntimeError("io err")):
-        res_tdx_err = client.get("/api/v1/tdx/check", params={"vipdoc_dir": str(tmp_path)})
-        assert res_tdx_err.status_code == 500
-
-    # 3. /logs source=file ValueError -> 400
-    with patch("cq.data.entrypoints.api.logs.read_log_file", side_effect=ValueError("bad log arg")):
-        res_log_err = client.get("/api/v1/logs", params={"source": "file", "service": "server"})
-        assert res_log_err.status_code == 400
-
-    # 4. SPAStaticFiles: /api/* 404 保持 404, 非 /api/* 回退 index.html
-    (tmp_path / "index.html").write_text("<html></html>", encoding="utf-8")
-    spa = SPAStaticFiles(directory=tmp_path, html=True)
-    scope = {"type": "http", "method": "GET", "headers": []}
-    with pytest.raises(StarletteHTTPException) as exc_info:
-        asyncio.run(spa.get_response("api/v1/unknown", scope))
-    assert exc_info.value.status_code == 404
-
-    fallback_resp = asyncio.run(spa.get_response("dashboard/overview", scope))
-    assert fallback_resp.status_code == 200

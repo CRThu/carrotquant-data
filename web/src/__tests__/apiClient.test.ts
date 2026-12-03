@@ -89,12 +89,12 @@ describe('apiClient full execution coverage test suite', () => {
     expect(res.min_timestamp).toBe(1704067200000);
   });
 
-  it('should execute queryData correctly', async () => {
+  it('should execute fetchTableData correctly via /tables/{table_id}/data', async () => {
     const spy = vi.spyOn(axios.Axios.prototype, 'request').mockResolvedValue({
       data: { table_id: 'ashare.kline.1d.raw.baostock', count: 5, columns: [], data: [] },
     });
 
-    const res = await apiClient.queryData({ table_id: 'ashare.kline.1d.raw.baostock', symbols: 'sh.600000' });
+    const res = await apiClient.fetchTableData({ table_id: 'ashare.kline.1d.raw.baostock', symbols: 'sh.600000' });
     expect(spy).toHaveBeenCalled();
     expect(res.count).toBe(5);
   });
@@ -165,12 +165,11 @@ describe('apiClient full execution coverage test suite', () => {
     expect(DATA_SOURCE_METAS.custom.name).toBe('外部导入');
   });
 
-  it('should execute fetchMarketData correctly via /data/{market}/{category}', async () => {
+  it('should execute fetchTimeseries, fetchEvents, fetchFields correctly', async () => {
     const spy = vi.spyOn(axios.Axios.prototype, 'request').mockResolvedValue({
       data: {
-        market: 'ashare',
-        category: 'kline',
-        resolved_table_id: 'ashare.kline.1d.adj.baostock',
+        category: 'timeseries',
+        table_id: 'ashare.kline.1d.adj.baostock',
         total: 100,
         page: 1,
         page_size: 1000,
@@ -181,20 +180,22 @@ describe('apiClient full execution coverage test suite', () => {
       },
     });
 
-    const res = await apiClient.fetchMarketData({
+    const tsRes = await apiClient.fetchTimeseries({
       market: 'ashare',
-      category: 'kline',
+      domain: 'kline',
       symbols: 'sh.600000',
       freq: '1d',
       adj: 'adj',
       source: 'baostock',
     });
-
     expect(spy).toHaveBeenCalled();
-    expect(res.market).toBe('ashare');
-    expect(res.resolved_table_id).toBe('ashare.kline.1d.adj.baostock');
-    expect(res.table_id).toBe('ashare.kline.1d.adj.baostock');
-    expect(res.count).toBe(100);
+    expect(tsRes.category).toBe('timeseries');
+    expect(tsRes.table_id).toBe('ashare.kline.1d.adj.baostock');
+    expect(tsRes.count).toBe(100);
+
+    await apiClient.fetchEvents({ market: 'ashare', domain: 'adj_factor', symbols: 'sh.600000' });
+    await apiClient.fetchFields({ market: 'ashare', domain: 'concept', filter: 'board_code:BK0612' });
+    expect(spy).toHaveBeenCalledTimes(3);
   });
 
   it('should create Log EventSource using /api/v1/logs/stream', () => {

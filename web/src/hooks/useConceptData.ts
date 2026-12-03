@@ -83,9 +83,9 @@ export const useConceptData = (): UseConceptDataReturn => {
       // 💡 举一反三防误导修补：切换板块时立刻清空上一个板块的成分股，防止列表残留旧数据
       setCurrentBoardStocks([]);
       try {
-        const res = await apiClient.queryData({
+        const res = await apiClient.fetchFields({
           table_id: conceptTableId,
-          board_code: selectedBoardCode,
+          filter: `board_code:${selectedBoardCode}`,
           page: 1,
           page_size: 1000,
         });

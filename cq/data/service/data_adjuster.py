@@ -156,15 +156,18 @@ class DataAdjuster:
     def adjust(
         cls,
         df_kline: pl.DataFrame,
-        df_factor: Optional[pl.DataFrame] = None
+        df_factor: Optional[pl.DataFrame] = None,
+        *,
+        price_columns: Optional[Sequence[str]] = None,
     ) -> pl.DataFrame:
         """
-        利用 Polars 向量化，将 df_kline 与 df_factor 关联并完成 5 大价格列的复权折算。
+        利用 Polars 向量化，将 df_kline 与 df_factor 关联并完成价格列的后复权折算。
         具备自动 backward asof join、forward_fill、fill_null(1.0)、停牌与多标的分组安全隔离。
 
         Args:
             df_kline: 原始 K 线 DataFrame (需包含 symbol、datetime/timestamp 及 open/high/low/close 等)
             df_factor: 复权因子 DataFrame (包含 symbol、datetime/timestamp、back_adj_factor)
+            price_columns: 可选的待复权列名序列；未指定时使用 cls.PRICE_COLUMNS
 
         Returns:
             pl.DataFrame: 后复权折算后的 K 线 DataFrame
@@ -173,7 +176,8 @@ class DataAdjuster:
             return df_kline
 
         # 检查是否有需要复权的价格列
-        price_cols = [c for c in cls.PRICE_COLUMNS if c in df_kline.columns]
+        target_cols = price_columns if price_columns is not None else cls.PRICE_COLUMNS
+        price_cols = [c for c in target_cols if c in df_kline.columns]
         if not price_cols:
             return df_kline
 

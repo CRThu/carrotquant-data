@@ -270,8 +270,9 @@ export interface TablesResponse {
   total: number;
 }
 
-// /api/v1/query 端点返回的 2D 切片矩阵响应结构
+// 三模态与物理表直读统一返回的 2D 切片矩阵响应结构
 export interface QueryMatrixResponse {
+  category?: 'timeseries' | 'events' | 'fields';
   table_id: string;
   total: number;
   page: number;
@@ -282,14 +283,32 @@ export interface QueryMatrixResponse {
   data: (string | number | boolean | null)[][];
 }
 
-// /api/v1/data/{market}/{category} 动态业务语义切片查询请求参数
-export interface FetchMarketDataParams {
-  market: string;
-  category: string;
+// GET /api/v1/tables/{table_id}/data 物理表直读请求参数
+export interface FetchTableDataParams {
+  table_id: string;
   symbols?: string;
-  board_code?: string;
+  filter?: string | string[];
+  start_date?: string;
+  end_date?: string;
+  columns?: string;
+  format?: string;
+  page?: number;
+  page_size?: number;
+  order?: 'asc' | 'desc';
+}
+
+// GET /api/v1/timeseries 时序数据查询请求参数
+export interface FetchTimeseriesParams {
+  table_id?: string;
+  market?: string;
+  domain?: string;
   freq?: string;
   adj?: string;
+  factor_table_id?: string;
+  factor_source?: string;
+  adj_columns?: string;
+  symbols?: string;
+  filter?: string | string[];
   start_date?: string;
   end_date?: string;
   columns?: string;
@@ -300,19 +319,35 @@ export interface FetchMarketDataParams {
   order?: 'asc' | 'desc';
 }
 
-// /api/v1/data/{market}/{category} 动态业务语义切片响应结构 (兼容 QueryMatrixResponse 契约)
-export interface DynamicMarketDataResponse {
-  market: string;
-  category: string;
-  resolved_table_id?: string;
+// GET /api/v1/events 离散事件流查询请求参数
+export interface FetchEventsParams {
   table_id?: string;
-  total: number;
-  page: number;
-  page_size: number;
-  total_pages: number;
-  count: number;
-  columns: string[];
-  data: (string | number | boolean | null)[][];
+  market?: string;
+  domain?: string;
+  symbols?: string;
+  filter?: string | string[];
+  start_date?: string;
+  end_date?: string;
+  columns?: string;
+  source?: string;
+  format?: string;
+  page?: number;
+  page_size?: number;
+  order?: 'asc' | 'desc';
+}
+
+// GET /api/v1/fields 静态/截面映射查询请求参数
+export interface FetchFieldsParams {
+  table_id?: string;
+  market?: string;
+  domain?: string;
+  symbols?: string;
+  filter?: string | string[];
+  columns?: string;
+  source?: string;
+  format?: string;
+  page?: number;
+  page_size?: number;
 }
 
 // TradingView Lightweight Charts 蜡烛图数据点契约

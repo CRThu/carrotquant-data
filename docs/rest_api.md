@@ -15,7 +15,7 @@
 - 所有元数据探查与数据切片查询统一使用 `HTTP GET` 请求，方便浏览器直接调试与 HTTP 缓存控制。
 
 ### 1.2 高性能 2D List 矩阵 JSON 响应协议
-为了显著降低网络传输 Overhead，`GET /api/v1/query` 切片查询接口输出 **`columns` (表头一维数组)** 与 **`data` (数据二维矩阵数组)**：
+为了显著降低网络传输 Overhead，三模态查询接口（`/timeseries`、`/events`、`/fields`）与物理表直读接口（`/tables/{table_id}/data`）统一输出 **`columns` (表头一维数组)** 与 **`data` (数据二维矩阵数组)**：
 - **体积优势**：与传统 KV 对象数组相比，Payload 体积减小 **50% ~ 65%**。
 - **无缝集成**：可直接挂载至 Apache ECharts (`dataset.source`)、TradingView 或前端 Canvas 图表渲染引擎。
 
@@ -52,9 +52,11 @@ FastAPI 路由对于包含 Polars DataFrame 切片处理与磁盘文件 IO 的�
 | | `/tables/{table_id}/time_range` | `GET` | 获取某数据表覆盖的全局时间起止跨度 |
 | | `/tables/{table_id}/schema` | `GET` | 获取某数据表的字段列名与 Polars/数据类型映射字典 |
 | | `/tables/{table_id}/row_count` | `GET` | 获取某数据表在物理存储中的记录总条数 |
+| | `/tables/{table_id}/data` | `GET` | **【物理表直读】** 按 `table_id` 直接浏览原始存储数据，支持分页与列裁剪 |
 | **数据写入与导入** | `/write` | `POST` | 写入/导入自定义结构化数据，自动生成与原子化更新 `metadata.json` |
-| **数据切片查询** | `/data/{market}/{category}` | `GET` | **【动态业务语义路由】** 自动识别内置访问器与外部导入表，服务端动态后复权折算 |
-| | `/query` | `GET` | **【按物理表切片】** 按 `table_id` 精确路由，支持物理分页与 2D List 导出 |
+| **三模态数据查询** | `/timeseries` | `GET` | **【时序模态】** 时序数据强契约查询，支持语义寻址与动态后复权 (`adj`) |
+| | `/events` | `GET` | **【事件模态】** 离散时间戳事件流查询（复权因子、龙虎榜、机构交易等） |
+| | `/fields` | `GET` | **【截面模态】** 无时间轴静态/截面映射查询（概念板块、行业分类等） |
 
 | **同步任务控制** | `/sync` | `POST` | 触发后台数据全自动增量/全量同步任务 |
 | | `/tasks` | `GET` | 获取当前正在后台运行的同步任务列表 |
@@ -68,7 +70,7 @@ FastAPI 路由对于包含 Polars DataFrame 切片处理与磁盘文件 IO 的�
 
 
 > [!TIP]
-> **数据字典与字段速查**：查询接口 (`GET /api/v1/query`) 中 `columns` 过滤支持的具体字段清单、数据类型定义及各数据源（TDX / Baostock / EastMoney）特化列对照，请参阅专门的 [Schema 与数据结构](schema.md)。
+> **数据字典与字段速查**：数据查询接口中 `columns` 过滤支持的具体字段清单、数据类型定义及各数据源（TDX / Baostock / EastMoney）特化列对照，请参阅专门的 [Schema 与数据结构](schema.md)。
 
 ---
 
@@ -397,17 +399,14 @@ curl -X GET "http://127.0.0.1:8000/api/v1/tables/ashare.kline.1d.raw.baostock/ro
 
 ---
 
-### 3.11 统一切片数据查询 (`GET /api/v1/query`)
+### 3.11 物理表直读切片 (`GET /api/v1/tables/{table_id}/data`)
 
-
-后端接收到请求后，会自动判断 `table_id` 的类别（时序数据、事件数据或截面数据）并智能路由，同时支持物理分页与字段选挑（Columns Projection）。
+按物理 `table_id` 直接浏览原始存储数据（适用于数据表管理预览或已知表名盲查），不做模态校验或复权计算。
 
 #### 请求参数 (Query Parameters)
 | 参数名 | 类型 | 是否必填 | 默认值 | 说明 |
 | :--- | :--- | :---: | :--- | :--- |
-| `table_id` | String | **是** | - | 目标数据集 ID (如 `ashare.kline.1d.raw.baostock` 或 `ashare.concept.eastmoney`) |
 | `symbols` | String | 否 | `None` | 证券代码过滤，多个代码以逗号分隔 (如 `sh.600000,sz.000001`) |
-| `board_code` | String | 否 | `None` | 板块代码过滤 (如 `BK0612`)，用于精确定向获取板块成分股 |
 | `start_date` | String | 否 | `None` | 起始日期过滤 (`YYYY-MM-DD`) |
 | `end_date` | String | 否 | `None` | 结束日期过滤 (`YYYY-MM-DD`) |
 | `columns` | String | 否 | `None` | 选挑字段清单，逗号分隔 (如 `timestamp,symbol,close`) |
@@ -427,62 +426,40 @@ curl -X GET "http://127.0.0.1:8000/api/v1/tables/ashare.kline.1d.raw.baostock/ro
   "count": 5000,
   "columns": ["timestamp", "datetime", "symbol", "open", "high", "low", "close", "volume"],
   "data": [
-    [1704092400000, "2024-01-01T15:00:00.000+08:00", "sh.600000", 6.62, 6.68, 6.61, 6.65, 12500000.0],
-    [1704178800000, "2024-01-02T15:00:00.000+08:00", "sh.600000", 6.65, 6.72, 6.64, 6.70, 15000000.0]
+    [1704092400000, "2024-01-01T15:00:00.000+08:00", "sh.600000", 6.62, 6.68, 6.61, 6.65, 12500000.0]
   ]
 }
 ```
 
 #### cURL 调用示例
 ```bash
-# 切片查询 2024年日 K 线前 100 条
-curl -X GET "http://127.0.0.1:8000/api/v1/query?table_id=ashare.kline.1d.raw.baostock&symbols=sh.600000&start_date=2024-01-01&page=1&page_size=100"
+curl -X GET "http://127.0.0.1:8000/api/v1/tables/ashare.kline.1d.raw.baostock/data?symbols=sh.600000&start_date=2024-01-01&page=1&page_size=100"
 ```
 
 ---
 
-### 3.12 通用动态业务语义切片查询 (`GET /api/v1/data/{market}/{category}`)
+### 3.12 三模态强契约数据查询 (`GET /api/v1/timeseries`、`events`、`fields`)
 
-无需感知底层具体数据源物理表名（如 `ashare.kline.1d.raw.baostock`），直接按**业务功能与语义**进行切片查询。
-- **内置表高阶特性自动激活**：若查询内置市场与分类（如 `ashare/kline`），自动在服务端激活动态后复权折算（`adj="adj"`）与静态表优先直读；
-- **外部导入表全自动动态路由**：若查询用户自定义导入的数据集（如 `crypto/kline`、`custom/factors`），系统自动模糊检索本地已存在的物理表进行切片读取，**0 行后端代码修改**即可自动接入新表；
-- **输出契约无缝对齐**：输出与 `/query` 相同的高性能 2D Matrix，便于前端与图表组件无缝消费。
+按底层物理数据模态提供强契约查询，三者均支持 **`table_id` 显式寻址** 或 **`(market, domain)` 语义寻址**；若目标表与端点模态不匹配，返回 `400 Bad Request`。
 
-#### 请求路径参数 (Path Parameters)
-| 参数名 | 类型 | 说明 | 示例 |
-| :--- | :--- | :--- | :--- |
-| `market` | String | 资产市场或大类标识 | `ashare` (A股), `aetf` (场内基金), `aindex` (指数), 或自定义市场 `crypto` |
-| `category` | String | 数据分类或表类型 | `kline` (行情), `concept` (概念), `industry` (行业), `dragon_tiger` (龙虎榜), 或自定义 `factors` |
+1. **`GET /api/v1/timeseries`**：时序数据强契约（连续 `time × symbol` 序列，如 K 线）。
+   - 支持 `freq`（默认 `"1d"`）、`source`、`start_date`、`end_date`、`order`、`symbols`、`columns`、`format`、分页。
+   - **动态后复权算子**：支持 `adj`（`raw` / `adj`）、可选 `factor_table_id`（显式指定 `events` 复权因子表）、`factor_source` 及 `adj_columns`（默认 `open,high,low,close,preclose`）。若静态复权表不存在则自动读取 `raw + adj_factor` 动态折算；对无复权因子的市场（如 `aindex`）显式传 `adj=adj` 返回 `400`。
+2. **`GET /api/v1/events`**：离散事件流强契约（如 `adj_factor`、`dragon_tiger`、`inst_trade`）。
+   - 支持 `table_id` 或 `(market, domain, source)`、`symbols`、`start_date`、`end_date`、`columns`、`order`、`format`、分页。
+3. **`GET /api/v1/fields`**：无时间轴静态/截面映射强契约（如 `concept`、`industry` 板块成分）。
+   - 支持 `table_id` 或 `(market, domain, source)`、`symbols`、`filter`、`columns`、`format`、分页（不接受时间轴参数）。
 
-#### 请求查询参数 (Query Parameters)
-| 参数名 | 类型 | 默认值 | 说明 |
-| :--- | :--- | :--- | :--- |
-| `symbols` | String | `None` | 证券代码过滤，多个代码以逗号分隔 (如 `sh.600000,sz.000001`) |
-| `board_code` | String | `None` | 板块代码过滤 (如 `BK0612`，精确定向获取板块成分股) |
-| `freq` | String | `"1d"` | K 线频率，支持 `1d`, `5m`, `1m` (仅对 `kline` 生效) |
-| `adj` | String | `"raw"` | 复权模式，支持 `raw` (不复权) 或 `adj` (后复权，自动享受服务端动态因子折算) |
-| `start_date` | String | `None` | 起始日期过滤 (`YYYY-MM-DD`) |
-| `end_date` | String | `None` | 结束日期过滤 (`YYYY-MM-DD`) |
-| `columns` | String | `None` | 选挑字段清单，逗号分隔 (如 `timestamp,symbol,close`) |
-| `source` | String | `None` | 指定底层数据源驱动 (如 `tdx`, `baostock`, `stockdb`)，未传则走表内置默认源 |
-| `format` | String | `"auto"` | 存储格式 (`auto`, `parquet`, `csv`) |
-| `page` | Integer | `1` | 当前页码 (从 1 开始) |
-| `page_size` | Integer | `5000` | 每页记录数 |
-| `order` | String | `"asc"` | 时序排序规则：`asc` (升序，默认) 或 `desc` (降序，最新在前) |
-
-#### 路由与复权解析规则
-1. **内置市场访问器命中**（`ashare`、`aetf`、`aindex`）：
-   - 通过结构化属性（`market`/`domain`/`freq`/`adj`/`source`）解析 `resolved_table_id`；
-   - `ashare/kline` 与 `aetf/kline` 在 `adj=adj` 时优先直读静态复权表（`resolved_table_id` 为 `*.adj.*`）；若静态表未同步则自动降级为 `raw + adj_factor` 服务端动态后复权（此时 `resolved_table_id` 记录实际读取的 `*.raw.*` 表）；
-   - `aindex/kline` 指数无复权，默认 `adj=raw`；若显式传入 `adj=adj`（非 `raw`）则直接返回 `400 Bad Request` 拒绝，绝不静默降级为 `raw`。
-2. **外部导入表动态路由**：未命中内置访问器时，直接基于 `metadata.json["attrs"]`（`market`/`domain`/`freq`/`adj` 及 `source`/`provider`）精确检索本地物理表，**零 `table_id` 命名格式依赖**。
+> **通用列过滤 `filter` 语法**（`/timeseries`、`/events`、`/fields`、`/tables/{table_id}/data` 统一支持）：
+> - 单条件单值：`filter=board_code:BK0612`
+> - 单条件多值 (IN)：`filter=board_code:BK0612,BK0475`
+> - 多条件 (AND)：重复传参 `?filter=board_code:BK0612&filter=exchange:SH` 或分号分隔 `?filter=board_code:BK0612;exchange:SH`
 
 #### 响应 JSON 结构示例
 ```json
 {
-  "market": "ashare",
-  "category": "kline",
-  "resolved_table_id": "ashare.kline.1d.adj.baostock",
+  "category": "timeseries",
+  "table_id": "ashare.kline.1d.adj.baostock",
   "total": 12500,
   "page": 1,
   "page_size": 5000,
@@ -490,8 +467,7 @@ curl -X GET "http://127.0.0.1:8000/api/v1/query?table_id=ashare.kline.1d.raw.bao
   "count": 5000,
   "columns": ["timestamp", "datetime", "symbol", "open", "high", "low", "close", "volume"],
   "data": [
-    [1704092400000, "2024-01-01T15:00:00.000+08:00", "sh.600000", 6.62, 6.68, 6.61, 6.65, 12500000.0],
-    [1704178800000, "2024-01-02T15:00:00.000+08:00", "sh.600000", 6.65, 6.72, 6.64, 6.70, 15000000.0]
+    [1704092400000, "2024-01-01T15:00:00.000+08:00", "sh.600000", 6.62, 6.68, 6.61, 6.65, 12500000.0]
   ]
 }
 ```
@@ -499,13 +475,13 @@ curl -X GET "http://127.0.0.1:8000/api/v1/query?table_id=ashare.kline.1d.raw.bao
 #### cURL 调用示例
 ```bash
 # 1. 语义化获取 A 股日线后复权数据 (自动服务端折算复权)
-curl -X GET "http://127.0.0.1:8000/api/v1/data/ashare/kline?symbols=sh.600000&freq=1d&adj=adj"
+curl -X GET "http://127.0.0.1:8000/api/v1/timeseries?market=ashare&domain=kline&symbols=sh.600000&freq=1d&adj=adj"
 
-# 2. 定向获取特定概念板块的成分股
-curl -X GET "http://127.0.0.1:8000/api/v1/data/ashare/concept?board_code=BK0612"
+# 2. 获取复权因子事件流
+curl -X GET "http://127.0.0.1:8000/api/v1/events?market=ashare&domain=adj_factor&symbols=sh.600000"
 
-# 3. 动态访问外部导入的自定义加密货币 K 线表
-curl -X GET "http://127.0.0.1:8000/api/v1/data/crypto/kline?symbols=BTC.USDT&source=binance"
+# 3. 定向获取概念或行业板块成分股
+curl -X GET "http://127.0.0.1:8000/api/v1/fields?market=ashare&domain=concept&filter=board_code:BK0612"
 ```
 
 ---

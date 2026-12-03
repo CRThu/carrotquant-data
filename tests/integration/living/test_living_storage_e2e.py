@@ -388,7 +388,7 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         assert resp_tables.status_code == 200
         assert any(t["table_id"] == "ashare.snapshot" for t in resp_tables.json()["tables"])
 
-        resp_query = client.get("/api/v1/query", params={"table_id": "ashare.snapshot", "symbols": "sz.000001"})
+        resp_query = client.get("/api/v1/tables/ashare.snapshot/data", params={"symbols": "sz.000001"})
         assert resp_query.status_code == 200
         assert len(resp_query.json()["data"]) == 1
 

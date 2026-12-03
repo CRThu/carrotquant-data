@@ -136,11 +136,12 @@ import cq.data
 # 可选：显式加载统一配置
 cq.data.configure("./config/cqdata.yaml")
 
-# 面向对象便捷读取（默认 raw，adj="adj" 自动后复权）
-df_raw = cq.data.ashare.kline.get(symbols="sh.600000", start_date="2024-01-01")
-df_adj = cq.data.ashare.kline.get(symbols="sh.600000", adj="adj", start_date="2024-01-01")
+# 三模态语义读取（timeseries / events / fields，支持 raw 与 adj="adj" 自动后复权）
+df_raw = cq.data.timeseries.read(market="ashare", domain="kline", symbols="sh.600000", start_date="2024-01-01")
+df_adj = cq.data.timeseries.read(market="ashare", domain="kline", symbols="sh.600000", adj="adj", start_date="2024-01-01")
+df_concept = cq.data.fields.read(market="ashare", domain="concept")
 
-# 底层统一切片与触发同步
+# 物理表直读与触发同步
 df = cq.data.read("ashare.kline.1d.raw.baostock", symbols=["sh.600000"], columns=["datetime", "close"])
 cq.data.sync(["ashare.kline.1d.raw.baostock"], formats=["parquet"])
 ```

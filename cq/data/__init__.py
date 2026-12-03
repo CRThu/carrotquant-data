@@ -4,17 +4,11 @@ CarrotQuant.Data (cqdata)
 轻量级、模块化的本地金融数据同步与管理工具。
 
 对外暴露的统一 Python SDK API:
-- read: 统一切片读取 K 线/分笔/板块/龙虎榜等金融数据 (自动按分类智能路由)
-- ashare / aetf / aindex: OOP 极简便捷数据访问命名空间 (如 cq.data.ashare.kline.get())
-- configure: 全局配置函数 (支持配置文件与参数混合设置)
-- settings: 全局 Settings 实例
-- list_tables: 列出本地已有的全量数据表清单 (含 category 属性)
-- list_formats: 查看某表已有的存储格式
-- list_symbols: 查看某表已有的股票/指数代码列表
-- get_time_range: 获取某表的时间起止跨度
-- get_schema: 获取某表的字段列定义与类型
-- get_row_count: 获取某表物理存储记录条数
-- sync: 触发数据全自动同步
+- timeseries / events / fields: 三模态数据查询入口 (.read / .scan / .matrix)
+- read / scan: 按物理 table_id 直读 / 惰性扫描入口
+- write / sync: 数据写入与全自动同步
+- configure / settings: 全局配置函数与实例
+- list_tables / list_formats / list_symbols / get_time_range / get_schema / get_row_count / list_boards / list_sources: 元数据探查
 """
 
 from cq.data.config import settings
@@ -22,28 +16,25 @@ from cq.data.entrypoints import (
     AdjustmentFactors,
     DataAdjuster,
     MatrixData,
+    configure,
+    events,
+    fields,
+    get_row_count,
+    get_schema,
+    get_time_range,
+    list_boards,
+    list_formats,
+    list_sources,
+    list_symbols,
+    list_tables,
     read,
-    read_events_as_matrix,
-    read_matrix,
-    scan,
-    write,
     register_provider,
     register_table,
-    list_tables,
-    list_formats,
-    list_symbols,
-    get_time_range,
-    get_schema,
-    get_row_count,
-    list_boards,
+    scan,
     sync,
-    configure,
-    ashare,
-    aetf,
-    aindex,
-    list_sources
+    timeseries,
+    write,
 )
-from cq.data.config import settings
 
 __version__ = "1.8.0"
 
@@ -51,27 +42,24 @@ __all__ = [
     "AdjustmentFactors",
     "DataAdjuster",
     "MatrixData",
+    "configure",
+    "events",
+    "fields",
+    "get_row_count",
+    "get_schema",
+    "get_time_range",
+    "list_boards",
+    "list_formats",
+    "list_sources",
+    "list_symbols",
+    "list_tables",
     "read",
-    "read_events_as_matrix",
-    "read_matrix",
-    "scan",
-    "write",
     "register_provider",
     "register_table",
-    "list_sources",
-    "list_tables",
-    "list_formats",
-    "list_symbols",
-    "get_time_range",
-    "get_schema",
-    "get_row_count",
-    "list_boards",
-    "sync",
-    "configure",
-    "ashare",
-    "aetf",
-    "aindex",
+    "scan",
     "settings",
-    "__version__"
+    "sync",
+    "timeseries",
+    "write",
+    "__version__",
 ]
-

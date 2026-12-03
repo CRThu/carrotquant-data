@@ -75,9 +75,8 @@ def test_rest_api_custom_table_write_and_query(temp_data_dir):
     assert meta["formats"]["parquet"]["exists"] is True
     assert meta["formats"]["parquet"]["total_rows"] == 3
     
-    # 4. 验证 /api/v1/query 切片查询该自定义表 (带 symbols 过滤)
-    resp_query = client.get("/api/v1/query", params={
-        "table_id": "custom.factors.alpha_mom",
+    # 4. 验证 /api/v1/tables/{table_id}/data 切片查询该自定义表 (带 symbols 过滤)
+    resp_query = client.get("/api/v1/tables/custom.factors.alpha_mom/data", params={
         "symbols": "sh.600000",
         "columns": "timestamp,momentum"
     })
@@ -110,6 +109,6 @@ def test_cli_metadata_generate_and_query(temp_data_dir):
     assert "已生成 metadata.json" in result.output
 
     # 通过 API 查询验证生成元数据后的数据可读
-    resp_query = client.get("/api/v1/query", params={"table_id": "custom.sentiment.news"})
+    resp_query = client.get("/api/v1/timeseries", params={"table_id": "custom.sentiment.news"})
     assert resp_query.status_code == 200
     assert resp_query.json()["count"] == 2

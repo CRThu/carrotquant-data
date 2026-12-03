@@ -431,8 +431,8 @@ def test_read_events_as_matrix_day_alignment_weekend_ffill_and_intraday(temp_env
 
 
 def test_ashare_kline_get_matrix_dynamic_adjustment(temp_env, monkeypatch):
-    """验证 AShareKline.get_matrix(adj='adj') 自动将价格列乘以对齐复权因子矩阵，且不触碰 volume"""
-    from cq.data.entrypoints import ashare as ashare_accessor
+    """验证 cq.data.timeseries.matrix(adj='adj') 自动将价格列乘以对齐复权因子矩阵，且不触碰 volume"""
+    import cq.data
 
     monkeypatch.setattr(settings, "data_dir", str(temp_env))
     monkeypatch.setattr(settings, "mounts", [])
@@ -474,8 +474,10 @@ def test_ashare_kline_get_matrix_dynamic_adjustment(temp_env, monkeypatch):
         mode="overwrite",
     )
 
-    m_adj = ashare_accessor.kline.get_matrix(
+    m_adj = cq.data.timeseries.matrix(
         fields=["open", "close", "volume"],
+        market="ashare",
+        domain="kline",
         freq="1d",
         adj="adj",
         symbols="sh.600000",

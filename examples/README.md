@@ -1,37 +1,33 @@
-# CarrotQuant.Data (cq.data) Python SDK 示例代码与文档
+# CarrotQuant.Data (cq.data) Python SDK 示例代码
 
-本目录提供了 `cq.data` SDK 最常用功能的模块化、极简 Python 示例代码，方便直接复制使用或作为开发参考。
+本目录按“**快速上手 → 同步与盘点 → 三模态核心用法 → 自定义扩展**”的渐进路线组织，每个脚本聚焦单一主题。
 
 ---
 
 ## 示例清单
 
-| 文件名 | 说明 | 重点 API |
-| :--- | :--- | :--- |
-| [`01_quickstart.py`](01_quickstart.py) | 快速上手基础示例 | `cq.data.sync`, `cq.data.read` |
-| [`02_sync_data.py`](02_sync_data.py) | 数据同步与调度示例 | `cq.data.sync` (支持不同存储格式/全量/增量) |
-| [`03_read_series.py`](03_read_series.py) | 时序数据切片读取 | `cq.data.read` (**支持不复权 raw 与 后复权 adj**) |
-| [`04_read_events.py`](04_read_events.py) | 事件/静态数据切片读取 | `cq.data.read` (概念板块/龙虎榜等) |
-| [`05_export_pandas.py`](05_export_pandas.py) | Pandas DataFrame 转码 | `cq.data.read().to_pandas()` |
-| [`05_read_concept_boards.py`](05_read_concept_boards.py) | 概念板块与成分股查询示例 | `cq.data.read` (`ashare.concept.*`) |
-| [`06_metadata_inspection.py`](06_metadata_inspection.py) | 元数据与存储盘点示例 | `cq.data.list_tables`, `get_time_range`, `get_schema` 等 |
-| [`07_custom_table_demo.py`](07_custom_table_demo.py) | 自定义数据表读写与 Provider 扩展 | `cq.data.write`, `cq.data.read`, `cq.data.register_provider` |
+| 序号 | 文件名 | 主题 | 重点 API |
+| :---: | :--- | :--- | :--- |
+| **01** | [`01_quickstart.py`](01_quickstart.py) | 3 分钟快速上手 | `cq.data.sync`, `cq.data.timeseries`, `cq.data.read` |
+| **02** | [`02_sync.py`](02_sync.py) | 数据同步 | `cq.data.sync`（覆盖 `timeseries` / `events` / `fields` 与 Parquet/CSV） |
+| **03** | [`03_metadata.py`](03_metadata.py) | 存储盘点 | `list_sources`, `list_tables`, `list_formats`, `list_symbols`, `get_time_range`, `get_schema`, `get_row_count` |
+| **04** | [`04_timeseries.py`](04_timeseries.py) | 时序与动态复权 | `cq.data.timeseries.{read, scan, matrix}`（`raw` vs `adj`、`.to_pandas()`） |
+| **05** | [`05_events.py`](05_events.py) | 事件与网格对齐 | `cq.data.events.{read, scan, matrix}`（复权因子、龙虎榜对齐交易日网格） |
+| **06** | [`06_fields.py`](06_fields.py) | 截面与板块穿透 | `cq.data.fields.{read, scan}`, `cq.data.list_boards` |
+| **07** | [`07_custom.py`](07_custom.py) | 自定义表与驱动扩展 | `cq.data.write`, `@register_provider`, `@register_table` |
 
 ---
 
 ## 运行方法
 
-在项目根目录下，直接使用 `uv` 运行对应的脚本即可：
+在项目根目录下直接使用 `uv` 运行对应脚本：
 
 ```bash
 uv run python examples/01_quickstart.py
-uv run python examples/02_sync_data.py
-uv run python examples/03_read_series.py
-uv run python examples/04_read_events.py
-uv run python examples/05_export_pandas.py
-uv run python examples/05_read_concept_boards.py
-uv run python examples/06_metadata_inspection.py
-uv run python examples/07_custom_table_demo.py
+uv run python examples/02_sync.py
+uv run python examples/03_metadata.py
+uv run python examples/04_timeseries.py
+uv run python examples/05_events.py
+uv run python examples/06_fields.py
+uv run python examples/07_custom.py
 ```
-
-

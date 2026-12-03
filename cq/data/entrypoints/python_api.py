@@ -5,12 +5,13 @@ Python SDK API 接入面模块。
 为 Python 量化脚本与交互环境提供干净、专一、直观的高阶函数调用。
 """
 
-from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple, Union
 from pathlib import Path
 import numpy as np
 import polars as pl
 
 from cq.data.service import data_reader as dr
+from cq.data.service import modality
 from cq.data.service.models import MatrixData
 from cq.data.service.data_adjuster import AdjustmentFactors, DataAdjuster
 from cq.data.service import metadata_reader as mr
@@ -51,24 +52,30 @@ def read(
     actual_fmt = reader._determine_format(table_id, format)
     category = reader._get_table_category(table_id, actual_fmt)
 
-    if category in ("events", "fields"):
+    if category == "fields":
+        return dr.read_fields(
+            table_id=table_id,
+            symbols=symbols,
+            columns=columns,
+            format=format,
+        )
+    if category == "events":
         return dr.read_events(
             table_id=table_id,
             symbols=symbols,
             start_date=start_date,
             end_date=end_date,
             columns=columns,
-            format=format
+            format=format,
         )
-    else:
-        return dr.read_series(
-            table_id=table_id,
-            symbols=symbols,
-            start_date=start_date,
-            end_date=end_date,
-            columns=columns,
-            format=format
-        )
+    return dr.read_series(
+        table_id=table_id,
+        symbols=symbols,
+        start_date=start_date,
+        end_date=end_date,
+        columns=columns,
+        format=format,
+    )
 
 
 def scan(
@@ -115,67 +122,284 @@ def scan(
     )
 
 
-def read_matrix(
-    table_id: str,
-    fields: Union[str, List[str]],
-    symbols: Optional[Union[str, List[str]]] = None,
-    start_date: Optional[str] = None,
-    end_date: Optional[str] = None,
-    dtype: Any = np.float64,
-    fill_value: float = float("nan"),
-    order: Literal["C", "F"] = "C",
-    format: str = "auto",
-) -> MatrixData:
-    """
-    统一矩阵提取入口，返回时间×标的对齐的 MatrixData 容器（每字段独立 2D ndarray）。
-    """
-    if not table_id or not isinstance(table_id, str):
-        raise ValueError("table_id must be a non-empty string.")
+class _TimeseriesSDK:
+    """时序模态 Python SDK 入口 (cq.data.timeseries)。"""
 
-    return dr.read_matrix(
-        table_id=table_id,
-        fields=fields,
-        symbols=symbols,
-        start_date=start_date,
-        end_date=end_date,
-        dtype=dtype,
-        fill_value=fill_value,
-        order=order,
-        format=format,
-    )
+    def read(
+        self,
+        table_id: Optional[str] = None,
+        *,
+        market: Optional[str] = None,
+        domain: Optional[str] = None,
+        freq: Optional[str] = "1d",
+        adj: str = "raw",
+        factor_table_id: Optional[str] = None,
+        factor_source: Optional[str] = None,
+        adj_columns: Optional[Sequence[str]] = None,
+        symbols: Optional[Union[str, List[str]]] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        columns: Optional[Union[str, Sequence[str]]] = None,
+        source: Optional[str] = None,
+        format: str = "auto",
+        data_dir: Optional[Union[str, Path]] = None,
+    ) -> pl.DataFrame:
+        """读取时序 DataFrame，支持语义寻址与动态后复权。"""
+        _, df = modality.read_timeseries(
+            table_id=table_id,
+            market=market,
+            domain=domain,
+            freq=freq,
+            adj=adj,
+            factor_table_id=factor_table_id,
+            factor_source=factor_source,
+            adj_columns=adj_columns,
+            symbols=symbols,
+            start_date=start_date,
+            end_date=end_date,
+            columns=columns,
+            source=source,
+            format=format,
+            data_dir=data_dir,
+        )
+        return df
+
+    def scan(
+        self,
+        table_id: Optional[str] = None,
+        *,
+        market: Optional[str] = None,
+        domain: Optional[str] = None,
+        freq: Optional[str] = "1d",
+        adj: str = "raw",
+        factor_table_id: Optional[str] = None,
+        factor_source: Optional[str] = None,
+        adj_columns: Optional[Sequence[str]] = None,
+        symbols: Optional[Union[str, List[str]]] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        columns: Optional[Union[str, Sequence[str]]] = None,
+        source: Optional[str] = None,
+        format: str = "auto",
+        data_dir: Optional[Union[str, Path]] = None,
+    ) -> pl.LazyFrame:
+        """惰性扫描时序 LazyFrame，支持动态后复权。"""
+        return modality.scan_timeseries(
+            table_id=table_id,
+            market=market,
+            domain=domain,
+            freq=freq,
+            adj=adj,
+            factor_table_id=factor_table_id,
+            factor_source=factor_source,
+            adj_columns=adj_columns,
+            symbols=symbols,
+            start_date=start_date,
+            end_date=end_date,
+            columns=columns,
+            source=source,
+            format=format,
+            data_dir=data_dir,
+        )
+
+    def matrix(
+        self,
+        fields: Union[str, Sequence[str]] = ("open", "high", "low", "close", "volume"),
+        *,
+        table_id: Optional[str] = None,
+        market: Optional[str] = None,
+        domain: Optional[str] = None,
+        freq: Optional[str] = "1d",
+        adj: str = "raw",
+        factor_table_id: Optional[str] = None,
+        factor_source: Optional[str] = None,
+        adj_columns: Optional[Sequence[str]] = None,
+        symbols: Optional[Union[str, List[str]]] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        dtype: Any = np.float64,
+        fill_value: float = float("nan"),
+        order: Literal["C", "F"] = "C",
+        source: Optional[str] = None,
+        format: str = "auto",
+        data_dir: Optional[Union[str, Path]] = None,
+    ) -> MatrixData:
+        """提取时间×标的对齐矩阵 (MatrixData)，支持动态后复权。"""
+        return modality.matrix_timeseries(
+            fields=fields,
+            table_id=table_id,
+            market=market,
+            domain=domain,
+            freq=freq,
+            adj=adj,
+            factor_table_id=factor_table_id,
+            factor_source=factor_source,
+            adj_columns=adj_columns,
+            symbols=symbols,
+            start_date=start_date,
+            end_date=end_date,
+            dtype=dtype,
+            fill_value=fill_value,
+            order=order,
+            source=source,
+            format=format,
+            data_dir=data_dir,
+        )
 
 
-def read_events_as_matrix(
-    table_id: str,
-    fields: Union[str, List[str]],
-    dates: np.ndarray,
-    symbols: List[str],
-    *,
-    align_by: Literal["exact", "day"] = "day",
-    ffill: bool = True,
-    fill_value: float = float("nan"),
-    dtype: Any = np.float64,
-    order: Literal["C", "F"] = "C",
-    format: str = "auto",
-) -> MatrixData:
-    """
-    统一稀疏事件矩阵对齐入口，将事件表对齐到目标 (dates, symbols) 网格。
-    """
-    if not table_id or not isinstance(table_id, str):
-        raise ValueError("table_id must be a non-empty string.")
+class _EventsSDK:
+    """离散事件流模态 Python SDK 入口 (cq.data.events)。"""
 
-    return dr.read_events_as_matrix(
-        table_id=table_id,
-        fields=fields,
-        dates=dates,
-        symbols=symbols,
-        align_by=align_by,
-        ffill=ffill,
-        fill_value=fill_value,
-        dtype=dtype,
-        order=order,
-        format=format,
-    )
+    def read(
+        self,
+        table_id: Optional[str] = None,
+        *,
+        market: Optional[str] = None,
+        domain: Optional[str] = None,
+        symbols: Optional[Union[str, List[str]]] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        columns: Optional[Union[str, Sequence[str]]] = None,
+        source: Optional[str] = None,
+        format: str = "auto",
+        data_dir: Optional[Union[str, Path]] = None,
+    ) -> pl.DataFrame:
+        """读取离散事件流 DataFrame。"""
+        _, df = modality.read_events(
+            table_id=table_id,
+            market=market,
+            domain=domain,
+            symbols=symbols,
+            start_date=start_date,
+            end_date=end_date,
+            columns=columns,
+            source=source,
+            format=format,
+            data_dir=data_dir,
+        )
+        return df
+
+    def scan(
+        self,
+        table_id: Optional[str] = None,
+        *,
+        market: Optional[str] = None,
+        domain: Optional[str] = None,
+        symbols: Optional[Union[str, List[str]]] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        columns: Optional[Union[str, Sequence[str]]] = None,
+        source: Optional[str] = None,
+        format: str = "auto",
+        data_dir: Optional[Union[str, Path]] = None,
+    ) -> pl.LazyFrame:
+        """惰性扫描离散事件流 LazyFrame。"""
+        return modality.scan_events(
+            table_id=table_id,
+            market=market,
+            domain=domain,
+            symbols=symbols,
+            start_date=start_date,
+            end_date=end_date,
+            columns=columns,
+            source=source,
+            format=format,
+            data_dir=data_dir,
+        )
+
+    def matrix(
+        self,
+        fields: Union[str, List[str]],
+        dates: np.ndarray,
+        symbols: List[str],
+        *,
+        table_id: Optional[str] = None,
+        market: Optional[str] = None,
+        domain: Optional[str] = None,
+        align_by: Literal["exact", "day"] = "day",
+        ffill: bool = True,
+        fill_value: float = float("nan"),
+        dtype: Any = np.float64,
+        order: Literal["C", "F"] = "C",
+        source: Optional[str] = None,
+        format: str = "auto",
+        data_dir: Optional[Union[str, Path]] = None,
+    ) -> MatrixData:
+        """将稀疏事件表对齐到目标 (dates, symbols) 网格。"""
+        return modality.matrix_events(
+            fields=fields,
+            dates=dates,
+            symbols=symbols,
+            table_id=table_id,
+            market=market,
+            domain=domain,
+            align_by=align_by,
+            ffill=ffill,
+            fill_value=fill_value,
+            dtype=dtype,
+            order=order,
+            source=source,
+            format=format,
+            data_dir=data_dir,
+        )
+
+
+class _FieldsSDK:
+    """静态/截面映射模态 Python SDK 入口 (cq.data.fields，无时间轴与复权)。"""
+
+    def read(
+        self,
+        table_id: Optional[str] = None,
+        *,
+        market: Optional[str] = None,
+        domain: Optional[str] = None,
+        symbols: Optional[Union[str, List[str]]] = None,
+        columns: Optional[Union[str, Sequence[str]]] = None,
+        source: Optional[str] = None,
+        format: str = "auto",
+        data_dir: Optional[Union[str, Path]] = None,
+    ) -> pl.DataFrame:
+        """读取无时间轴静态/截面映射 DataFrame。"""
+        _, df = modality.read_fields(
+            table_id=table_id,
+            market=market,
+            domain=domain,
+            symbols=symbols,
+            columns=columns,
+            source=source,
+            format=format,
+            data_dir=data_dir,
+        )
+        return df
+
+    def scan(
+        self,
+        table_id: Optional[str] = None,
+        *,
+        market: Optional[str] = None,
+        domain: Optional[str] = None,
+        symbols: Optional[Union[str, List[str]]] = None,
+        columns: Optional[Union[str, Sequence[str]]] = None,
+        source: Optional[str] = None,
+        format: str = "auto",
+        data_dir: Optional[Union[str, Path]] = None,
+    ) -> pl.LazyFrame:
+        """惰性扫描无时间轴静态/截面映射 LazyFrame。"""
+        return modality.scan_fields(
+            table_id=table_id,
+            market=market,
+            domain=domain,
+            symbols=symbols,
+            columns=columns,
+            source=source,
+            format=format,
+            data_dir=data_dir,
+        )
+
+
+timeseries = _TimeseriesSDK()
+events = _EventsSDK()
+fields = _FieldsSDK()
 
 
 def write(
