@@ -1,18 +1,21 @@
 import time
-from cq.data.logger import get_logger
-
-logger = get_logger(__name__)
-import polars as pl
 from pathlib import Path
-from .task_planner import TaskPlanner
+from typing import Any, Optional
+
+import polars as pl
+
+from cq.data.logger import get_logger
+from ..config.settings import settings
 from ..provider.provider_manager import ProviderManager
-from .metadata_manager import MetadataManager
-from ..utils.time_utils import ts_to_iso, ts_to_str
 from ..storage.metadata import detect_parquet_layout, refresh_metadata_from_storage, resolve_table_dir
 from ..storage.storage_factory import StorageFactory
-from ..config.settings import settings
+from ..utils.time_utils import ts_to_iso, ts_to_str
+from .metadata_manager import MetadataManager
 from .sync_tracker import sync_tracker
-from typing import Any, Optional
+from .table_lock import TableWriteLock
+from .task_planner import TaskPlanner
+
+logger = get_logger(__name__)
 
 class SyncManager:
     """
@@ -90,8 +93,10 @@ class SyncManager:
             symbol_limit: 限制同步的证券数量 (常用于生成测试数据)
             partition: 分区粒度
         """
-        sync_tracker.start_task(table_id, message=f"正在准备同步 {table_id}...")
         storages = {}
+        table_lock = TableWriteLock(self.data_dir, table_id, blocking=False)
+        table_lock.acquire()
+        sync_tracker.start_task(table_id, message=f"正在准备同步 {table_id}...")
 
         try:
             # 1. 契约化解析 effective_batch_size 与 effective_partition
@@ -305,6 +310,8 @@ class SyncManager:
                     pass
             sync_tracker.finish_task(table_id, success=False, message=f"同步中断: {err}", error_msg=str(err))
             raise err
+        finally:
+            table_lock.release()
 
     def _update_metadata(
         self,

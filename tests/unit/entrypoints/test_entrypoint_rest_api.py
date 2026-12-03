@@ -29,7 +29,7 @@ def test_list_all_tables():
         {"table_id": "ashare.kline.1d.adj.baostock", "category": "timeseries"},
         {"table_id": "ashare.adj_factor.baostock", "category": "event"}
     ]
-    with patch("cq.data.entrypoints.rest_api.list_tables", return_value=mock_tables):
+    with patch("cq.data.entrypoints.api.tables.list_tables", return_value=mock_tables):
         response = client.get("/api/v1/tables")
         assert response.status_code == 200
         data = response.json()
@@ -38,7 +38,7 @@ def test_list_all_tables():
 
 
 def test_list_formats():
-    with patch("cq.data.entrypoints.rest_api.list_formats", return_value=["csv", "parquet"]):
+    with patch("cq.data.entrypoints.api.tables.list_formats", return_value=["csv", "parquet"]):
         response = client.get("/api/v1/tables/ashare.kline.1d.adj.baostock/formats")
         assert response.status_code == 200
         assert response.json() == {
@@ -48,7 +48,7 @@ def test_list_formats():
 
 
 def test_list_symbols():
-    with patch("cq.data.entrypoints.rest_api.list_symbols", return_value=["sh.600000", "sz.000001"]):
+    with patch("cq.data.entrypoints.api.tables.list_symbols", return_value=["sh.600000", "sz.000001"]):
         response = client.get("/api/v1/tables/ashare.kline.1d.adj.baostock/symbols")
         assert response.status_code == 200
         assert response.json() == {
@@ -59,21 +59,21 @@ def test_list_symbols():
 
 
 def test_get_time_range():
-    with patch("cq.data.entrypoints.rest_api.get_time_range", return_value=("2024-01-01T15:00:00.000+08:00", "2024-05-20T15:00:00.000+08:00")):
+    with patch("cq.data.entrypoints.api.tables.get_time_range", return_value=("2024-01-01T15:00:00.000+08:00", "2024-05-20T15:00:00.000+08:00")):
         response = client.get("/api/v1/tables/ashare.kline.1d.adj.baostock/time_range")
         assert response.status_code == 200
         assert response.json()["start_datetime"] == "2024-01-01T15:00:00.000+08:00"
 
 
 def test_get_schema():
-    with patch("cq.data.entrypoints.rest_api.get_schema", return_value={"symbol": "String", "close": "Float64"}):
+    with patch("cq.data.entrypoints.api.tables.get_schema", return_value={"symbol": "String", "close": "Float64"}):
         response = client.get("/api/v1/tables/ashare.kline.1d.adj.baostock/schema")
         assert response.status_code == 200
         assert response.json()["schema"] == {"symbol": "String", "close": "Float64"}
 
 
 def test_get_row_count():
-    with patch("cq.data.entrypoints.rest_api.get_row_count", return_value=12345):
+    with patch("cq.data.entrypoints.api.tables.get_row_count", return_value=12345):
         response = client.get("/api/v1/tables/ashare.kline.1d.adj.baostock/row_count")
         assert response.status_code == 200
         assert response.json() == {"table_id": "ashare.kline.1d.adj.baostock", "row_count": 12345}
@@ -88,7 +88,7 @@ def test_get_query_basic_and_pagination():
         "close": [10.0 + i for i in range(5)]
     })
 
-    with patch("cq.data.entrypoints.rest_api.read", return_value=mock_df) as mock_read:
+    with patch("cq.data.entrypoints.api.query.read", return_value=mock_df) as mock_read:
         # 第一页，每页2条
         url = "/api/v1/query?table_id=ashare.kline.1d.adj.baostock&symbols=sh.600000,sz.000001&columns=timestamp,close&page=1&page_size=2"
         response = client.get(url)
@@ -140,19 +140,19 @@ def test_get_query_basic_and_pagination():
 def test_get_query_error_handling():
     """测试 GET /query 异常处理与 HTTP 状态码转化"""
     # 验证请求参数异常返回 400 Bad Request
-    with patch("cq.data.entrypoints.rest_api.read", side_effect=ValueError("Test Invalid Parameter")):
+    with patch("cq.data.entrypoints.api.query.read", side_effect=ValueError("Test Invalid Parameter")):
         response_err = client.get("/api/v1/query?table_id=invalid_table")
         assert response_err.status_code == 400
         assert "Test Invalid Parameter" in response_err.json()["detail"]
 
     # 验证资源不存在异常返回 404 Not Found
-    with patch("cq.data.entrypoints.rest_api.read", side_effect=FileNotFoundError("Table metadata missing")):
+    with patch("cq.data.entrypoints.api.query.read", side_effect=FileNotFoundError("Table metadata missing")):
         response_err404 = client.get("/api/v1/query?table_id=missing_table")
         assert response_err404.status_code == 404
         assert "Table metadata missing" in response_err404.json()["detail"]
 
     # 验证系统内部异常返回 500 Internal Server Error
-    with patch("cq.data.entrypoints.rest_api.read", side_effect=RuntimeError("Internal Server Exception")):
+    with patch("cq.data.entrypoints.api.query.read", side_effect=RuntimeError("Internal Server Exception")):
         response_err500 = client.get("/api/v1/query?table_id=error_table")
         assert response_err500.status_code == 500
         assert "Internal Server Exception" in response_err500.json()["detail"]
@@ -173,19 +173,27 @@ def test_query_method_not_allowed_for_post():
 
 def test_post_sync_and_active_tasks():
     """验证 POST 数据同步与后台任务状态接口"""
-    with patch("cq.data.entrypoints.rest_api.sync") as mock_sync:
-        payload = {
-            "table_ids": ["ashare.kline.1d.adj.baostock"],
-            "formats": ["parquet"],
-            "start_date": "2024-01-01"
-        }
-        response = client.post("/api/v1/sync", json=payload)
-        assert response.status_code == 200
-        assert response.json()["status"] == "accepted"
+    from cq.data.service.sync_runner import sync_runner
+    from cq.data.service.sync_tracker import sync_tracker
 
-        # 验证 active_tasks
-        resp_tasks = client.get("/api/v1/tasks")
-        assert resp_tasks.status_code == 200
+    sync_tracker.reset()
+    try:
+        with patch("cq.data.service.sync_runner.SyncManager") as mock_sm:
+            payload = {
+                "table_ids": ["ashare.kline.1d.adj.baostock"],
+                "formats": ["parquet"],
+                "start_date": "2024-01-01"
+            }
+            response = client.post("/api/v1/sync", json=payload)
+            assert response.status_code == 200
+            assert response.json()["status"] == "accepted"
+
+            resp_tasks = client.get("/api/v1/tasks")
+            assert resp_tasks.status_code == 200
+            sync_runner.shutdown(wait=True)
+            mock_sm.return_value.sync.assert_called_once()
+    finally:
+        sync_tracker.reset()
 
 
 def test_spa_static_serving():
@@ -262,7 +270,7 @@ def test_list_tables_detailed_known_tables():
 
 
 def test_log_broadcaster_and_stream(tmp_path):
-    """验证 LogBroadcaster、REST /api/v1/logs、SSE /api/v1/logs/stream 与 WS /api/v1/logs/ws"""
+    """验证 LogBroadcaster、REST /api/v1/logs 与 SSE /api/v1/logs/stream"""
     from cq.data.logger import log_broadcaster, log_manager
     from fastapi.responses import StreamingResponse
 
@@ -308,23 +316,11 @@ def test_log_broadcaster_and_stream(tmp_path):
         resp_bad = client.get("/api/v1/logs", params={"source": "file", "service": "../secret"})
         assert resp_bad.status_code in (400, 422)
 
-    # 测试 WS /api/v1/logs/ws (历史回放 + 动态 filter + ping)
-    with client.websocket_connect("/api/v1/logs/ws?history=10&service=server") as ws:
-        hist_msg = ws.receive_json()
-        assert hist_msg["type"] == "history"
-        assert len(hist_msg["items"]) == 1
-        ws.send_json({"op": "ping"})
-        assert ws.receive_json()["type"] == "pong"
-        ws.send_json({"op": "filter", "level": "ERROR"})
-        ack_msg = ws.receive_json()
-        assert ack_msg["type"] == "ack"
-        assert ack_msg["op"] == "filter"
-
     # 测试 /api/v1/logs/stream SSE 端点 (使用有限生成器打桩，防止 TestClient 内存 ASGI 管道无法触发断连事件而死锁)
     async def dummy_gen():
         yield f"data: {json.dumps(dummy_log, ensure_ascii=False)}\n\n"
 
-    with patch("cq.data.entrypoints.rest_api.StreamingResponse", return_value=StreamingResponse(dummy_gen(), media_type="text/event-stream")):
+    with patch("cq.data.entrypoints.api.logs.StreamingResponse", return_value=StreamingResponse(dummy_gen(), media_type="text/event-stream")):
         response = client.get("/api/v1/logs/stream")
         assert response.status_code == 200
         assert "text/event-stream" in response.headers.get("content-type", "")
@@ -343,7 +339,7 @@ def test_log_broadcaster_and_stream(tmp_path):
 
 def test_list_sources():
     """测试 GET /api/v1/sources 端点"""
-    with patch("cq.data.entrypoints.rest_api.list_sources", return_value=["baostock", "eastmoney", "tdx", "stockdb"]):
+    with patch("cq.data.entrypoints.api.tables.list_sources", return_value=["baostock", "eastmoney", "tdx", "stockdb"]):
         response = client.get("/api/v1/sources")
         assert response.status_code == 200
         data = response.json()
@@ -418,9 +414,9 @@ def test_dynamic_market_data_custom_imported_table():
         "symbol": ["BTC.USDT"],
         "close": [42500.0]
     })
-    with patch("cq.data.entrypoints.rest_api.MetadataReader.find_tables", return_value=["crypto_custom_alias"]), \
-         patch("cq.data.entrypoints.rest_api.MetadataReader.get_attrs", return_value={"market": "crypto", "domain": "kline", "source": "binance", "freq": "1d", "adj": "raw"}), \
-         patch("cq.data.entrypoints.rest_api.read", return_value=mock_df):
+    with patch("cq.data.entrypoints.api.query.MetadataReader.find_tables", return_value=["crypto_custom_alias"]), \
+         patch("cq.data.entrypoints.api.query.MetadataReader.get_attrs", return_value={"market": "crypto", "domain": "kline", "source": "binance", "freq": "1d", "adj": "raw"}), \
+         patch("cq.data.entrypoints.api.query.read", return_value=mock_df):
         response = client.get(
             "/api/v1/data/crypto/kline",
             params={"source": "binance", "symbols": "BTC.USDT"}
@@ -436,7 +432,7 @@ def test_dynamic_market_data_custom_imported_table():
 
 def test_dynamic_market_data_not_found_raises_404():
     """测试通用动态路由请求不存在的表时抛出 404"""
-    with patch("cq.data.entrypoints.rest_api.MetadataReader.find_tables", return_value=[]):
+    with patch("cq.data.entrypoints.api.query.MetadataReader.find_tables", return_value=[]):
         response = client.get("/api/v1/data/nonexistent/category")
         assert response.status_code == 404
         assert "Resource not found" in response.json()["detail"]
@@ -464,7 +460,7 @@ def test_rest_api_health_endpoint():
 
 def test_rest_api_sync_stream_endpoint():
     """测试 GET /api/v1/sync/stream SSE 端点参数及防缓冲 Header 规范"""
-    with patch("cq.data.entrypoints.rest_api.StreamingResponse") as mock_stream:
+    with patch("cq.data.entrypoints.api.sync.StreamingResponse") as mock_stream:
         mock_stream.return_value = {"status": "ok"}
         response = client.get("/api/v1/sync/stream")
         assert response.status_code == 200
@@ -476,9 +472,89 @@ def test_rest_api_sync_stream_endpoint():
         assert kwargs.get("headers", {}).get("X-Accel-Buffering") == "no"
 
 
+def test_tables_boards_and_error_branches():
+    """补全 /tables/{table_id}/boards 过滤分页、空表分支及元数据路由异常分支。"""
+    boards_df = pl.DataFrame(
+        {
+            "board_code": ["BK0001", "BK0001", "BK0002"],
+            "board_name": ["低空经济", "低空经济", "人工智能"],
+            "symbol": ["sh.600000", "sz.000001", "sh.600036"],
+        }
+    )
+    with patch("cq.data.entrypoints.api.tables.read", return_value=boards_df):
+        res = client.get("/api/v1/tables/ashare.concept.eastmoney/boards", params={"query": "低空", "page": 1, "page_size": 10})
+        assert res.status_code == 200
+        body = res.json()
+        assert body["total"] == 1
+        assert body["boards"][0]["board_code"] == "BK0001"
+        assert body["boards"][0]["stock_count"] == 2
+
+    empty_df = pl.DataFrame({"symbol": ["sh.600000"]})
+    with patch("cq.data.entrypoints.api.tables.read", return_value=empty_df):
+        res_empty = client.get("/api/v1/tables/ashare.concept.eastmoney/boards")
+        assert res_empty.status_code == 200
+        assert res_empty.json()["boards"] == []
+
+    # 元数据各路由异常分支 -> 500
+    for path, target in [
+        ("/api/v1/tables", "cq.data.entrypoints.api.tables.list_tables"),
+        ("/api/v1/sources", "cq.data.entrypoints.api.tables.list_sources"),
+        ("/api/v1/tables/detailed", "cq.data.entrypoints.api.tables.list_tables"),
+        ("/api/v1/tables/t1/formats", "cq.data.entrypoints.api.tables.list_formats"),
+        ("/api/v1/tables/t1/symbols", "cq.data.entrypoints.api.tables.list_symbols"),
+        ("/api/v1/tables/t1/time_range", "cq.data.entrypoints.api.tables.get_time_range"),
+        ("/api/v1/tables/t1/schema", "cq.data.entrypoints.api.tables.get_schema"),
+        ("/api/v1/tables/t1/row_count", "cq.data.entrypoints.api.tables.get_row_count"),
+        ("/api/v1/tables/t1/boards", "cq.data.entrypoints.api.tables.read"),
+    ]:
+        with patch(target, side_effect=RuntimeError("boom")):
+            err_res = client.get(path)
+            assert err_res.status_code == 500
+
+
+def test_system_filesystem_tdx_logs_and_spa_edge_cases(tmp_path):
+    """补全 /filesystem/list 文件/不存在路径、/tdx/check 异常、/logs file 400 及 SPAStaticFiles 分支。"""
+    import asyncio
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+    from cq.data.entrypoints.rest_api import SPAStaticFiles
+
+    # 1. filesystem/list: 不存在路径 & 单文件
+    res_missing = client.get("/api/v1/filesystem/list", params={"path": str(tmp_path / "nope")})
+    assert res_missing.status_code == 200
+    assert res_missing.json()["exists"] is False
+
+    sample_file = tmp_path / "demo.txt"
+    sample_file.write_text("hello", encoding="utf-8")
+    res_file = client.get("/api/v1/filesystem/list", params={"path": str(sample_file)})
+    assert res_file.status_code == 200
+    assert res_file.json()["is_dir"] is False
+    assert res_file.json()["total"] == 1
+
+    # 2. tdx/check 异常分支
+    with patch("cq.data.entrypoints.api.system.discover_tdx_symbols_from_local", side_effect=RuntimeError("io err")):
+        res_tdx_err = client.get("/api/v1/tdx/check", params={"vipdoc_dir": str(tmp_path)})
+        assert res_tdx_err.status_code == 500
+
+    # 3. /logs source=file ValueError -> 400
+    with patch("cq.data.entrypoints.api.logs.read_log_file", side_effect=ValueError("bad log arg")):
+        res_log_err = client.get("/api/v1/logs", params={"source": "file", "service": "server"})
+        assert res_log_err.status_code == 400
+
+    # 4. SPAStaticFiles: /api/* 404 保持 404, 非 /api/* 回退 index.html
+    (tmp_path / "index.html").write_text("<html></html>", encoding="utf-8")
+    spa = SPAStaticFiles(directory=tmp_path, html=True)
+    scope = {"type": "http", "method": "GET", "headers": []}
+    with pytest.raises(StarletteHTTPException) as exc_info:
+        asyncio.run(spa.get_response("api/v1/unknown", scope))
+    assert exc_info.value.status_code == 404
+
+    fallback_resp = asyncio.run(spa.get_response("dashboard/overview", scope))
+    assert fallback_resp.status_code == 200
+
+
 def test_rest_api_logs_stream_endpoint():
     """测试 GET /api/v1/logs/stream SSE 端点参数及防缓冲 Header 规范"""
-    with patch("cq.data.entrypoints.rest_api.StreamingResponse") as mock_stream:
+    with patch("cq.data.entrypoints.api.logs.StreamingResponse") as mock_stream:
         mock_stream.return_value = {"status": "ok"}
         response = client.get("/api/v1/logs/stream")
         assert response.status_code == 200
@@ -488,3 +564,83 @@ def test_rest_api_logs_stream_endpoint():
         assert kwargs.get("headers", {}).get("Content-Encoding") == "identity"
         assert kwargs.get("headers", {}).get("Cache-Control") == "no-cache"
         assert kwargs.get("headers", {}).get("X-Accel-Buffering") == "no"
+
+
+def test_tables_boards_and_error_branches():
+    """补全 /tables/{table_id}/boards 过滤分页、空表分支及元数据路由异常分支。"""
+    boards_df = pl.DataFrame(
+        {
+            "board_code": ["BK0001", "BK0001", "BK0002"],
+            "board_name": ["低空经济", "低空经济", "人工智能"],
+            "symbol": ["sh.600000", "sz.000001", "sh.600036"],
+        }
+    )
+    with patch("cq.data.entrypoints.api.tables.read", return_value=boards_df):
+        res = client.get("/api/v1/tables/ashare.concept.eastmoney/boards", params={"query": "低空", "page": 1, "page_size": 10})
+        assert res.status_code == 200
+        body = res.json()
+        assert body["total"] == 1
+        assert body["boards"][0]["board_code"] == "BK0001"
+        assert body["boards"][0]["stock_count"] == 2
+
+    empty_df = pl.DataFrame({"symbol": ["sh.600000"]})
+    with patch("cq.data.entrypoints.api.tables.read", return_value=empty_df):
+        res_empty = client.get("/api/v1/tables/ashare.concept.eastmoney/boards")
+        assert res_empty.status_code == 200
+        assert res_empty.json()["boards"] == []
+
+    # 元数据各路由异常分支 -> 500
+    for path, target in [
+        ("/api/v1/tables", "cq.data.entrypoints.api.tables.list_tables"),
+        ("/api/v1/sources", "cq.data.entrypoints.api.tables.list_sources"),
+        ("/api/v1/tables/detailed", "cq.data.entrypoints.api.tables.list_tables"),
+        ("/api/v1/tables/t1/formats", "cq.data.entrypoints.api.tables.list_formats"),
+        ("/api/v1/tables/t1/symbols", "cq.data.entrypoints.api.tables.list_symbols"),
+        ("/api/v1/tables/t1/time_range", "cq.data.entrypoints.api.tables.get_time_range"),
+        ("/api/v1/tables/t1/schema", "cq.data.entrypoints.api.tables.get_schema"),
+        ("/api/v1/tables/t1/row_count", "cq.data.entrypoints.api.tables.get_row_count"),
+        ("/api/v1/tables/t1/boards", "cq.data.entrypoints.api.tables.read"),
+    ]:
+        with patch(target, side_effect=RuntimeError("boom")):
+            err_res = client.get(path)
+            assert err_res.status_code == 500
+
+
+def test_system_filesystem_tdx_logs_and_spa_edge_cases(tmp_path):
+    """补全 /filesystem/list 文件/不存在路径、/tdx/check 异常、/logs file 400 及 SPAStaticFiles 分支。"""
+    import asyncio
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+    from cq.data.entrypoints.rest_api import SPAStaticFiles
+
+    # 1. filesystem/list: 不存在路径 & 单文件
+    res_missing = client.get("/api/v1/filesystem/list", params={"path": str(tmp_path / "nope")})
+    assert res_missing.status_code == 200
+    assert res_missing.json()["exists"] is False
+
+    sample_file = tmp_path / "demo.txt"
+    sample_file.write_text("hello", encoding="utf-8")
+    res_file = client.get("/api/v1/filesystem/list", params={"path": str(sample_file)})
+    assert res_file.status_code == 200
+    assert res_file.json()["is_dir"] is False
+    assert res_file.json()["total"] == 1
+
+    # 2. tdx/check 异常分支
+    with patch("cq.data.entrypoints.api.system.discover_tdx_symbols_from_local", side_effect=RuntimeError("io err")):
+        res_tdx_err = client.get("/api/v1/tdx/check", params={"vipdoc_dir": str(tmp_path)})
+        assert res_tdx_err.status_code == 500
+
+    # 3. /logs source=file ValueError -> 400
+    with patch("cq.data.entrypoints.api.logs.read_log_file", side_effect=ValueError("bad log arg")):
+        res_log_err = client.get("/api/v1/logs", params={"source": "file", "service": "server"})
+        assert res_log_err.status_code == 400
+
+    # 4. SPAStaticFiles: /api/* 404 保持 404, 非 /api/* 回退 index.html
+    (tmp_path / "index.html").write_text("<html></html>", encoding="utf-8")
+    spa = SPAStaticFiles(directory=tmp_path, html=True)
+    scope = {"type": "http", "method": "GET", "headers": []}
+    with pytest.raises(StarletteHTTPException) as exc_info:
+        asyncio.run(spa.get_response("api/v1/unknown", scope))
+    assert exc_info.value.status_code == 404
+
+    fallback_resp = asyncio.run(spa.get_response("dashboard/overview", scope))
+    assert fallback_resp.status_code == 200

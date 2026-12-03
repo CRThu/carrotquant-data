@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch, MagicMock
 from fastapi.testclient import TestClient
 
-from cq.data.entrypoints.rest_api import app, ACTIVE_SYNC_TASKS
+from cq.data.entrypoints.rest_api import app
 from cq.data.service.sync_tracker import sync_tracker
 from cq.data.provider.provider_manager import ProviderManager
 from cq.data.provider.tdx_provider import TDXProvider
@@ -19,11 +19,11 @@ from cq.data.provider.tdx_provider import TDXProvider
 
 @pytest.fixture(autouse=True)
 def _reset_state():
-    ACTIVE_SYNC_TASKS.clear()
+    sync_tracker.reset()
     ProviderManager._instance = None
     ProviderManager._providers = {}
     yield
-    ACTIVE_SYNC_TASKS.clear()
+    sync_tracker.reset()
     ProviderManager._instance = None
     ProviderManager._providers = {}
 
@@ -58,7 +58,7 @@ class TestTDXIntegration:
         assert data["valid"] is True
 
     def test_sync_endpoint_accepts_provider_kwargs(self, client):
-        with patch("cq.data.entrypoints.rest_api.run_sync_task") as mock_task:
+        with patch("cq.data.service.sync_runner.sync_runner.run_sync_task") as mock_task:
             res = client.post("/api/v1/sync", json={
                 "table_ids": ["ashare.kline.1d.raw.tdx"],
                 "provider_kwargs": {
@@ -70,11 +70,14 @@ class TestTDXIntegration:
             data = res.json()
             assert data["status"] == "accepted"
             assert "ashare.kline.1d.raw.tdx" in data["started_tasks"]
+            assert mock_task.called
 
     def test_tdx_download_endpoint_updates_sync_tracker(self, client, tmp_path):
+        from cq.data.service.sync_runner import sync_runner
+
         with patch("cq.data.provider.tdx_downloader.urlretrieve") as mock_urlretrieve, \
              patch("zipfile.ZipFile") as mock_zipfile:
-            
+
             mock_zf = MagicMock()
             mock_info = MagicMock()
             mock_info.filename = "sh/lday/sh600000.day"
@@ -87,8 +90,13 @@ class TestTDXIntegration:
             assert data["status"] == "accepted"
             assert data["task_id"] == "tdx.download.hsjday"
 
+            # 必须等待后台线程池在 patch 上下文内完成，防止退出 patch 后触发真实网络下载
+            sync_runner.shutdown(wait=True)
+            mock_urlretrieve.assert_called_once()
+
             # 验证 sync_tracker 状态记录
             statuses = sync_tracker.get_all_statuses()
             assert "tdx.download.hsjday" in statuses
             status_obj = statuses["tdx.download.hsjday"]
+            assert status_obj["status"] == "success"
             assert status_obj["table_id"] == "tdx.download.hsjday"

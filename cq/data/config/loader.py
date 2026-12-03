@@ -101,3 +101,18 @@ def rebase_path(
     if p.is_absolute():
         return str(p)
     return str(Path(cleaned_root).expanduser() / p)
+
+
+def resolve_config_path(config: Optional[str] = None, *, required: bool = False) -> Optional[str]:
+    """
+    统一解析配置文件路径：显式 --config > 环境变量 CQDATA_CONFIG。
+    当 required=True 且两者均未提供时抛出 ValueError。
+    """
+    if config is not None and config.strip():
+        return config.strip()
+    env_cfg = os.getenv("CQDATA_CONFIG")
+    if env_cfg and env_cfg.strip():
+        return env_cfg.strip()
+    if required:
+        raise ValueError("未指定配置文件，请通过 --config / -c 或环境变量 CQDATA_CONFIG 显式指定")
+    return None

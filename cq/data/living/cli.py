@@ -12,6 +12,7 @@ from typing import Optional
 import typer
 
 from cq.data.config import settings
+from cq.data.config.loader import resolve_config_path
 from cq.data.living.config.models import LivingConfig, load_living_config
 from cq.data.living.provider import LivingProviderRegistry, ProbeResult
 from cq.data.living.runtime import LivingRuntime
@@ -26,15 +27,15 @@ living_app = typer.Typer(
 
 def _resolve_living_config_path(config: Optional[str]) -> str:
     """解析 Living 配置文件路径：显式 --config > 环境变量 CQDATA_CONFIG（禁止隐式回退默认路径）。"""
-    if config is not None and config.strip():
-        return config.strip()
-    env_cfg = os.getenv("CQDATA_CONFIG")
-    if env_cfg and env_cfg.strip():
-        return env_cfg.strip()
-    raise typer.BadParameter(
-        "未指定 Living 配置文件，请通过 --config / -c 或环境变量 CQDATA_CONFIG 显式指定",
-        param_hint="--config",
-    )
+    try:
+        resolved = resolve_config_path(config, required=True)
+        assert resolved is not None
+        return resolved
+    except ValueError as exc:
+        raise typer.BadParameter(
+            "未指定 Living 配置文件，请通过 --config / -c 或环境变量 CQDATA_CONFIG 显式指定",
+            param_hint="--config",
+        ) from exc
 
 
 async def _serve_living(

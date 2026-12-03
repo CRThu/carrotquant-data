@@ -132,7 +132,7 @@ def test_rest_api_health_log_config():
 
 def test_rest_api_sync_stream_snapshot():
     """验证 /api/v1/sync/stream SSE 连接端点参数、防缓冲 headers 与推流契约"""
-    with patch("cq.data.entrypoints.rest_api.StreamingResponse") as mock_stream:
+    with patch("cq.data.entrypoints.api.sync.StreamingResponse") as mock_stream:
         mock_stream.return_value = {"status": "ok"}
         resp = client.get("/api/v1/sync/stream")
         assert resp.status_code == 200
@@ -146,7 +146,7 @@ def test_rest_api_sync_stream_snapshot():
 
 def test_rest_api_logs_stream_headers():
     """验证 /api/v1/logs/stream 带有防 GZip 缓冲 headers"""
-    with patch("cq.data.entrypoints.rest_api.StreamingResponse") as mock_stream:
+    with patch("cq.data.entrypoints.api.logs.StreamingResponse") as mock_stream:
         mock_stream.return_value = {"status": "ok"}
         resp = client.get("/api/v1/logs/stream")
         assert resp.status_code == 200

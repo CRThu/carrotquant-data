@@ -85,7 +85,8 @@ def test_api_tables_detailed_with_metadata(client, tmp_path, monkeypatch):
 
 def test_api_tdx_check_and_download(client, tmp_path):
     from unittest.mock import patch
-    from cq.data.entrypoints.rest_api import ACTIVE_SYNC_TASKS, run_tdx_download_task
+    from cq.data.service.sync_runner import TDX_DOWNLOAD_TASK_ID, sync_runner
+    from cq.data.service.sync_tracker import sync_tracker
 
     missing_dir = tmp_path / "no_vipdoc"
     res = client.get("/api/v1/tdx/check", params={"vipdoc_dir": str(missing_dir)})
@@ -95,30 +96,32 @@ def test_api_tdx_check_and_download(client, tmp_path):
 
     vipdoc_dir = tmp_path / "vipdoc"
     vipdoc_dir.mkdir()
-    with patch("cq.data.entrypoints.rest_api.discover_tdx_symbols_from_local", return_value=["sh.600000"]):
+    with patch("cq.data.entrypoints.api.system.discover_tdx_symbols_from_local", return_value=["sh.600000"]):
         res_ok = client.get("/api/v1/tdx/check", params={"vipdoc_dir": str(vipdoc_dir)})
     assert res_ok.status_code == 200
     assert res_ok.json()["symbol_count"] == 1
     assert res_ok.json()["valid"] is True
 
-    # POST /api/v1/tdx/download: 正常接收 + 409 冲突 + run_tdx_download_task 清理状态
-    ACTIVE_SYNC_TASKS.discard("tdx.download.hsjday")
+    # POST /api/v1/tdx/download: 正常接收 + 409 冲突 + run_tdx_download_task 失败收敛
+    sync_tracker.reset()
     try:
-        with patch("cq.data.entrypoints.rest_api.download_and_extract") as mock_dl:
+        with patch("cq.data.service.sync_runner.download_and_extract") as mock_dl:
             dl_res = client.post("/api/v1/tdx/download", json={"vipdoc_dir": str(vipdoc_dir)})
             assert dl_res.status_code == 200
             assert dl_res.json()["status"] == "accepted"
+            sync_runner.shutdown(wait=True)
             mock_dl.assert_called_once()
 
-        ACTIVE_SYNC_TASKS.add("tdx.download.hsjday")
+        sync_tracker.try_start_task(TDX_DOWNLOAD_TASK_ID)
         conflict_res = client.post("/api/v1/tdx/download", json={"vipdoc_dir": str(vipdoc_dir)})
         assert conflict_res.status_code == 409
 
-        with patch("cq.data.entrypoints.rest_api.download_and_extract", side_effect=RuntimeError("dl err")):
-            run_tdx_download_task(str(vipdoc_dir))
-        assert "tdx.download.hsjday" not in ACTIVE_SYNC_TASKS
+        with patch("cq.data.service.sync_runner.download_and_extract", side_effect=RuntimeError("dl err")):
+            sync_runner.run_tdx_download_task(vipdoc_dir=str(vipdoc_dir))
+        assert TDX_DOWNLOAD_TASK_ID not in sync_tracker.get_active_tasks()
+        assert sync_tracker.get_all_statuses()[TDX_DOWNLOAD_TASK_ID]["status"] == "failed"
     finally:
-        ACTIVE_SYNC_TASKS.discard("tdx.download.hsjday")
+        sync_tracker.reset()
 
 
 def test_api_dynamic_market_category_metadata_fallback(client, tmp_path, monkeypatch):
@@ -199,12 +202,8 @@ def test_sse_stream_endpoints_headers_and_generators():
     import asyncio
     import json
     from unittest.mock import AsyncMock, MagicMock
-    from cq.data.entrypoints.rest_api import (
-        api_logs_stream,
-        api_sync_stream,
-        log_broadcaster,
-        sync_broadcaster,
-    )
+    from cq.data.entrypoints.api.logs import api_logs_stream, log_broadcaster
+    from cq.data.entrypoints.api.sync import api_sync_stream, sync_broadcaster
 
     async def _run():
         # 测试 sync stream

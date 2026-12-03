@@ -6,7 +6,7 @@ cqdata/service/metadata_reader.py
 """
 
 from pathlib import Path
-from typing import Any, List, Tuple, Dict, Optional, Union
+from typing import Any, List, Tuple, Dict, Optional, Sequence, Union
 
 from cq.data.config import settings
 from cq.data.service.metadata_manager import MetadataManager
@@ -40,15 +40,23 @@ class MetadataReader:
     用于探测本地物理存储结构与元数据信息
     """
 
-    def __init__(self, data_dir: Optional[Union[str, Path]] = None):
+    def __init__(
+        self,
+        data_dir: Optional[Union[str, Path]] = None,
+        mount_dirs: Optional[Sequence[Union[str, Path]]] = None,
+    ):
         """
         初始化 MetadataReader
-        
+
         Args:
             data_dir: 数据存储根目录 (未指定时默认使用 settings.data_dir 及 settings.mounts)
+            mount_dirs: 显式只读挂载目录列表
         """
         self.data_dir = Path(data_dir) if data_dir else Path(settings.data_dir)
-        self._mount_dirs = [Path(m) for m in settings.mounts] if data_dir is None else []
+        if mount_dirs is not None:
+            self._mount_dirs = [Path(m) for m in mount_dirs]
+        else:
+            self._mount_dirs = [Path(m) for m in settings.mounts] if data_dir is None else []
         self.meta_mgr = MetadataManager(str(self.data_dir))
 
     def _resolve_root(self, table_id: str, fmt: str) -> Path:

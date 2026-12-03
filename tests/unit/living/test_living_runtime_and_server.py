@@ -759,9 +759,14 @@ def test_limiter_registry_shared_across_sources_and_explicit_ref():
 
 def test_runtime_health_includes_calendars_and_symbols(tmp_path):
     """验证 get_health 汇总 calendars 与 symbols 状态，并在无有效缓存或过期时触发 degraded。"""
+    from datetime import datetime
     from cq.data.living.calendar import TradeCalendarService
     from cq.data.living.config.models import CalendarConfig, SymbolsConfig
     from cq.data.living.symbols import SymbolPoolService
+
+    now_local = datetime.now().astimezone()
+    today_str = now_local.date().isoformat()
+    year_str = str(now_local.year)
 
     cfg = _build_test_config(include_index=False)
     cfg.calendars = {
@@ -773,14 +778,14 @@ def test_runtime_health_includes_calendars_and_symbols(tmp_path):
     cfg.streams[0].symbols = "cn_ashare"
 
     cal_svc = TradeCalendarService(cfg.calendars["cn_stock"], market="cn_stock")
-    cal_svc._set_trading_days(["2026-11-26"], start_date="2026-01-01", end_date="2026-12-31")
+    cal_svc._set_trading_days([today_str], start_date=f"{year_str}-01-01", end_date=f"{year_str}-12-31")
     cal_svc._active_source = "szse"
-    cal_svc._updated_at = "2026-11-26T08:30:00.000+08:00"
+    cal_svc._updated_at = now_local.isoformat(timespec="milliseconds")
 
     sym_svc = SymbolPoolService(cfg.symbols["cn_ashare"], pool_name="cn_ashare")
     sym_svc._symbols = ["sh.600000", "sz.000001"]
     sym_svc._active_source = "eastmoney"
-    sym_svc._updated_at = "2026-11-26T09:15:00.000+08:00"
+    sym_svc._updated_at = now_local.isoformat(timespec="milliseconds")
 
     runtime = LivingRuntime(
         cfg,

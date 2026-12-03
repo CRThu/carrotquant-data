@@ -8,7 +8,7 @@ cqdata/service/sync_tracker.py
 
 import time
 from threading import Lock
-from typing import Dict, Any, Optional
+from typing import Dict, Any, List, Optional
 from cq.data.service.sync_broadcaster import sync_broadcaster
 
 
@@ -134,10 +134,48 @@ class SyncProgressTracker:
 
             self._broadcast_change(status_obj)
 
+    def try_start_task(self, table_id: str, message: str = "正在初始化同步任务...") -> bool:
+        """原子检查并标记任务为 running；若已在运行中则返回 False。"""
+        with self._lock:
+            existing = self.task_statuses.get(table_id)
+            if existing is not None and existing.status == "running":
+                return False
+
+            status_obj = existing or SyncTaskStatus(table_id)
+            self.task_statuses[table_id] = status_obj
+            status_obj.status = "running"
+            status_obj.current = 0
+            status_obj.total = 0
+            status_obj.percentage = 0.0
+            status_obj.current_symbol = ""
+            status_obj.message = message
+            status_obj.start_time = time.time()
+            status_obj.end_time = None
+            status_obj.error_msg = None
+
+            self._broadcast_change(status_obj)
+            return True
+
+    def is_running(self, table_id: str) -> bool:
+        """检查指定任务当前是否处于 running 状态。"""
+        with self._lock:
+            status_obj = self.task_statuses.get(table_id)
+            return status_obj is not None and status_obj.status == "running"
+
+    def get_active_tasks(self) -> List[str]:
+        """返回当前所有处于 running 状态的任务 ID 列表。"""
+        with self._lock:
+            return [tid for tid, obj in self.task_statuses.items() if obj.status == "running"]
+
     def get_all_statuses(self) -> Dict[str, Dict[str, Any]]:
         """获取所有任务的状态字典"""
         with self._lock:
             return {tid: obj.to_dict() for tid, obj in self.task_statuses.items()}
+
+    def reset(self) -> None:
+        """清空所有内存任务状态（主要用于测试隔离）。"""
+        with self._lock:
+            self.task_statuses.clear()
 
 
 # 全局单例

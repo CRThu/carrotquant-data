@@ -16,6 +16,7 @@ from pathlib import Path
 
 import polars as pl
 from cq.data.config import settings
+from cq.data.config.loader import resolve_config_path
 from cq.data.entrypoints.python_api import (
     sync as api_sync,
     write,
@@ -47,7 +48,7 @@ app.add_typer(living_app, name="living")
 
 @app.command(name="sync")
 def sync_cmd(
-    tables: str = typer.Option(..., "--tables", "-t", help="需要同步的表 ID，多表用逗号分隔 (如 ashare.kline.1d.raw.baostock)"),
+    tables: Optional[str] = typer.Option(None, "--tables", "-t", help="需要同步的表 ID，多表用逗号分隔；未指定时按配置文件 offline.sync 预设执行"),
     formats: str = typer.Option("parquet,csv", "--formats", "-f", help="落地方式，逗号分隔 (如 parquet,csv)"),
     start: Optional[str] = typer.Option(None, "--start", "-s", help="起始日期 (YYYY-MM-DD)"),
     end: Optional[str] = typer.Option(None, "--end", "-e", help="结束日期 (YYYY-MM-DD)"),
@@ -60,25 +61,47 @@ def sync_cmd(
     """
     触发全自动数据同步流程
     """
-    if config:
-        settings.configure(config)
-
-    table_list = [t.strip() for t in tables.split(",") if t.strip()]
-    format_list = [f.strip() for f in formats.split(",") if f.strip()]
+    resolved_config = resolve_config_path(config, required=False)
+    if resolved_config:
+        settings.configure(resolved_config)
 
     configure_logging(service="sync", logs=settings.logs, broadcaster=False)
 
-    api_sync(
-        table_ids=table_list,
-        formats=format_list,
-        start_date=start,
-        end_date=end,
-        force_refresh=force,
-        batch_size=batch,
-        symbol_limit=limit,
-        partition=partition,
-        provider_kwargs={},
-    )
+    if tables and tables.strip():
+        table_list = [t.strip() for t in tables.split(",") if t.strip()]
+        format_list = [f.strip() for f in formats.split(",") if f.strip()]
+        api_sync(
+            table_ids=table_list,
+            formats=format_list,
+            start_date=start,
+            end_date=end,
+            force_refresh=force,
+            batch_size=batch,
+            symbol_limit=limit,
+            partition=partition,
+            provider_kwargs={},
+        )
+        return
+
+    configured_jobs = [job for job in settings.config.sync if job.enabled]
+    if not configured_jobs:
+        raise typer.BadParameter(
+            "未指定 --tables 且配置文件 offline.sync 中无已启用的预设任务",
+            param_hint="--tables",
+        )
+
+    for job in configured_jobs:
+        api_sync(
+            table_ids=[job.table],
+            formats=job.formats,
+            start_date=start,
+            end_date=end,
+            force_refresh=force,
+            batch_size=batch if batch is not None else job.batch_size,
+            symbol_limit=limit,
+            partition=partition if partition is not None else job.partition,
+            provider_kwargs={},
+        )
 
 
 @app.command(name="server")

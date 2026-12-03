@@ -11,8 +11,18 @@ from typing import Any, Dict, List, Optional, Union
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from cq.data.config.loader import rebase_path, unwrap_config_section
+from cq.data.config.loader import load_yaml_with_env, rebase_path, unwrap_config_section
 from cq.data.logger import normalize_level_name
+
+
+class OfflineSyncJobConfig(BaseModel):
+    """声明式离线同步任务预设（可选，用于 cqdata sync 默认批量同步）"""
+
+    table: str = Field(..., description="目标表 ID")
+    formats: List[str] = Field(default_factory=lambda: ["parquet"], description="落盘格式列表")
+    partition: Optional[str] = Field(default=None, description="Parquet 分区策略 (year / month / auto)")
+    batch_size: Optional[int] = Field(default=None, ge=1, description="批处理大小")
+    enabled: bool = Field(default=True, description="是否启用该同步任务")
 
 
 class OfflineStorageConfig(BaseModel):
@@ -75,6 +85,10 @@ class OfflineConfig(BaseModel):
         default_factory=list,
         description="额外只读挂载的外部标准化数据根目录列表",
     )
+    sync: List[OfflineSyncJobConfig] = Field(
+        default_factory=list,
+        description="声明式离线同步任务预设清单",
+    )
 
     @field_validator("root")
     @classmethod
@@ -115,3 +129,9 @@ class OfflineConfig(BaseModel):
                 rebased_plugins.append(plugin)
         self.plugins = rebased_plugins
         return self
+
+
+def load_offline_config(config_path: Union[str, Path]) -> OfflineConfig:
+    """从统一 YAML 配置文件加载并校验 OfflineConfig（与 load_living_config 对称）。"""
+    raw = load_yaml_with_env(config_path, load_local_dotenv=True)
+    return OfflineConfig.model_validate(raw)
