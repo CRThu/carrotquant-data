@@ -495,10 +495,17 @@ cq.data.sync(
 
 #### 3.3.2 `cq.data.configure()`
 
-显式从指定 YAML 配置文件装载全局 Settings 参数。
+显式从指定 YAML 配置文件和/或关键字参数更新全局 Settings。
 
 ```python
+# 方式 1：加载统一 YAML 配置文件
 cq.data.configure("./config/cqdata.yaml")
+
+# 方式 2：无需 YAML，直接指定挂载目录与日志配置（纯只读研究脚本常用）
+cq.data.configure(
+    mounts=["./data/offline", "./data/living"],
+    logs={"dir": "./logs", "level": "INFO", "console": True, "file": False},
+)
 ```
 
 - **配置文件格式参考 ([config/cqdata.yaml](../config/cqdata.yaml))**:
@@ -509,15 +516,21 @@ cq.data.configure("./config/cqdata.yaml")
     dir: "logs"
     level: "INFO"
 
+  mounts:
+    - "data/offline"
+    - "data/living"
+
   offline:
     storage:
       dir: "data/offline"
-    mounts:
-      - "data/living"
   ```
 
 - **参数说明 (Args)**:
-  - `config_path` (`str` 或 `Path`, 必填): YAML 配置文件路径。
+  - `config_path` (`str` 或 `Path`, 可选): YAML 配置文件路径。
+  - `root` (`str` 或 `Path`, 可选): 相对路径基准根目录（自动归一化 `mounts`、`data_dir` 与 `logs.dir`）。
+  - `mounts` (`Sequence[str | Path]`, 可选): 全局只读数据挂载根目录列表（传入时覆盖 YAML 中的 `mounts`）。
+  - `data_dir` (`str` 或 `Path`, 可选): 离线主存储写入根目录。
+  - `logs` (`LogsConfig` 或 `dict`, 可选): 日志配置对象或增量覆写字典（兼容 `dir`、`level`、`console`、`file`、`max_size_mb`、`buffered` 等 `LogsConfig` 全部字段）。
 - **返回值 (Returns)**:
   - `Settings`: 更新后的全局 Settings 单例对象。
 

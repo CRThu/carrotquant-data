@@ -31,6 +31,8 @@ root: "${{TEST_OFFLINE_ROOT:-{root_dir.as_posix()}}}"
 logs:
   dir: "logs"
   level: "${{TEST_LOG_LEVEL:-DEBUG}}"
+mounts:
+  - "external_mount"
 offline:
   storage:
     dir: "data/offline"
@@ -38,8 +40,6 @@ offline:
     eastmoney:
       min_interval: 1.5
       proxy: "${{TEST_EM_PROXY:-}}"
-  mounts:
-    - "external_mount"
 """,
         encoding="utf-8",
     )
@@ -184,13 +184,14 @@ def test_mounts_readonly_and_provider_null_sync_guard(tmp_path, monkeypatch):
     MetadataManager.generate(mismatch_dir, category="timeseries", table_id="custom.mismatch", provider="baostock")
     SyncManager(data_dir=str(tmp_path / "other")).sync("custom.mismatch", formats=["parquet"])
 
-    # 5. 验证主库与 mounts 存在同名表时优先采用主库数据
+    # 5. 验证 mounts 按书写顺序优先采用靠前的目录
     cq.data.write(
         "external.alpha.factor",
         pl.DataFrame({"symbol": ["sh.600000"], "timestamp": [1704096000000], "score": [0.12]}),
         category="timeseries",
         data_dir=primary_dir,
     )
+    monkeypatch.setattr(cq.data.settings, "mounts", [str(primary_dir), str(mount_dir)])
     df_primary = DataReader().read_series("external.alpha.factor")
     assert df_primary["score"][0] == pytest.approx(0.12)
 
@@ -211,11 +212,13 @@ logs:
   level: "WARNING"
   max_size_mb: 80
 
+mounts:
+  - "data/offline"
+  - "data/living"
+
 offline:
   storage:
     dir: "data/offline"
-  mounts:
-    - "data/living"
 
 living:
   storage:
@@ -231,7 +234,7 @@ living:
     lc = load_living_config(unified_yaml)
 
     assert Path(s.data_dir) == shared_root / "data/offline"
-    assert [Path(m) for m in s.mounts] == [shared_root / "data/living"]
+    assert [Path(m) for m in s.mounts] == [shared_root / "data/offline", shared_root / "data/living"]
     assert Path(s.log_dir) == shared_root / "logs"
     assert s.log_level == "WARNING"
     assert s.logs.max_size_mb == 80
@@ -259,3 +262,46 @@ living:
     )
     lc_override = load_living_config(override_yaml)
     assert Path(lc_override.storage.dir) == living_override_root / "data/living"
+
+
+def test_top_level_mounts_readonly_without_offline_and_dedup(tmp_path, monkeypatch):
+    """验证纯只读配置不写 offline 段时不扫描本地 data/offline，且 mounts 与 primary_dir 重合时自动物理去重。"""
+    import polars as pl
+    from cq.data.service.metadata_reader import MetadataReader
+    from cq.data.storage.resolver import scan_mounted_tables
+
+    off_dir = tmp_path / "data/offline"
+    liv_dir = tmp_path / "data/living"
+    (off_dir / "t1.parquet").mkdir(parents=True)
+    pl.DataFrame({"a": [1]}).write_parquet(off_dir / "t1.parquet" / "data.parquet")
+    (off_dir / "t1.parquet" / "metadata.json").write_text(
+        '{"table_id": "t1", "format": "parquet", "category": "timeseries"}', encoding="utf-8"
+    )
+    (liv_dir / "t2").mkdir(parents=True)
+    pl.DataFrame({"a": [2]}).write_parquet(liv_dir / "t2" / "data.parquet")
+    (liv_dir / "t2" / "metadata.json").write_text(
+        '{"table_id": "t2", "format": "parquet", "category": "timeseries"}', encoding="utf-8"
+    )
+
+    ro_yaml = tmp_path / "readonly.yaml"
+    ro_yaml.write_text(
+        f"""
+root: "{tmp_path.as_posix()}"
+mounts:
+  - "data/living"
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CQDATA_CONFIG", str(ro_yaml))
+    s = Settings()
+    assert s.data_dir == str(tmp_path / "data/offline")
+    assert [Path(m) for m in s.mounts] == [liv_dir]
+
+    # 读侧完全独立，仅扫描 mounts，绝不会去扫本地 data/offline
+    mr = MetadataReader(mount_dirs=s.mounts)
+    assert mr.list_series_tables() == ["t2"]
+
+    # 当 primary_dir 为 data/offline 且 mounts 同时包含 data/offline 与 data/living 时不重复扫描
+    table_map = scan_mounted_tables(off_dir, [off_dir, liv_dir, off_dir])
+    assert sorted(table_map.keys()) == [("t1", "parquet"), ("t2", "parquet")]

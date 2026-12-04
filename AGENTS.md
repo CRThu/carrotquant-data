@@ -23,7 +23,7 @@ carrotquant-data/
 │   ├── entrypoints/
 │   │   ├── api/                      # 模块化 REST 路由 (tables, query, sync, logs, system)
 │   │   ├── python_api.py             # SDK 核心 API (timeseries, events, fields, read, scan, write, sync 等)
-│   │   ├── cli.py                    # Typer CLI 主入口 (sync, server, wizard, tables, sources, info, tdx, metadata)
+│   │   ├── cli.py                    # Typer CLI 主入口 (sync, server, wizard, sources, info, tdx, metadata)
 │   │   └── rest_api.py               # FastAPI REST API + SSE 推流 + 托管 static/ SPA
 │   ├── living/                       # Living 实时数据服务模块
 │   │   ├── cli.py                    # cqdata living 子命令 (run, probe, status)

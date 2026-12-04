@@ -130,7 +130,7 @@ class _XueqiuBaseProvider(BaseAsyncHttpProvider[TFrame]):
         return await self._gather_batches(batches, self._fetch_batch)
 
 
-@register_living_provider("xueqiu", "ashare.snapshot")
+@register_living_provider("xueqiu", "ashare.snapshot", market="ashare", domain="snapshot")
 class XueqiuAShareProvider(_XueqiuBaseProvider[AShareSnapshotFrame]):
     """雪球 A 股个股实时快照驱动。"""
 
@@ -160,7 +160,7 @@ class XueqiuAShareProvider(_XueqiuBaseProvider[AShareSnapshotFrame]):
         )
 
 
-@register_living_provider("xueqiu", "aindex.snapshot")
+@register_living_provider("xueqiu", "aindex.snapshot", market="aindex", domain="snapshot")
 class XueqiuIndexProvider(_XueqiuBaseProvider[AIndexSnapshotFrame]):
     """雪球 A 股指数实时快照驱动。"""
 

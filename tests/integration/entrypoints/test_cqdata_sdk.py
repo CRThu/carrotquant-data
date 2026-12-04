@@ -60,8 +60,9 @@ def test_sdk_full_flow(mock_sdk_env, temp_data_dir):
     """验证 import cq.data 的完整工作流程"""
     ts_table, _ = mock_sdk_env
 
-    # 通过全局 settings 显式设置测试存储路径
+    # 通过全局 settings 显式设置测试存储与挂载路径
     cq.data.settings.data_dir = str(temp_data_dir)
+    cq.data.settings.mounts = [str(temp_data_dir)]
 
     # 1. 探查列表
     tables = cq.data.list_tables()

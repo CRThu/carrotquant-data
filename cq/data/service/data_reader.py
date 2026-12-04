@@ -60,12 +60,13 @@ class DataReader:
             data_dir: 自定义数据存储根目录，未指定时使用全局 settings.data_dir 及 settings.mounts
             mount_dirs: 显式只读挂载目录列表；传 None 且指定 data_dir 时为空列表
         """
-        self.data_dir = Path(data_dir) if data_dir else Path(settings.data_dir)
+        self.data_dir: Optional[Path] = Path(data_dir) if data_dir else None
         if mount_dirs is not None:
             self._mount_dirs = [Path(m) for m in mount_dirs]
         else:
             self._mount_dirs = [Path(m) for m in settings.mounts] if data_dir is None else []
-        self.meta_mgr = MetadataManager(str(self.data_dir))
+        mgr_dir = self.data_dir or (self._mount_dirs[0] if self._mount_dirs else Path("."))
+        self.meta_mgr = MetadataManager(str(mgr_dir))
 
     def _resolve_root(self, table_id: str, fmt: str) -> Path:
         return resolve_table_root(self.data_dir, self._mount_dirs, table_id, fmt)
@@ -656,7 +657,7 @@ _READER_CACHE: Dict[Tuple[str, Tuple[str, ...]], DataReader] = {}
 
 def get_data_reader(data_dir: Optional[Union[str, Path]] = None) -> DataReader:
     """按 (data_dir, mounts) 获取或复用缓存的 DataReader 实例。"""
-    resolved_dir = str(Path(data_dir) if data_dir else Path(settings.data_dir))
+    resolved_dir = str(Path(data_dir)) if data_dir else ""
     resolved_mounts = tuple(str(Path(m)) for m in settings.mounts) if data_dir is None else ()
     cache_key = (resolved_dir, resolved_mounts)
 

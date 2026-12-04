@@ -109,7 +109,7 @@ class _SinaBaseProvider(BaseAsyncHttpProvider[TFrame]):
         return await self._gather_batches(batches, self._fetch_batch)
 
 
-@register_living_provider("sina", "ashare.snapshot")
+@register_living_provider("sina", "ashare.snapshot", market="ashare", domain="snapshot")
 class SinaAShareProvider(_SinaBaseProvider[AShareSnapshotFrame]):
     """新浪 A 股个股实时快照驱动 (含五档盘口，股 -> 手归一化)。"""
 
@@ -154,7 +154,7 @@ class SinaAShareProvider(_SinaBaseProvider[AShareSnapshotFrame]):
         )
 
 
-@register_living_provider("sina", "aindex.snapshot")
+@register_living_provider("sina", "aindex.snapshot", market="aindex", domain="snapshot")
 class SinaIndexProvider(_SinaBaseProvider[AIndexSnapshotFrame]):
     """新浪 A 股指数实时快照驱动 (沪市指数成交量原生为手，深/北交所指数为股需 /100 转为手)。"""
 

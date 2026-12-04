@@ -33,6 +33,31 @@ from cq.data.utils.time_utils import ts_to_iso
 
 _UNSET = object()
 
+
+def build_table_attrs(
+    *,
+    attrs: Optional[Dict[str, Any]] = None,
+    market: Optional[str] = None,
+    domain: Optional[str] = None,
+    freq: Optional[str] = None,
+    adj: Optional[str] = None,
+    extra_attrs: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """合并并清洗数据表结构化属性字典（剔除 None 值，offline 与 living 注册层共用）。"""
+    merged: Dict[str, Any] = {}
+    if attrs:
+        for k, v in attrs.items():
+            if v is not None:
+                merged[k] = v
+    for k, v in (("market", market), ("domain", domain), ("freq", freq), ("adj", adj)):
+        if v is not None:
+            merged[k] = v
+    if extra_attrs:
+        for k, v in extra_attrs.items():
+            if v is not None:
+                merged[k] = v
+    return merged
+
 POLARS_TYPE_MAP: Dict[str, pl.DataType] = {
     "Int64": pl.Int64,
     "Float64": pl.Float64,
@@ -278,5 +303,6 @@ __all__ = [
     "get_metadata_path",
     "load_metadata",
     "save_metadata",
+    "build_table_attrs",
     "refresh_metadata_from_storage",
 ]

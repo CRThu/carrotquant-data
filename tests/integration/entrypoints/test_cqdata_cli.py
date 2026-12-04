@@ -56,27 +56,28 @@ def test_cli_help():
     assert "cqdata" in result.stdout
 
 
-def test_cli_tables_command(mock_cli_storage, temp_data_dir):
-    """测试 cqdata tables 命令输出"""
-    result = runner.invoke(app, ["tables", "-f", "parquet"])
+def test_cli_info_overview_command(mock_cli_storage, temp_data_dir):
+    """测试 cqdata info 概览输出"""
+    result = runner.invoke(app, ["info", "-f", "parquet"])
     assert result.exit_code == 0
-    assert "本地数据表概览" in result.stdout
+    assert "本地配置与数据概览" in result.stdout
 
 
 def test_cli_sources_command():
     """测试 cqdata sources 命令输出"""
     result = runner.invoke(app, ["sources"])
     assert result.exit_code == 0
-    assert "系统可用数据源" in result.stdout
+    assert "离线可用数据源" in result.stdout
+    assert "Living 实时数据源" in result.stdout
     assert "baostock" in result.stdout
     assert "eastmoney" in result.stdout
     assert "tdx" in result.stdout
     assert "stockdb" in result.stdout
+    assert "ashare.snapshot" in result.stdout
 
 
-
-def test_cli_info_command(mock_cli_storage, temp_data_dir):
-    """测试 cqdata info 命令输出"""
+def test_cli_info_table_command(mock_cli_storage, temp_data_dir):
+    """测试 cqdata info <table_id> 命令输出"""
     table_id = mock_cli_storage
     result = runner.invoke(app, ["info", table_id, "-f", "parquet"])
     assert result.exit_code == 0
@@ -244,10 +245,14 @@ def test_cli_server_command():
         assert uvicorn_kwargs["port"] == 9999
 
 
-def test_cli_tables_empty(temp_data_dir):
-    """测试空存储目录下的 tables 输出提示"""
-    with patch("cq.data.entrypoints.cli.list_tables", return_value=[]):
-        result = runner.invoke(app, ["tables", "-f", "parquet"])
+def test_cli_info_empty(temp_data_dir):
+    """测试空存储目录下的 info 输出提示"""
+    with (
+        patch("cq.data.entrypoints.cli_utils.MetadataReader.list_series_tables", return_value=[]),
+        patch("cq.data.entrypoints.cli_utils.MetadataReader.list_event_tables", return_value=[]),
+        patch("cq.data.entrypoints.cli_utils.MetadataReader.list_field_tables", return_value=[]),
+    ):
+        result = runner.invoke(app, ["info", "-f", "parquet"])
         assert result.exit_code == 0
         assert "暂无时序表" in result.stdout
         assert "暂无事件表" in result.stdout

@@ -362,11 +362,22 @@ class LivingRuntime:
         self._stream_storages: Dict[str, StreamStorage] = {}
         self._archive_runners: Dict[str, DailyRunner] = {}
 
-        scheduled_attrs = {
-            cfg.table: dict(cfg.attrs)
-            for cfg in (*config.events, *config.fields, *config.timeseries)
-            if cfg.attrs
-        }
+        def _merge_attrs(registry_cls: Any, table: str, override: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+            merged = registry_cls.get_scope_attrs(table)
+            if override:
+                merged.update(override)
+            return merged
+
+        scheduled_attrs: Dict[str, Dict[str, Any]] = {}
+        for registry_cls, items in (
+            (EventSourceRegistry, config.events),
+            (FieldSourceRegistry, config.fields),
+            (TimeseriesSourceRegistry, config.timeseries),
+        ):
+            for cfg in items:
+                merged = _merge_attrs(registry_cls, cfg.table, cfg.attrs)
+                if merged:
+                    scheduled_attrs[cfg.table] = merged
         self._scheduled_storage: Optional[ScheduledStorage] = (
             ScheduledStorage(resolved_storage_dir, table_attrs=scheduled_attrs or None)
             if resolved_storage_enabled
@@ -405,11 +416,12 @@ class LivingRuntime:
             if resolved_storage_enabled:
                 cal_cfg = self.config.get_calendar(stream.calendar)
                 tz_name = cal_cfg.timezone if cal_cfg is not None else "Asia/Shanghai"
+                stream_attrs = _merge_attrs(LivingProviderRegistry, stream.table, stream.attrs)
                 stream_storage = StreamStorage(
                     stream.table,
                     resolved_storage_dir,
                     timezone=tz_name,
-                    attrs=dict(stream.attrs) if stream.attrs else None,
+                    attrs=stream_attrs or None,
                 )
                 self._stream_storages[stream.table] = stream_storage
 

@@ -13,8 +13,9 @@ import cq.data
 from cq.data.entrypoints import python_api
 
 
-def test_read_unified_polars():
+def test_read_unified_polars(monkeypatch, tmp_path):
     """测试统一 read 接口按 table_id 智能路由返回 Polars DataFrame"""
+    monkeypatch.setattr(python_api.settings, "mounts", [str(tmp_path)])
     mock_pl_df = pl.DataFrame({
         "timestamp": [1704067200000],
         "symbol": ["sh.600000"],
@@ -128,9 +129,10 @@ def test_configure():
         assert mock_conf.called
 
 
-def test_top_level_scan_and_modality_sdk_exports():
+def test_top_level_scan_and_modality_sdk_exports(monkeypatch, tmp_path):
     """测试 cq.data 顶层导出的 scan、timeseries/events/fields 三模态入口与 MatrixData"""
     import numpy as np
+    monkeypatch.setattr(cq.data.settings, "mounts", [str(tmp_path)])
 
     assert hasattr(cq.data, "scan")
     assert hasattr(cq.data, "timeseries")
@@ -175,4 +177,59 @@ def test_top_level_scan_and_modality_sdk_exports():
         cq.data.scan("")
 
     assert hasattr(cq.data, "register_table")
+
+
+def test_configure_supports_kwargs_yaml_override_and_empty_guard(tmp_path):
+    """验证 cq.data.configure 支持 root/mounts/data_dir/logs、YAML+覆写以及参数校验。"""
+    from pathlib import Path
+    from cq.data.config.models import LogsConfig
+
+    orig_mounts = list(python_api.settings.mounts)
+    orig_dir = python_api.settings.data_dir
+    orig_logs = python_api.settings.logs.model_copy(deep=True)
+    try:
+        # 1. 全空参数与非法 logs 类型显式报错
+        with pytest.raises(ValueError, match="config_path"):
+            python_api.configure()
+        with pytest.raises(TypeError, match="LogsConfig or dict"):
+            python_api.configure(logs="invalid")
+
+        # 2. 不写 YAML 直接传入相对路径 + root + logs dict（支持 console/file 等全字段）
+        mount_dir = tmp_path / "ext_data"
+        python_api.write(
+            "custom.alpha",
+            pl.DataFrame({"symbol": ["sh.600000"], "timestamp": [1704067200000], "val": [1.5]}),
+            category="timeseries",
+            data_dir=mount_dir,
+        )
+        res = python_api.configure(
+            root=tmp_path,
+            mounts=["ext_data"],
+            data_dir="off",
+            logs={"dir": "custom_logs", "level": "debug", "console": False, "file": True},
+        )
+        assert res is python_api.settings
+        assert [Path(m) for m in python_api.settings.mounts] == [mount_dir]
+        assert Path(python_api.settings.data_dir) == tmp_path / "off"
+        assert Path(python_api.settings.log_dir) == tmp_path / "custom_logs"
+        assert python_api.settings.log_level == "DEBUG"
+        assert python_api.settings.logs.console is False
+        assert python_api.settings.logs.file is True
+        assert python_api.read("custom.alpha")["val"][0] == 1.5
+
+        # 3. YAML + LogsConfig 实例覆写
+        yaml_file = tmp_path / "cqdata.yaml"
+        yaml_file.write_text(
+            f'root: "{tmp_path.as_posix()}"\nmounts:\n  - "from_yaml"\n',
+            encoding="utf-8",
+        )
+        custom_logs = LogsConfig(dir=str(tmp_path / "logs2"), level="WARNING", console=True, file=False)
+        python_api.configure(yaml_file, mounts=[mount_dir], logs=custom_logs)
+        assert python_api.settings.mounts == [str(mount_dir)]
+        assert python_api.settings.log_level == "WARNING"
+        assert python_api.settings.logs.file is False
+    finally:
+        python_api.settings.mounts = orig_mounts
+        python_api.settings.data_dir = orig_dir
+        python_api.settings.configure(logs=orig_logs)
     assert cq.data.register_table is python_api.register_table

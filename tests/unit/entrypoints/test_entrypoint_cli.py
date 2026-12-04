@@ -157,24 +157,27 @@ def test_wizard_cmd_invokes_run_wizard():
 
 def test_tables_cmd_prints_populated_and_empty_categories():
     """验证 tables 命令按 timeseries/events/fields 分组展示及空分组提示。"""
-    with patch(
-        "cq.data.entrypoints.cli.list_tables",
-        return_value=[
-            {"table_id": "ashare.kline.1d.raw.baostock", "category": "timeseries"},
-            {"table_id": "ashare.adj_factor.baostock", "category": "events"},
-            {"table_id": "ashare.concept.eastmoney", "category": "fields"},
-        ],
-    ) as mock_list:
-        result = runner.invoke(app, ["tables", "--format", "parquet"])
+    with (
+        patch("cq.data.entrypoints.cli_utils.MetadataReader.list_series_tables", return_value=["ashare.kline.1d.raw.baostock"]) as mock_series,
+        patch("cq.data.entrypoints.cli_utils.MetadataReader.list_event_tables", return_value=["ashare.adj_factor.baostock"]),
+        patch("cq.data.entrypoints.cli_utils.MetadataReader.list_field_tables", return_value=["ashare.concept.eastmoney"]),
+        patch("cq.data.entrypoints.cli_utils.MetadataReader.get_row_count", return_value=100),
+        patch("cq.data.entrypoints.cli_utils.MetadataReader.get_time_range", return_value=("2024-01-01T00:00:00", "2024-12-31T00:00:00")),
+    ):
+        result = runner.invoke(app, ["info", "--format", "parquet"])
 
     assert result.exit_code == 0
-    mock_list.assert_called_once_with(format="parquet")
+    mock_series.assert_called_once_with(format="parquet")
     assert "ashare.kline.1d.raw.baostock" in result.output
     assert "ashare.adj_factor.baostock" in result.output
     assert "ashare.concept.eastmoney" in result.output
 
-    with patch("cq.data.entrypoints.cli.list_tables", return_value=[]):
-        empty_res = runner.invoke(app, ["tables"])
+    with (
+        patch("cq.data.entrypoints.cli_utils.MetadataReader.list_series_tables", return_value=[]),
+        patch("cq.data.entrypoints.cli_utils.MetadataReader.list_event_tables", return_value=[]),
+        patch("cq.data.entrypoints.cli_utils.MetadataReader.list_field_tables", return_value=[]),
+    ):
+        empty_res = runner.invoke(app, ["info"])
     assert empty_res.exit_code == 0
     assert "(暂无时序表)" in empty_res.output
     assert "(暂无事件表)" in empty_res.output
@@ -182,7 +185,7 @@ def test_tables_cmd_prints_populated_and_empty_categories():
 
 
 def test_sources_cmd_prints_registered_sources():
-    """验证 sources 命令列出已注册数据源及其支持表。"""
+    """验证 sources 命令列出已注册离线与 Living 数据源及其支持表。"""
     fake_spec = MagicMock(name="BaoStock", description="历史行情驱动")
     fake_spec.name = "BaoStock"
     fake_table = MagicMock(table_id="ashare.kline.1d.raw.baostock")
@@ -198,15 +201,17 @@ def test_sources_cmd_prints_registered_sources():
     assert "baostock (BaoStock)" in result.output
     assert "历史行情驱动" in result.output
     assert "ashare.kline.1d.raw.baostock" in result.output
+    assert "Living 实时数据源" in result.output
+    assert "ashare.snapshot" in result.output
 
 
 def test_info_cmd_success_and_error_handling():
-    """验证 info 命令正常输出（含 >5 标的截断）及异常提示。"""
+    """验证 info <table_id> 命令正常输出（含 >5 标的截断）及异常提示。"""
     with (
-        patch("cq.data.entrypoints.cli.list_symbols", return_value=["s1", "s2", "s3", "s4", "s5", "s6"]),
-        patch("cq.data.entrypoints.cli.get_time_range", return_value=("2024-01-01", "2024-12-31")),
-        patch("cq.data.entrypoints.cli.get_schema", return_value={"timestamp": "Int64", "close": "Float64"}),
-        patch("cq.data.entrypoints.cli.get_row_count", return_value=12345),
+        patch("cq.data.entrypoints.cli_utils.MetadataReader.list_symbols", return_value=["s1", "s2", "s3", "s4", "s5", "s6"]),
+        patch("cq.data.entrypoints.cli_utils.MetadataReader.get_time_range", return_value=("2024-01-01", "2024-12-31")),
+        patch("cq.data.entrypoints.cli_utils.MetadataReader.get_schema", return_value={"timestamp": "Int64", "close": "Float64"}),
+        patch("cq.data.entrypoints.cli_utils.MetadataReader.get_row_count", return_value=12345),
     ):
         result = runner.invoke(app, ["info", "ashare.kline.1d.raw.baostock", "-f", "parquet"])
 
@@ -216,7 +221,7 @@ def test_info_cmd_success_and_error_handling():
     assert "2024-01-01 ~ 2024-12-31" in result.output
     assert "s1, s2, s3, s4, s5 ..." in result.output
 
-    with patch("cq.data.entrypoints.cli.list_symbols", side_effect=FileNotFoundError("missing table")):
+    with patch("cq.data.entrypoints.cli_utils.MetadataReader.list_symbols", side_effect=FileNotFoundError("missing table")):
         err_res = runner.invoke(app, ["info", "missing.table"])
     assert err_res.exit_code == 0
     assert "Error fetching info for 'missing.table': missing table" in err_res.output
@@ -289,3 +294,24 @@ def test_metadata_generate_cmd_success_and_validation(tmp_path):
         )
     assert err_gen.exit_code == 1
     assert "bad dir" in err_gen.output
+
+
+def test_info_and_sources_forward_config_and_handle_row_count_error(tmp_path: Path):
+    """验证 info/sources 支持 -c 传入自定义配置，且表统计读取失败时优雅降级显示表名。"""
+    cfg_file = tmp_path / "custom.yaml"
+    cfg_file.write_text("root: \".\"\noffline:\n  storage:\n    dir: data/offline\n", encoding="utf-8")
+
+    with (
+        patch("cq.data.entrypoints.cli.settings.configure") as mock_cfg,
+        patch("cq.data.entrypoints.cli_utils.MetadataReader.list_series_tables", return_value=["broken.table"]),
+        patch("cq.data.entrypoints.cli_utils.MetadataReader.list_event_tables", return_value=[]),
+        patch("cq.data.entrypoints.cli_utils.MetadataReader.list_field_tables", return_value=[]),
+        patch("cq.data.entrypoints.cli_utils.MetadataReader.get_row_count", side_effect=RuntimeError("corrupt")),
+    ):
+        info_res = runner.invoke(app, ["info", "-c", str(cfg_file)])
+        src_res = runner.invoke(app, ["sources", "-c", str(cfg_file)])
+
+    assert info_res.exit_code == 0
+    assert "broken.table" in info_res.output
+    assert src_res.exit_code == 0
+    assert mock_cfg.call_count == 2

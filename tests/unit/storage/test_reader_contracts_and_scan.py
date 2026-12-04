@@ -435,7 +435,7 @@ def test_ashare_kline_get_matrix_dynamic_adjustment(temp_env, monkeypatch):
     import cq.data
 
     monkeypatch.setattr(settings, "data_dir", str(temp_env))
-    monkeypatch.setattr(settings, "mounts", [])
+    monkeypatch.setattr(settings, "mounts", [str(temp_env)])
 
     raw_table = "ashare.kline.1d.raw.baostock"
     factor_table = "ashare.adj_factor.baostock"

@@ -72,7 +72,7 @@ def _match_source(
             continue
         for fmt_cand in (["parquet", "csv"] if format == "auto" else [format.lower()]):
             try:
-                root_dir = resolve_table_root(settings.data_dir, mount_dirs, tid, fmt_cand)
+                root_dir = resolve_table_root(None, mount_dirs, tid, fmt_cand)
                 meta = load_metadata(root_dir, tid, fmt_cand)
                 if meta and meta.get("provider") == source:
                     matched.append(tid)

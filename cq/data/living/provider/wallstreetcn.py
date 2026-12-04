@@ -125,7 +125,7 @@ class _WallstreetcnBaseProvider(BaseAsyncHttpProvider[TFrame]):
         return await self._gather_batches(batches, self._fetch_batch)
 
 
-@register_living_provider("wallstreetcn", "ashare.snapshot")
+@register_living_provider("wallstreetcn", "ashare.snapshot", market="ashare", domain="snapshot")
 class WallstreetcnAShareProvider(_WallstreetcnBaseProvider[AShareSnapshotFrame]):
     """华尔街见闻 A 股个股实时快照驱动。"""
 
@@ -158,7 +158,7 @@ class WallstreetcnAShareProvider(_WallstreetcnBaseProvider[AShareSnapshotFrame])
         )
 
 
-@register_living_provider("wallstreetcn", "aindex.snapshot")
+@register_living_provider("wallstreetcn", "aindex.snapshot", market="aindex", domain="snapshot")
 class WallstreetcnIndexProvider(_WallstreetcnBaseProvider[AIndexSnapshotFrame]):
     """华尔街见闻 A 股指数实时快照驱动。"""
 

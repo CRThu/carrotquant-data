@@ -13,7 +13,7 @@ from cq.data.living.timeseries._utils import frames_to_daily_result
 from cq.data.living.timeseries.registry import register_timeseries_source
 
 
-@register_timeseries_source("sina", "ashare.kline.1d")
+@register_timeseries_source("sina", "ashare.kline.1d", market="ashare", domain="kline", freq="1d", adj="raw")
 class SinaDailyKlineSource(BaseTableSource):
     """复用共享标的代码池 (SymbolPoolService) 与新浪批量快照拉取当日收盘 1d K 线。"""
 

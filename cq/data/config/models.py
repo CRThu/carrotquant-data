@@ -67,8 +67,49 @@ class LogsConfig(BaseModel):
         return normalize_level_name(value, default="INFO")
 
 
+class GlobalConfig(BaseModel):
+    """顶层全局基础设施配置（不依赖 offline / living 同步引擎，供读取侧独立消费）。"""
+
+    root: str = Field(default=".", description="相对路径解析基准根目录")
+    logs: LogsConfig = Field(default_factory=LogsConfig, description="全局统一日志配置")
+    mounts: List[str] = Field(
+        default_factory=list,
+        description="全局只读数据挂载根目录列表 (供 SDK / CLI / Server 统一读取)",
+    )
+
+    @field_validator("root")
+    @classmethod
+    def normalize_root(cls, value: Optional[str]) -> str:
+        if value is None:
+            return "."
+        cleaned = str(value).strip()
+        return cleaned or "."
+
+    @model_validator(mode="after")
+    def resolve_paths(self) -> "GlobalConfig":
+        if self.root != ".":
+            self.apply_root(self.root)
+        return self
+
+    def apply_root(self, root_dir: Union[str, Path]) -> "GlobalConfig":
+        """将 root 及相对路径统一基于 root_dir 解析；绝对路径保持不变。"""
+        cleaned = str(root_dir).strip() or "."
+        self.root = cleaned
+        if cleaned == ".":
+            return self
+        self.logs.dir = rebase_path(self.logs.dir, cleaned, "logs") or self.logs.dir
+        self.mounts = [rebase_path(m, cleaned) or m for m in self.mounts]
+        return self
+
+
+def load_global_config(config_path: Union[str, Path]) -> GlobalConfig:
+    """从统一 YAML 配置文件加载顶层 GlobalConfig（仅解析 root / logs / mounts）。"""
+    raw = load_yaml_with_env(config_path, load_local_dotenv=True)
+    return GlobalConfig.model_validate(raw)
+
+
 class OfflineConfig(BaseModel):
-    """离线配置顶层模型（与 LivingConfig 对称）"""
+    """离线同步配置顶层模型（与 LivingConfig 对称，仅聚焦离线同步与主库写入）"""
 
     root: str = Field(default=".", description="相对路径解析基准根目录")
     storage: OfflineStorageConfig = Field(default_factory=OfflineStorageConfig)
@@ -80,10 +121,6 @@ class OfflineConfig(BaseModel):
     plugins: List[str] = Field(
         default_factory=list,
         description="外部自定义 Provider Python 模块名或 .py 文件路径列表",
-    )
-    mounts: List[str] = Field(
-        default_factory=list,
-        description="额外只读挂载的外部标准化数据根目录列表",
     )
     sync: List[OfflineSyncJobConfig] = Field(
         default_factory=list,
@@ -120,7 +157,6 @@ class OfflineConfig(BaseModel):
 
         self.storage.dir = rebase_path(self.storage.dir, cleaned, "data/offline") or self.storage.dir
         self.logs.dir = rebase_path(self.logs.dir, cleaned, "logs") or self.logs.dir
-        self.mounts = [rebase_path(m, cleaned) or m for m in self.mounts]
         rebased_plugins: List[str] = []
         for plugin in self.plugins:
             if plugin.endswith(".py") or "/" in plugin or "\\" in plugin:

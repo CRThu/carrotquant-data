@@ -16,7 +16,7 @@ from cq.data.provider.em_primitives import (
 )
 
 
-@register_event_source("eastmoney", "ashare.dragon_tiger")
+@register_event_source("eastmoney", "ashare.dragon_tiger", market="ashare", domain="dragon_tiger")
 class EastMoneyDragonTigerSource(EastMoneyScheduledBase):
     """东财龙虎榜每日明细采集源。"""
 
@@ -26,7 +26,7 @@ class EastMoneyDragonTigerSource(EastMoneyScheduledBase):
         return fetch_lhb_rows(trade_date, trade_date)
 
 
-@register_event_source("eastmoney", "ashare.inst_trade")
+@register_event_source("eastmoney", "ashare.inst_trade", market="ashare", domain="inst_trade")
 class EastMoneyInstTradeSource(EastMoneyScheduledBase):
     """东财机构买卖每日统计采集源。"""
 
@@ -36,7 +36,7 @@ class EastMoneyInstTradeSource(EastMoneyScheduledBase):
         return fetch_inst_trade_rows(trade_date, trade_date)
 
 
-@register_event_source("eastmoney", "ashare.xdxr")
+@register_event_source("eastmoney", "ashare.xdxr", market="ashare", domain="xdxr")
 class EastMoneyXdxrSource(EastMoneyScheduledBase):
     """东财分红送转/除权除息每日明细采集源（RPT_SHAREBONUS_DET）。"""
 

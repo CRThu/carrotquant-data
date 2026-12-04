@@ -125,8 +125,11 @@ def api_list_tables_detailed():
             formats_info = {}
             first_meta: Optional[Dict[str, Any]] = None
             for fmt in ["parquet", "csv"]:
-                root_dir = resolve_table_root(settings.data_dir, mount_dirs, table_id, fmt)
-                meta = load_metadata(root_dir, table_id, fmt)
+                meta = (
+                    load_metadata(resolve_table_root(None, mount_dirs, table_id, fmt), table_id, fmt)
+                    if mount_dirs
+                    else None
+                )
                 if meta and first_meta is None:
                     first_meta = meta
                 if meta and "statistics" in meta:

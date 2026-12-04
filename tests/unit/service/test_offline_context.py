@@ -40,11 +40,11 @@ def test_offline_context_isolated_from_global_settings(tmp_path):
     cfg_file.write_text(
         f"""
 root: "{tmp_path.as_posix()}"
+mounts:
+  - "living_mount"
 offline:
   storage:
     dir: "offline_main"
-  mounts:
-    - "living_mount"
   sync:
     - table: "ashare.kline.1d.raw.baostock"
       formats: ["parquet"]

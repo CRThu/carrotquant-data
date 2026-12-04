@@ -76,9 +76,12 @@ def temp_data_dir(tmp_path):
     创建一个临时的存储根目录，并自动清理。
     """
     original_root = settings.data_dir
+    original_mounts = list(settings.mounts)
     settings.data_dir = str(tmp_path)
+    settings.mounts = [str(tmp_path)]
     yield tmp_path
     settings.data_dir = original_root
+    settings.mounts = original_mounts
 
 @pytest.fixture
 def mock_baostock():

@@ -18,7 +18,7 @@ from cq.data.service.data_writer import DataWriter
 def test_timeseries_read_scan_matrix_and_static_adj_precedence(tmp_path, monkeypatch):
     """验证 timeseries.read / scan / matrix 语义寻址、静态 adj 优先直读与动态后复权"""
     monkeypatch.setattr(settings, "data_dir", str(tmp_path))
-    monkeypatch.setattr(settings, "mounts", [])
+    monkeypatch.setattr(settings, "mounts", [str(tmp_path)])
     writer = DataWriter(data_dir=tmp_path)
 
     df_raw = pl.DataFrame({
@@ -86,7 +86,7 @@ def test_timeseries_read_scan_matrix_and_static_adj_precedence(tmp_path, monkeyp
 def test_timeseries_empty_and_error_branches(tmp_path, monkeypatch):
     """验证 timeseries 空表短路、非法 adj 模式、缺失因子表与模态不匹配报错"""
     monkeypatch.setattr(settings, "data_dir", str(tmp_path))
-    monkeypatch.setattr(settings, "mounts", [])
+    monkeypatch.setattr(settings, "mounts", [str(tmp_path)])
     writer = DataWriter(data_dir=tmp_path)
 
     writer.write(
@@ -146,7 +146,7 @@ def test_timeseries_empty_and_error_branches(tmp_path, monkeypatch):
 def test_events_and_fields_sdk_and_modality_mismatch(tmp_path, monkeypatch):
     """验证 events.{read, scan, matrix}、fields.{read, scan} 与模态不匹配拦截"""
     monkeypatch.setattr(settings, "data_dir", str(tmp_path))
-    monkeypatch.setattr(settings, "mounts", [])
+    monkeypatch.setattr(settings, "mounts", [str(tmp_path)])
     writer = DataWriter(data_dir=tmp_path)
 
     writer.write(

@@ -46,6 +46,7 @@ def test_api_tables_detailed_with_metadata(client, tmp_path, monkeypatch):
     from cq.data.config.settings import settings
 
     monkeypatch.setattr(settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(settings, "mounts", [str(tmp_path)])
     meta_mgr = MetadataManager(str(tmp_path))
     
     table_id = "ashare.kline.1d.adj.baostock"
@@ -131,7 +132,7 @@ def test_api_dynamic_market_category_metadata_fallback(client, tmp_path, monkeyp
     from cq.data.config.settings import settings
 
     monkeypatch.setattr(settings, "data_dir", str(tmp_path))
-    monkeypatch.setattr(settings, "mounts", [])
+    monkeypatch.setattr(settings, "mounts", [str(tmp_path)])
 
     # 1. 无匹配表时返回 404
     res_404 = client.get("/api/v1/timeseries", params={"market": "us", "domain": "unknown_cat"})
@@ -248,6 +249,7 @@ def test_api_write_data_success_and_empty_error(client, tmp_path, monkeypatch):
     from cq.data.config.settings import settings
 
     monkeypatch.setattr(settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(settings, "mounts", [str(tmp_path)])
 
     empty_res = client.post(
         "/api/v1/write",

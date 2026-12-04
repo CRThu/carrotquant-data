@@ -43,6 +43,46 @@ def test_living_status_and_run_from_yaml(tmp_path: Path, monkeypatch):
     assert status_res.exit_code == 0, status_res.output
     assert "Living 服务配置地址" in status_res.output
 
+    # 模拟本地已有落盘表时，living status 输出 rows 与 range；未落盘表提示尚未落盘
+    yaml_with_stream = tmp_path / "cqdata_stream.yaml"
+    yaml_with_stream.write_text(
+        (
+            "root: \".\"\n"
+            "living:\n"
+            "  storage:\n"
+            "    enabled: true\n"
+            "    dir: data/living\n"
+            "  calendars:\n"
+            "    cn_stock:\n"
+            "      file: trade_calendar.json\n"
+            "  symbols:\n"
+            "    cn_ashare:\n"
+            "      file: symbols_ashare.json\n"
+            "  streams:\n"
+            "    - table: ashare.snapshot\n"
+            "      calendar: cn_stock\n"
+            "      symbols: cn_ashare\n"
+            "      sources: [sina]\n"
+            "  events:\n"
+            "    - table: ashare.xdxr\n"
+            "      calendar: cn_stock\n"
+            "      update_at: \"08:15\"\n"
+            "      sources: [eastmoney]\n"
+        ),
+        encoding="utf-8",
+    )
+    with (
+        patch("cq.data.living.cli.MetadataReader.list_series_tables", return_value=["ashare.snapshot"]),
+        patch("cq.data.living.cli.MetadataReader.list_event_tables", return_value=[]),
+        patch("cq.data.living.cli.MetadataReader.list_field_tables", return_value=[]),
+        patch("cq.data.living.cli.MetadataReader.get_row_count", return_value=256),
+        patch("cq.data.living.cli.MetadataReader.get_time_range", return_value=("2026-12-01T09:30:00", "2026-12-01T15:00:00")),
+    ):
+        rich_status = runner.invoke(app, ["living", "status", "-c", str(yaml_with_stream)])
+    assert rich_status.exit_code == 0, rich_status.output
+    assert "rows=256 range=2026-12-01 ~ 2026-12-01" in rich_status.output
+    assert "(尚未落盘)" in rich_status.output
+
     captured: Dict[str, Any] = {}
 
     async def fake_serve(cfg, *, stream_filter=None):

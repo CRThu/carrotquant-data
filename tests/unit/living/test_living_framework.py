@@ -415,3 +415,143 @@ def test_living_config_validates_refs_session_hours_jitter_and_flush():
         FlushConfig(archive="")
     with pytest.raises(ValidationError):
         FlushConfig(archive="25:99")
+
+
+def test_living_registries_expose_explicit_table_attrs():
+    """验证 Living 四类注册表显式声明的 attrs 契约，且未注册表不做 table_id 猜测。"""
+    import cq.data.living.events  # noqa: F401
+    import cq.data.living.fields  # noqa: F401
+    import cq.data.living.provider  # noqa: F401
+    import cq.data.living.timeseries  # noqa: F401
+    from cq.data.living.events import EventSourceRegistry
+    from cq.data.living.fields import FieldSourceRegistry
+    from cq.data.living.provider.registry import LivingProviderRegistry
+    from cq.data.living.timeseries import TimeseriesSourceRegistry
+
+    assert LivingProviderRegistry.get_scope_attrs("ashare.snapshot") == {
+        "market": "ashare",
+        "domain": "snapshot",
+    }
+    assert LivingProviderRegistry.get_scope_attrs("aindex.snapshot") == {
+        "market": "aindex",
+        "domain": "snapshot",
+    }
+    assert EventSourceRegistry.get_scope_attrs("ashare.xdxr") == {
+        "market": "ashare",
+        "domain": "xdxr",
+    }
+    assert EventSourceRegistry.get_scope_attrs("ashare.dragon_tiger") == {
+        "market": "ashare",
+        "domain": "dragon_tiger",
+    }
+    assert EventSourceRegistry.get_scope_attrs("ashare.inst_trade") == {
+        "market": "ashare",
+        "domain": "inst_trade",
+    }
+    assert EventSourceRegistry.get_scope_attrs("ashare.adj_factor") == {
+        "market": "ashare",
+        "domain": "adj_factor",
+    }
+    assert FieldSourceRegistry.get_scope_attrs("ashare.concept") == {
+        "market": "ashare",
+        "domain": "concept",
+    }
+    assert FieldSourceRegistry.get_scope_attrs("ashare.industry") == {
+        "market": "ashare",
+        "domain": "industry",
+    }
+    assert TimeseriesSourceRegistry.get_scope_attrs("ashare.kline.1d") == {
+        "market": "ashare",
+        "domain": "kline",
+        "freq": "1d",
+        "adj": "raw",
+    }
+    assert LivingProviderRegistry.get_scope_attrs("unknown.table") == {}
+
+
+def test_living_runtime_wires_registered_attrs_and_yaml_overrides(tmp_path):
+    """验证 LivingRuntime 自动装配注册表 attrs，并支持配置层显式覆写合并。"""
+    import cq.data.living.events  # noqa: F401
+    import cq.data.living.fields  # noqa: F401
+    import cq.data.living.provider  # noqa: F401
+    import cq.data.living.timeseries  # noqa: F401
+    from cq.data.living.config.models import (
+        EventConfig,
+        FieldConfig,
+        LivingConfig,
+        ProviderConfig,
+        SourceItemConfig,
+        StorageConfig,
+        StreamConfig,
+        TimeseriesConfig,
+    )
+    from cq.data.living.runtime import LivingRuntime
+
+    cfg = LivingConfig(
+        root=str(tmp_path),
+        storage=StorageConfig(enabled=True, dir="data/living"),
+        streams=[
+            StreamConfig(
+                table="ashare.snapshot",
+                calendar="cn_stock",
+                sources=[ProviderConfig(name="sina")],
+            ),
+            StreamConfig(
+                table="aindex.snapshot",
+                calendar="cn_stock",
+                sources=[ProviderConfig(name="sina")],
+                attrs={"custom": "yes"},
+            ),
+        ],
+        events=[
+            EventConfig(
+                table="ashare.xdxr",
+                calendar="cn_stock",
+                update_at="08:15",
+                sources=[SourceItemConfig(name="eastmoney")],
+            ),
+        ],
+        fields=[
+            FieldConfig(
+                table="ashare.concept",
+                calendar="cn_stock",
+                update_at="07:00",
+                sources=[SourceItemConfig(name="eastmoney")],
+            ),
+        ],
+        timeseries=[
+            TimeseriesConfig(
+                table="ashare.kline.1d",
+                calendar="cn_stock",
+                update_at="15:05",
+                sources=[SourceItemConfig(name="sina")],
+                attrs={"adj": "qfq"},
+            ),
+        ],
+    )
+
+    rt = LivingRuntime(cfg)
+    assert rt._stream_storages["ashare.snapshot"]._attrs == {
+        "market": "ashare",
+        "domain": "snapshot",
+    }
+    assert rt._stream_storages["aindex.snapshot"]._attrs == {
+        "market": "aindex",
+        "domain": "snapshot",
+        "custom": "yes",
+    }
+    assert rt._scheduled_storage is not None
+    assert rt._scheduled_storage._resolve_attrs("ashare.xdxr") == {
+        "market": "ashare",
+        "domain": "xdxr",
+    }
+    assert rt._scheduled_storage._resolve_attrs("ashare.concept") == {
+        "market": "ashare",
+        "domain": "concept",
+    }
+    assert rt._scheduled_storage._resolve_attrs("ashare.kline.1d") == {
+        "market": "ashare",
+        "domain": "kline",
+        "freq": "1d",
+        "adj": "qfq",
+    }

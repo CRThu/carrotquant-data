@@ -269,7 +269,7 @@ class _EastMoneyBaseProvider(BaseAsyncHttpProvider[TFrame]):
             )
 
 
-@register_living_provider("eastmoney", "ashare.snapshot")
+@register_living_provider("eastmoney", "ashare.snapshot", market="ashare", domain="snapshot")
 class EastMoneyAShareProvider(_EastMoneyBaseProvider[AShareSnapshotFrame]):
     """东方财富 A 股个股实时快照驱动。"""
 
@@ -311,7 +311,7 @@ class EastMoneyAShareProvider(_EastMoneyBaseProvider[AShareSnapshotFrame]):
         )
 
 
-@register_living_provider("eastmoney", "aindex.snapshot")
+@register_living_provider("eastmoney", "aindex.snapshot", market="aindex", domain="snapshot")
 class EastMoneyIndexProvider(_EastMoneyBaseProvider[AIndexSnapshotFrame]):
     """东方财富 A 股指数实时快照驱动。"""
 

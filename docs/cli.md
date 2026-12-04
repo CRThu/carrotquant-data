@@ -13,14 +13,13 @@
 | `cqdata sync` | 触发离线数据增量/全量同步流水线 |
 | `cqdata server` | 启动 FastAPI REST API 服务与内置 React Web 终端 |
 | `cqdata wizard` | 启动终端交互式同步向导 |
-| `cqdata tables` | 查看本地主库与 `mounts` 中所有已存在的数据表 |
-| `cqdata sources` | 列出所有已注册数据源驱动及其支持的数据表 |
-| `cqdata info <table_id>` | 查看指定数据表的行数、代码数、时间范围与 Schema |
+| `cqdata sources` | 列出所有已注册离线与 Living 实时数据源及支持表（支持 `-c` 加载外部插件） |
+| `cqdata info [table_id]` | 查看本地配置与所有表概览，或指定表的详细 Schema 与统计（支持 `-c` 查看挂载表） |
 | `cqdata tdx download` | 下载通达信日线 `hsjday.zip` 并解压至 `vipdoc` 目录 |
 | `cqdata metadata generate <table_dir>` | 为外部或本地已落盘的数据表目录显式生成 `metadata.json` |
 | `cqdata living run` | 前台启动 Living 实时行情采集与 WebSocket 广播服务 |
 | `cqdata living probe` | 检测 Living 配置中所有实时数据源的连通性与延迟 |
-| `cqdata living status` | 查看当前配置中 Living 流、事件表与维度表摘要 |
+| `cqdata living status` | 查看当前配置中 Living 服务状态、启用通道与本地实时表水位线 |
 
 ---
 
@@ -72,14 +71,13 @@ cqdata server -c config/cqdata.yaml --port 8888 --open
 
 ---
 
-## 4. `cqdata wizard` / `tables` / `sources` / `info`
+## 4. `cqdata wizard` / `sources` / `info`
 
 | 命令 | 语法与参数 | 说明 |
 | :--- | :--- | :--- |
 | `cqdata wizard` | `cqdata wizard` | 启动终端交互式同步向导 |
-| `cqdata tables` | `cqdata tables [-f auto\|parquet\|csv] [-c <yaml>]` | 按 `timeseries`、`events`、`fields` 分类列出本地主库及 `mounts` 中的所有数据表 |
-| `cqdata sources` | `cqdata sources` | 列出所有已注册数据源（含 `plugins` 加载的自定义源）及其支持的数据表 |
-| `cqdata info` | `cqdata info <table_id> [-f auto\|parquet\|csv] [-c <yaml>]` | 查看指定表的总行数、代码数、时间跨度、Schema 与代码示例 |
+| `cqdata sources` | `cqdata sources [-c <yaml>]` | 分栏列出所有已注册离线数据源（含 `-c` 加载的 `plugins` 自定义源）与 Living 实时源及支持表 |
+| `cqdata info` | `cqdata info [table_id] [-f auto\|parquet\|csv] [-c <yaml>]` | 不传 `table_id` 时按分类列出本地主库及 `mounts` 中的所有表概览；传 `table_id` 时查看该表的行数、代码数、时间跨度、Schema 与代码示例 |
 
 ---
 
@@ -131,4 +129,4 @@ cqdata metadata generate D:/Quant/shared/my_crypto.parquet -c timeseries --marke
 | `cqdata living run` | `-c, --config` | `None` | 配置文件路径（未指定时读环境变量 `CQDATA_CONFIG`，禁止隐式回退） |
 | | `-s, --stream` | `None` | 仅运行指定数据流表名或别名 |
 | `cqdata living probe` | `-c, --config` / `-s, --stream` | `None` | 执行各数据源连通性、延迟与数据格式探针检测 |
-| `cqdata living status` | `-c, --config` | `None` | 查看当前配置中 WS 地址及流/事件/维度表数量摘要 |
+| `cqdata living status` | `-c, --config` | `None` | 查看当前配置中 WS 地址、启用通道及本地实时表水位线 |

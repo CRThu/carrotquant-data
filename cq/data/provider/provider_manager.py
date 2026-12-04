@@ -3,31 +3,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Type, U
 
 from cq.data.config import settings
 from cq.data.provider.base import BaseProvider, SourceSpec, TableSpec, VALID_CATEGORIES
-
-
-def _build_table_attrs(
-    *,
-    attrs: Optional[Dict[str, Any]] = None,
-    market: Optional[str] = None,
-    domain: Optional[str] = None,
-    freq: Optional[str] = None,
-    adj: Optional[str] = None,
-    extra_attrs: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
-    """合并并清洗数据表结构化属性字典（剔除 None 值）。"""
-    merged: Dict[str, Any] = {}
-    if attrs:
-        for k, v in attrs.items():
-            if v is not None:
-                merged[k] = v
-    for k, v in (("market", market), ("domain", domain), ("freq", freq), ("adj", adj)):
-        if v is not None:
-            merged[k] = v
-    if extra_attrs:
-        for k, v in extra_attrs.items():
-            if v is not None:
-                merged[k] = v
-    return merged
+from cq.data.storage.metadata import build_table_attrs as _build_table_attrs
 
 
 def _normalize_table_spec(source: str, entry: Union[TableSpec, Dict[str, Any], str]) -> TableSpec:

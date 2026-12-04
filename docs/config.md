@@ -44,12 +44,13 @@ logs:
   max_message_chars: 8192     # 内存广播与接口单条日志最大字符数；0 表示不截断
   buffered: true              # true: 后台 Queue-Drain 合批刷盘; false: 逐条立即 flush
 
+mounts:
+  - "data/offline"
+  - "data/living"
+
 offline:
   storage:
     dir: "data/offline"
-
-  mounts:
-    - "data/living"
 
   # 数据源驱动专有参数 (透传至各 Provider)
   # providers:

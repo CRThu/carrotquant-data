@@ -538,7 +538,7 @@ data/living/
 | `cqdata living run` | `-c, --config` | `None` | 配置文件路径（未指定时读环境变量 `CQDATA_CONFIG`，禁止隐式回退） |
 | | `-s, --stream` | `None` | 指定运行的数据流表名或别名（默认启动所有流） |
 | `cqdata living probe` | `-c, --config` / `-s, --stream` | `None` | 执行各数据源的网络连通性、单包响应延迟与数据格式健康检查 |
-| `cqdata living status` | `-c, --config` | `None` | 查看当前配置中 WS 服务地址及流/事件/维度表数量摘要 |
+| `cqdata living status` | `-c, --config` | `None` | 查看当前配置中 WS 服务地址、启用通道及本地实时表水位线 |
 
 ### 2. 常用命令示例
 
@@ -555,6 +555,6 @@ uv run cqdata living run -c config/cqdata.yaml -s ashare.snapshot
 # 2. 执行所有配置数据源的连通性与健康探针检测
 uv run cqdata living probe -c config/cqdata.yaml
 
-# 3. 查看当前配置与流状态摘要
+# 3. 查看当前配置、通道状态与本地水位线
 uv run cqdata living status -c config/cqdata.yaml
 ```

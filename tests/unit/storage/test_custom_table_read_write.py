@@ -23,7 +23,9 @@ from cq.data.config import settings
 def test_custom_table_full_sdk_lifecycle(tmp_path):
     """测试通过 Python SDK 统一 API 完成自定义数据表的创建、写入、读取与元数据探查"""
     orig_data_dir = settings.data_dir
+    orig_mounts = list(settings.mounts)
     settings.data_dir = str(tmp_path)
+    settings.mounts = [str(tmp_path)]
     
     try:
         # 1. 写入自定义时序表
@@ -91,3 +93,4 @@ def test_custom_table_full_sdk_lifecycle(tmp_path):
         
     finally:
         settings.data_dir = orig_data_dir
+        settings.mounts = orig_mounts

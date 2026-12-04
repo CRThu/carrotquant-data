@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, Generic, List, Optional, Tuple, Type, TypeVar
 
+from cq.data.storage.metadata import build_table_attrs
+
 T = TypeVar("T")
 K = TypeVar("K")
 ScopedKey = Tuple[str, str]
@@ -72,6 +74,11 @@ class ScopedClassRegistry(BaseClassRegistry[ScopedKey, T]):
     """按 ``(source, scope)`` 二元组（如 ``(source, table)`` 或 ``(source, kind)``）映射实现类的注册表。"""
 
     _scope_label: str = "scope"
+    _scope_attrs: Dict[str, Dict[str, Any]]
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        cls._scope_attrs = {}
 
     @staticmethod
     def _normalize_key(source: str, scope: str) -> ScopedKey:
@@ -82,10 +89,29 @@ class ScopedClassRegistry(BaseClassRegistry[ScopedKey, T]):
         return (s, sc)
 
     @classmethod
-    def register(cls, source: str, scope: str, target_cls: Type[T]) -> Type[T]:
-        """注册 ``(source, scope)`` 对应的实现类。"""
-        cls._registry[cls._normalize_key(source, scope)] = target_cls
+    def register(
+        cls,
+        source: str,
+        scope: str,
+        target_cls: Type[T],
+        *,
+        attrs: Optional[Dict[str, Any]] = None,
+    ) -> Type[T]:
+        """注册 ``(source, scope)`` 对应的实现类，并可选挂接作用域级语义属性 ``attrs``。"""
+        key = cls._normalize_key(source, scope)
+        cls._registry[key] = target_cls
+        if attrs:
+            existing = cls._scope_attrs.setdefault(key[1], {})
+            existing.update(attrs)
         return target_cls
+
+    @classmethod
+    def get_scope_attrs(cls, scope: str) -> Dict[str, Any]:
+        """返回指定作用域（如 ``table``）注册的默认 ``attrs`` 副本，未声明时返回空字典。"""
+        key = scope.strip().lower()
+        if not key:
+            return {}
+        return dict(cls._scope_attrs.get(key, {}))
 
     @classmethod
     def get_class(cls, source: str, scope: str) -> Type[T]:
@@ -109,10 +135,29 @@ class ScopedClassRegistry(BaseClassRegistry[ScopedKey, T]):
         return sorted(key for key in cls._registry if key[1] == target)
 
     @classmethod
-    def decorator(cls, source: str, scope: str) -> Callable[[Type[T]], Type[T]]:
-        """类装饰器：将实现类注册到当前注册表。"""
+    def decorator(
+        cls,
+        source: str,
+        scope: str,
+        *,
+        market: Optional[str] = None,
+        domain: Optional[str] = None,
+        freq: Optional[str] = None,
+        adj: Optional[str] = None,
+        attrs: Optional[Dict[str, Any]] = None,
+        **extra_attrs: Any,
+    ) -> Callable[[Type[T]], Type[T]]:
+        """类装饰器：将实现类注册到当前注册表，并支持与离线 @register_table 一致的 attrs 参数。"""
+        resolved_attrs = build_table_attrs(
+            attrs=attrs,
+            market=market,
+            domain=domain,
+            freq=freq,
+            adj=adj,
+            extra_attrs=extra_attrs or None,
+        )
 
         def _wrap(target_cls: Type[T]) -> Type[T]:
-            return cls.register(source, scope, target_cls)
+            return cls.register(source, scope, target_cls, attrs=resolved_attrs or None)
 
         return _wrap

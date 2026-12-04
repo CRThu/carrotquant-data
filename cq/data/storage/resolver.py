@@ -126,20 +126,33 @@ def scan_table_dirs(
     return {k: v[0] for k, v in grouped.items()}
 
 
+def _iter_unique_mount_dirs(primary: Optional[Path], mount_dirs: Iterable[Path | str]) -> Iterable[Path]:
+    """遍历挂载目录并按规范化绝对路径去重，自动跳过与主库或前序目录重复的路径。"""
+    seen = {primary.resolve()} if primary is not None else set()
+    for mdir in mount_dirs:
+        mpath = Path(mdir)
+        resolved = mpath.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        yield mpath
+
+
 def scan_mounted_tables(
-    primary_dir: Path | str,
+    primary_dir: Optional[Path | str],
     mount_dirs: Iterable[Path | str] = (),
 ) -> Dict[Tuple[str, str], Tuple[Path, Path]]:
     """
     合并扫描主库目录与只读挂载目录，返回 {(table_id, format): (root_base_dir, table_dir)}。
-    主库目录优先级高于挂载目录，重复表记录警告并保留首个；挂载目录严格要求存在 metadata.json。
+    当 primary_dir 为 None 或空字符串时仅扫描 mount_dirs（纯只读模式不隐式回退本地目录）。
     """
-    primary = Path(primary_dir)
-    result: Dict[Tuple[str, str], Tuple[Path, Path]] = {
-        k: (primary, v) for k, v in scan_table_dirs(primary).items()
-    }
-    for mdir in mount_dirs:
-        mpath = Path(mdir)
+    primary = Path(primary_dir) if primary_dir else None
+    result: Dict[Tuple[str, str], Tuple[Path, Path]] = (
+        {k: (primary, v) for k, v in scan_table_dirs(primary).items()}
+        if primary is not None
+        else {}
+    )
+    for mpath in _iter_unique_mount_dirs(primary, mount_dirs):
         for k, tdir in scan_table_dirs(mpath, require_metadata=True).items():
             if k in result:
                 logger.warning(
@@ -151,25 +164,31 @@ def scan_mounted_tables(
 
 
 def resolve_table_root(
-    primary_dir: Path | str,
+    primary_dir: Optional[Path | str],
     mount_dirs: Iterable[Path | str],
     table_id: str,
     fmt: str,
 ) -> Path:
-    """解析 (table_id, fmt) 所属的数据根目录（主库优先，其次挂载目录，未找到回退主库）。"""
+    """解析 (table_id, fmt) 所属的数据根目录（主库优先，其次挂载目录）。"""
     fmt_lower = fmt.lower()
-    primary = Path(primary_dir)
-    if (table_id, fmt_lower) in scan_table_dirs(primary):
+    primary = Path(primary_dir) if primary_dir else None
+    if primary is not None and (table_id, fmt_lower) in scan_table_dirs(primary):
         return primary
-    for mdir in mount_dirs:
-        mpath = Path(mdir)
+    first_mount: Optional[Path] = None
+    for mpath in _iter_unique_mount_dirs(primary, mount_dirs):
+        if first_mount is None:
+            first_mount = mpath
         if (table_id, fmt_lower) in scan_table_dirs(mpath, require_metadata=True):
             return mpath
-    return primary
+    if primary is not None:
+        return primary
+    if first_mount is not None:
+        return first_mount
+    raise FileNotFoundError(f"表 {table_id} ({fmt}) 未找到，且未配置 data_dir 或 mounts")
 
 
 def detect_mounted_table_format(
-    primary_dir: Path | str,
+    primary_dir: Optional[Path | str],
     mount_dirs: Iterable[Path | str],
     table_id: str,
     requested_format: str = "auto",

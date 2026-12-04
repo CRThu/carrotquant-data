@@ -364,8 +364,10 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
 
     # 5. 验证与离线 Python SDK、FastAPI REST 与 Typer CLI 100% 互通（退出前恢复全局 settings）
     orig_data_dir = settings.data_dir
+    orig_mounts = list(settings.mounts)
     try:
         settings.data_dir = str(tmp_path)
+        settings.mounts = [str(tmp_path)]
 
         tables = {t["table_id"] for t in cq.data.list_tables()}
         assert {"ashare.snapshot", "ashare.dragon_tiger", "ashare.concept", "ashare.kline.1d"} <= tables
@@ -392,8 +394,9 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         assert resp_query.status_code == 200
         assert len(resp_query.json()["data"]) == 1
 
-        cli_res = CliRunner().invoke(cli_app, ["tables"])
+        cli_res = CliRunner().invoke(cli_app, ["info"])
         assert cli_res.exit_code == 0, cli_res.output
         assert "ashare.snapshot" in cli_res.output
     finally:
         settings.data_dir = orig_data_dir
+        settings.mounts = orig_mounts

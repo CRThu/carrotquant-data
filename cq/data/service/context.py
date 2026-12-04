@@ -13,7 +13,7 @@ from typing import List, Optional, Union
 
 import polars as pl
 
-from cq.data.config.models import OfflineConfig, load_offline_config
+from cq.data.config.models import OfflineConfig, load_global_config, load_offline_config
 from cq.data.service.data_reader import DataReader
 from cq.data.service.data_writer import DataWriter
 from cq.data.service.metadata_manager import MetadataManager
@@ -25,17 +25,19 @@ class OfflineContext:
     """Offline 显式上下文容器（无全局单例副作用）。"""
 
     def __init__(self, config: Optional[Union[OfflineConfig, str, Path]] = None) -> None:
+        mount_list: List[str] = []
         if config is None:
             self.config = OfflineConfig()
         elif isinstance(config, (str, Path)):
             self.config = load_offline_config(config)
+            mount_list = load_global_config(config).mounts
         elif isinstance(config, OfflineConfig):
             self.config = config
         else:
             raise TypeError(f"Unsupported config type for OfflineContext: {type(config)!r}")
 
         self.data_dir = Path(self.config.storage.dir)
-        self.mount_dirs: List[Path] = [Path(m) for m in self.config.mounts]
+        self.mount_dirs: List[Path] = [Path(m) for m in mount_list]
         self.metadata_mgr = MetadataManager(str(self.data_dir))
         self.reader = DataReader(data_dir=self.data_dir, mount_dirs=self.mount_dirs)
         self.metadata_reader = MetadataReader(data_dir=self.data_dir, mount_dirs=self.mount_dirs)

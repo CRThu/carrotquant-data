@@ -115,7 +115,7 @@ class _TencentBaseProvider(BaseAsyncHttpProvider[TFrame]):
         return await self._gather_batches(batches, self._fetch_batch)
 
 
-@register_living_provider("tencent", "ashare.snapshot")
+@register_living_provider("tencent", "ashare.snapshot", market="ashare", domain="snapshot")
 class TencentAShareProvider(_TencentBaseProvider[AShareSnapshotFrame]):
     """腾讯 A 股个股实时快照驱动 (含五档盘口与科创板 688 成交量单位归一化)。"""
 
@@ -171,7 +171,7 @@ class TencentAShareProvider(_TencentBaseProvider[AShareSnapshotFrame]):
         )
 
 
-@register_living_provider("tencent", "aindex.snapshot")
+@register_living_provider("tencent", "aindex.snapshot", market="aindex", domain="snapshot")
 class TencentIndexProvider(_TencentBaseProvider[AIndexSnapshotFrame]):
     """腾讯 A 股指数实时快照驱动。"""
 

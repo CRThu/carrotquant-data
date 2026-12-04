@@ -603,14 +603,31 @@ def sync(
     )
 
 
-def configure(config_path: Union[str, Path]):
+def configure(
+    config_path: Optional[Union[str, Path]] = None,
+    *,
+    root: Optional[Union[str, Path]] = None,
+    mounts: Optional[Sequence[Union[str, Path]]] = None,
+    data_dir: Optional[Union[str, Path]] = None,
+    logs: Optional[Any] = None,
+):
     """
-    全局加载 YAML 配置文件。
+    全局配置入口（与 cqdata.yaml 顶层结构 1:1 对齐：config_path / root / mounts / data_dir / logs）。
     可以在 import cq.data 后在代码入口处显式调用。
 
     示例:
         import cq.data
-        cq.data.configure("./config.yaml")
+        cq.data.configure("./config/cqdata.yaml")
+        cq.data.configure(
+            mounts=["./data/offline", "./data/living"],
+            logs={"dir": "./logs", "level": "DEBUG", "console": True, "file": False},
+        )
     """
-    return settings.configure(config_path=config_path)
+    return settings.configure(
+        config_path=config_path,
+        root=root,
+        mounts=mounts,
+        data_dir=data_dir,
+        logs=logs,
+    )
 

@@ -23,7 +23,7 @@ ADJ_FACTOR_SCHEMA: Dict[str, str] = {
 }
 
 
-@register_event_source("baostock", "ashare.adj_factor")
+@register_event_source("baostock", "ashare.adj_factor", market="ashare", domain="adj_factor")
 class BaostockAdjFactorSource(BaseTableSource):
     """
     Baostock 后复权因子采集源（全市场独立扫描，零跨源依赖）。

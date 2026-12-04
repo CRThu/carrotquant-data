@@ -2,7 +2,7 @@
 cqdata/entrypoints/cli.py
 
 cqdata 终端命令行控制台主入口 (Typer CLI)。
-集成数据同步 (sync)、服务启动 (serve)、交互向导 (wizard)、表探索 (tables) 与信息探查 (info)。
+集成数据同步 (sync)、服务启动 (server)、交互向导 (wizard)、表信息查询 (info)、数据源列表 (sources) 与实时服务 (living)。
 """
 
 import os
@@ -17,15 +17,11 @@ from pathlib import Path
 import polars as pl
 from cq.data.config import settings
 from cq.data.config.loader import resolve_config_path
+from cq.data.entrypoints.cli_utils import echo_table_info, echo_tables_overview
 from cq.data.entrypoints.python_api import (
     sync as api_sync,
     write,
-    list_tables,
-    list_symbols,
-    get_time_range,
-    get_schema,
-    get_row_count,
-    list_sources
+    list_sources,
 )
 
 from cq.data.provider.tdx_downloader import download_and_extract as tdx_download_and_extract
@@ -140,55 +136,29 @@ def wizard_cmd():
     run_wizard()
 
 
-@app.command(name="tables")
-def tables_cmd(
-    format: str = typer.Option("auto", "--format", "-f", help="指定物理存储格式 (auto, parquet, csv)"),
+@app.command(name="sources")
+def sources_cmd(
     config: Optional[str] = typer.Option(None, "--config", "-c", help="加载指定 YAML 配置文件路径 (未指定时读环境变量 CQDATA_CONFIG)"),
 ):
     """
-    查看本地已存储的所有数据表列表
+    列出所有已注册的离线与 Living 实时数据源驱动及支持表
     """
     if config:
         settings.configure(config)
-    all_tables = list_tables(format=format)
-    series_tables = [t["table_id"] for t in all_tables if t["category"] == "timeseries"]
-    event_tables = [t["table_id"] for t in all_tables if t["category"] == "events"]
-    field_tables = [t["table_id"] for t in all_tables if t["category"] == "fields"]
 
-    typer.echo("==================== 本地数据表概览 ====================")
-    typer.echo("【时间序列 (TimeSeries) 表】:")
-    if not series_tables:
-        typer.echo("  (暂无时序表)")
-    else:
-        for t in series_tables:
-            typer.echo(f"  - {t}")
-
-    typer.echo("\n【时变事件 (Events) 表】:")
-    if not event_tables:
-        typer.echo("  (暂无事件表)")
-    else:
-        for t in event_tables:
-            typer.echo(f"  - {t}")
-
-    typer.echo("\n【非时变截面 (Fields) 表】:")
-    if not field_tables:
-        typer.echo("  (暂无截面表)")
-    else:
-        for t in field_tables:
-            typer.echo(f"  - {t}")
-    typer.echo("==========================================================")
-
-
-@app.command(name="sources")
-def sources_cmd():
-    """
-    列出系统当前所有已注册/可用数据源驱动及其支持的数据表
-    """
+    import cq.data.living.events  # noqa: F401
+    import cq.data.living.fields  # noqa: F401
+    import cq.data.living.provider  # noqa: F401
+    import cq.data.living.timeseries  # noqa: F401
+    from cq.data.living.events import EventSourceRegistry
+    from cq.data.living.fields import FieldSourceRegistry
+    from cq.data.living.provider import LivingProviderRegistry
+    from cq.data.living.timeseries import TimeseriesSourceRegistry
     from cq.data.provider.provider_manager import ProviderManager
 
     sources = list_sources()
 
-    typer.echo("==================== 系统可用数据源 ====================")
+    typer.echo("==================== 离线可用数据源 ====================")
     for src in sources:
         src_spec = ProviderManager.get_source_spec(src)
         supported_tables = [s.table_id for s in ProviderManager.list_table_specs(source=src)]
@@ -199,41 +169,52 @@ def sources_cmd():
         for t in supported_tables:
             typer.echo(f"  - {t}")
         typer.echo("")
-    typer.echo("==========================================================")
 
+    typer.echo("==================== Living 实时数据源 ====================")
+    registries = (
+        ("streams", LivingProviderRegistry),
+        ("events", EventSourceRegistry),
+        ("fields", FieldSourceRegistry),
+        ("timeseries", TimeseriesSourceRegistry),
+    )
+    for modality, registry_cls in registries:
+        by_table: Dict[str, List[str]] = {}
+        for src, tbl in registry_cls.list_supported():
+            by_table.setdefault(tbl, []).append(src)
+        typer.echo(f"【{modality}】({len(by_table)} 张表):")
+        for tbl, srcs in sorted(by_table.items()):
+            attrs = registry_cls.get_scope_attrs(tbl)
+            attrs_str = f" attrs={attrs}" if attrs else ""
+            typer.echo(f"  - {tbl:<24} sources={srcs}{attrs_str}")
+        typer.echo("")
+    typer.echo("==========================================================")
 
 
 @app.command(name="info")
 def info_cmd(
-    table_id: str = typer.Argument(..., help="数据表 ID (如 ashare.kline.1d.raw.baostock)"),
-    format: str = typer.Option("auto", "--format", "-f", help="指定物理存储格式"),
+    table_id: Optional[str] = typer.Argument(None, help="可选数据表 ID；未指定时展示当前配置与本地所有表概览"),
+    format: str = typer.Option("auto", "--format", "-f", help="指定物理存储格式 (auto, parquet, csv)"),
     config: Optional[str] = typer.Option(None, "--config", "-c", help="加载指定 YAML 配置文件路径 (未指定时读环境变量 CQDATA_CONFIG)"),
 ):
     """
-    查看某数据表的详细元数据与物理统计信息
+    查看本地存储配置与所有数据表概览，或指定表的详细元数据与 Schema
     """
     if config:
         settings.configure(config)
-    try:
-        symbols = list_symbols(table_id, format=format)
-        start_dt, end_dt = get_time_range(table_id, format=format)
-        schema = get_schema(table_id, format=format)
-        rows = get_row_count(table_id, format=format)
 
-        typer.echo(f"==================== 表元数据: {table_id} ====================")
-        typer.echo(f"记录总行数 (Total Rows): {rows:,}")
-        typer.echo(f"代码总数量 (Symbol Count): {len(symbols):,}")
-        typer.echo(f"时间跨度 (Time Range): {start_dt or 'N/A'} ~ {end_dt or 'N/A'}")
-        typer.echo("\n【字段列定义 (Schema)】:")
-        for col_name, dtype in schema.items():
-            typer.echo(f"  - {col_name:<20} : {dtype}")
+    if table_id:
+        echo_table_info(table_id, format=format)
+        return
 
-        if symbols:
-            preview_syms = symbols[:5]
-            typer.echo(f"\n【代码示例 (前5个)】: {', '.join(preview_syms)}{' ...' if len(symbols) > 5 else ''}")
-        typer.echo("================================================================")
-    except Exception as e:
-        typer.echo(f"[!] Error fetching info for '{table_id}': {e}", err=True)
+    echo_tables_overview(
+        "本地配置与数据概览",
+        format=format,
+        header_lines=[
+            f"存储目录 (storage.dir): {settings.data_dir}",
+            f"只读挂载 (mounts): {settings.mounts or '[]'}",
+            f"日志目录 (logs.dir): {settings.log_dir}",
+        ],
+    )
 
 
 @tdx_app.command(name="download")

@@ -18,6 +18,7 @@ from cq.data.living.provider import LivingProviderRegistry, ProbeResult
 from cq.data.living.runtime import LivingRuntime
 from cq.data.living.server import LivingWSServer
 from cq.data.logger import configure_logging
+from cq.data.service.metadata_reader import MetadataReader
 
 living_app = typer.Typer(
     help="Living 实时行情数据服务命令组",
@@ -175,11 +176,46 @@ def status_cmd(
     config: Optional[str] = typer.Option(None, "--config", "-c", help="配置文件路径 (未指定时读环境变量 CQDATA_CONFIG)"),
 ):
     """
-    查询 Living 守护服务当前运行状态与统计指标
+    查看 Living 守护服务配置状态、启用通道与本地实时表水位线
     """
     cfg = load_living_config(_resolve_living_config_path(config))
+    typer.echo("==================== Living 服务状态摘要 ====================")
     typer.echo(f"Living 服务配置地址: {cfg.server.ws}")
+    typer.echo(f"存储目录 (storage.dir): {cfg.storage.dir} (enabled={cfg.storage.enabled})")
+    typer.echo(f"日志目录 (logs.dir): {cfg.logs.dir}")
     typer.echo(f"已定义数据流数: {len(cfg.streams)}")
     typer.echo(f"已定义事件表数: {len(cfg.events)}")
     typer.echo(f"已定义维度表数: {len(cfg.fields)}")
     typer.echo(f"已定义时序表数: {len(cfg.timeseries)}")
+
+    reader = MetadataReader(data_dir=cfg.storage.dir, mount_dirs=[])
+    local_tables = set(
+        reader.list_series_tables(format="parquet")
+        + reader.list_event_tables(format="parquet")
+        + reader.list_field_tables(format="parquet")
+    )
+
+    sections = (
+        ("streams", cfg.streams),
+        ("events", cfg.events),
+        ("fields", cfg.fields),
+        ("timeseries", cfg.timeseries),
+    )
+    for title, items in sections:
+        typer.echo(f"\n【{title}】:")
+        if not items:
+            typer.echo("  (未配置)")
+            continue
+        for item in items:
+            srcs = [s.name for s in item.sources]
+            if item.table in local_tables:
+                try:
+                    rows = reader.get_row_count(item.table, format="parquet")
+                    start_dt, end_dt = reader.get_time_range(item.table, format="parquet")
+                    span = f"{start_dt[:10]} ~ {end_dt[:10]}" if start_dt and end_dt else "N/A"
+                    typer.echo(f"  - {item.table:<24} sources={srcs} | rows={rows:,} range={span}")
+                    continue
+                except Exception:
+                    pass
+            typer.echo(f"  - {item.table:<24} sources={srcs} | (尚未落盘)")
+    typer.echo("=============================================================")

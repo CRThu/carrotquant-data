@@ -47,6 +47,8 @@ def test_rebase_path_edge_cases(tmp_path):
 
 
 def test_offline_config_unwrap_flat_fields_and_apply_root(tmp_path):
+    from cq.data.config.models import GlobalConfig
+
     # 非字典输入直接透传给 Pydantic 抛 ValidationError
     with pytest.raises(Exception):
         OfflineConfig.model_validate(["not-a-dict"])
@@ -57,7 +59,6 @@ def test_offline_config_unwrap_flat_fields_and_apply_root(tmp_path):
             "storage": {"dir": "custom_data"},
             "logs": {"dir": "custom_logs", "level": "debug", "max_size_mb": 20, "retention_days": None},
             "plugins": ["my_pkg.plugin", "plugins/local_drv.py"],
-            "mounts": ["ext_mount"],
         }
     )
     assert cfg.root == "."
@@ -70,10 +71,12 @@ def test_offline_config_unwrap_flat_fields_and_apply_root(tmp_path):
     # apply_root(".") 保持原样
     assert cfg.apply_root(".").storage.dir == "custom_data"
 
-    # apply_root(tmp_path) 仅对脚本路径插件/mounts/storage/logs 做相对路径归位，包名保持不变
+    # apply_root(tmp_path) 仅对脚本路径插件/storage/logs 做相对路径归位，包名保持不变
     cfg.apply_root(tmp_path)
     assert Path(cfg.storage.dir) == tmp_path / "custom_data"
     assert Path(cfg.logs.dir) == tmp_path / "custom_logs"
-    assert Path(cfg.mounts[0]) == tmp_path / "ext_mount"
+
+    gcfg = GlobalConfig.model_validate({"root": str(tmp_path), "mounts": ["ext_mount"]})
+    assert Path(gcfg.mounts[0]) == tmp_path / "ext_mount"
     assert cfg.plugins[0] == "my_pkg.plugin"
     assert Path(cfg.plugins[1]) == tmp_path / "plugins/local_drv.py"

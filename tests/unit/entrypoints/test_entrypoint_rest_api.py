@@ -269,7 +269,7 @@ def test_list_tables_detailed_known_tables():
     assert "ashare.inst_trade.eastmoney" in table_ids
 
 
-def test_log_broadcaster_and_stream(tmp_path):
+def test_log_broadcaster_and_stream(tmp_path, monkeypatch):
     """验证 LogBroadcaster、REST /api/v1/logs 与 SSE /api/v1/logs/stream"""
     from cq.data.logger import log_broadcaster, log_manager
     from fastapi.responses import StreamingResponse
@@ -327,6 +327,25 @@ def test_log_broadcaster_and_stream(tmp_path):
         assert "Unit test broadcast message" in response.text
 
 
+    from cq.data.service.data_writer import DataWriter
+
+    monkeypatch.setattr("cq.data.config.settings.mounts", [str(tmp_path)])
+    writer = DataWriter(data_dir=tmp_path)
+    writer.write(
+        "ashare.kline.1d.raw.baostock",
+        pl.DataFrame({"symbol": ["sh.600000"], "timestamp": [1704067200000], "close": [10.0]}),
+        category="timeseries",
+        formats=["parquet"],
+        mode="overwrite",
+    )
+    writer.write(
+        "ashare.concept.eastmoney",
+        pl.DataFrame({"board_code": ["BK01"], "board_name": ["银行"], "symbol": ["sh.600000"], "stock_name": ["浦发银行"]}),
+        category="fields",
+        formats=["parquet"],
+        mode="overwrite",
+    )
+
     resp_query = client.get("/api/v1/tables/ashare.kline.1d.raw.baostock/data", params={"symbols": "sh.600000", "page_size": 10})
     assert resp_query.status_code == 200
 
@@ -357,7 +376,7 @@ def test_timeseries_kline_with_dynamic_adj(tmp_path, monkeypatch):
     from cq.data.service.data_writer import DataWriter
 
     monkeypatch.setattr("cq.data.config.settings.data_dir", str(tmp_path))
-    monkeypatch.setattr("cq.data.config.settings.mounts", [])
+    monkeypatch.setattr("cq.data.config.settings.mounts", [str(tmp_path)])
     writer = DataWriter(data_dir=tmp_path)
 
     writer.write(
@@ -424,7 +443,7 @@ def test_fields_concept_with_filter_and_column_projection(tmp_path, monkeypatch)
     from cq.data.service.data_writer import DataWriter
 
     monkeypatch.setattr("cq.data.config.settings.data_dir", str(tmp_path))
-    monkeypatch.setattr("cq.data.config.settings.mounts", [])
+    monkeypatch.setattr("cq.data.config.settings.mounts", [str(tmp_path)])
     writer = DataWriter(data_dir=tmp_path)
     writer.write(
         "ashare.concept.eastmoney",
@@ -477,7 +496,7 @@ def test_timeseries_custom_imported_table(tmp_path, monkeypatch):
     from cq.data.service.data_writer import DataWriter
 
     monkeypatch.setattr("cq.data.config.settings.data_dir", str(tmp_path))
-    monkeypatch.setattr("cq.data.config.settings.mounts", [])
+    monkeypatch.setattr("cq.data.config.settings.mounts", [str(tmp_path)])
     DataWriter(data_dir=tmp_path).write(
         "crypto_custom_alias",
         pl.DataFrame({
@@ -509,7 +528,7 @@ def test_modality_endpoints_error_and_mismatch_branches(tmp_path, monkeypatch):
     from cq.data.service.data_writer import DataWriter
 
     monkeypatch.setattr("cq.data.config.settings.data_dir", str(tmp_path))
-    monkeypatch.setattr("cq.data.config.settings.mounts", [])
+    monkeypatch.setattr("cq.data.config.settings.mounts", [str(tmp_path)])
     writer = DataWriter(data_dir=tmp_path)
     writer.write(
         "aindex.kline.1d.raw.baostock",
@@ -675,7 +694,7 @@ def test_api_parameter_and_filter_edge_branches(tmp_path, monkeypatch):
     from cq.data.service.data_writer import DataWriter
 
     monkeypatch.setattr("cq.data.config.settings.data_dir", str(tmp_path))
-    monkeypatch.setattr("cq.data.config.settings.mounts", [])
+    monkeypatch.setattr("cq.data.config.settings.mounts", [str(tmp_path)])
     writer = DataWriter(data_dir=tmp_path)
 
     # 1. apply_column_projection(df, None) 直接透传
