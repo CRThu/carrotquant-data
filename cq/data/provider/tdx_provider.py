@@ -17,7 +17,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
@@ -38,12 +37,12 @@ from cq.data.provider.tdx_utils import (
     fetch_stock_list_online,
     _empty_kline_df,
 )
-from cq.data.utils.time_utils import ts_to_str
 
 
 @register_provider(
     "tdx",
     name="通达信",
+    timezone="Asia/Shanghai",
     description="通达信本地 vipdoc 与在线 TCP 多周期行情数据源",
 )
 @register_table("ashare.kline.1d.raw", category="timeseries", market="ashare", domain="kline", freq="1d", adj="raw", name="A股日线 (不复权)", description="本地 vipdoc 或在线日线数据")
@@ -153,14 +152,7 @@ class TDXProvider(BaseProvider):
         if table_id not in self.get_supported_tables():
             raise ValueError(f"Table '{table_id}' is not supported by TDXProvider.")
 
-        if isinstance(start_date, int):
-            start_date = ts_to_str(start_date)
-        if isinstance(end_date, int):
-            end_date = ts_to_str(end_date)
-        if not start_date:
-            start_date = "1970-01-01"
-        if not end_date:
-            end_date = datetime.now().strftime("%Y-%m-%d")
+        start_date, end_date = self._normalize_fetch_dates(table_id, start_date, end_date)
 
         attrs = ProviderManager.get_table_attrs(table_id)
         freq = attrs.get("freq", "1d")
@@ -185,16 +177,17 @@ class TDXProvider(BaseProvider):
         )
         if df.is_empty():
             return _empty_kline_df()
+        tz = self.get_table_timezone(table_id)
         is_minute = freq in ("5m", "1m")
         if is_minute:
             result = DataCleaner.standardize(
                 df, "datetime", time_fmt="%Y-%m-%d %H:%M",
-                source_tz="Asia/Shanghai", display_tz="Asia/Shanghai",
+                source_tz=tz, display_tz=tz,
             )
         else:
             result = DataCleaner.standardize(
                 df, "date", time_fmt="%Y-%m-%d",
-                source_tz="Asia/Shanghai", display_tz="Asia/Shanghai",
+                source_tz=tz, display_tz=tz,
                 time_shift_hours=15,
             )
         if "volume" in result.columns and result.schema["volume"] == pl.Int64:
@@ -211,6 +204,7 @@ class TDXProvider(BaseProvider):
         if not records:
             return _empty_kline_df()
 
+        tz = self.get_table_timezone(table_id)
         if freq == '1d':
             df = pl.DataFrame(records, schema={
                 "date": pl.String,
@@ -224,7 +218,7 @@ class TDXProvider(BaseProvider):
             )
             return DataCleaner.standardize(
                 df, "date", time_fmt="%Y-%m-%d",
-                source_tz="Asia/Shanghai", display_tz="Asia/Shanghai",
+                source_tz=tz, display_tz=tz,
                 time_shift_hours=15,
             )
         else:
@@ -240,5 +234,5 @@ class TDXProvider(BaseProvider):
             )
             return DataCleaner.standardize(
                 df, "datetime", time_fmt="%Y-%m-%d %H:%M:%S",
-                source_tz="Asia/Shanghai", display_tz="Asia/Shanghai",
+                source_tz=tz, display_tz=tz,
             )

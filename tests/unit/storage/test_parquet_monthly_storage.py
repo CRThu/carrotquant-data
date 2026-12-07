@@ -5,7 +5,7 @@ import polars as pl
 import pytest
 
 from cq.data.storage.parquet_storage import ParquetStorage
-from cq.data.service.data_reader import DataReader
+from cq.data.service.reader import DataReader
 from cq.data.service.metadata_manager import MetadataManager
 
 
@@ -150,7 +150,6 @@ def test_parquet_daily_storage_and_data_reader(temp_data_dir):
         data_dir=str(temp_data_dir), format_suffix=True,
         category="timeseries",
         partition="day",
-        tz="Asia/Shanghai",
         compression_level=7,
     )
 
@@ -169,9 +168,9 @@ def test_parquet_daily_storage_and_data_reader(temp_data_dir):
     assert day26_staging.exists()
     assert day27_staging.exists()
 
-    # 仅存在 .staging 且无正式 data.parquet 与 metadata.json 时，DataReader 应干净返回空表
+    # 仅存在 .staging 且无正式 data.parquet 与 metadata.json 时，显式传 tz="UTC" 应干净返回空表
     reader = DataReader(data_dir=str(temp_data_dir))
-    assert reader.read_series(table_id).is_empty()
+    assert reader.read_series(table_id, tz="UTC").is_empty()
 
     # 仅归档 26 日，27 日 .staging 保持不变
     storage.finalize(table_id, mode="append", staging_filter=lambda sd: sd.parent.name == "day=26")
@@ -182,8 +181,8 @@ def test_parquet_daily_storage_and_data_reader(temp_data_dir):
     assert day27_staging.exists()
     assert not day27_file.exists()
 
-    # day=26 已归档 + day=27/.staging 共存且无 metadata.json 时，DataReader 只读取正式分区而不污染 .staging
-    partial_df = reader.read_series(table_id)
+    # day=26 已归档 + day=27/.staging 共存且无 metadata.json 时，显式传 tz="UTC" 只读取正式分区而不污染 .staging
+    partial_df = reader.read_series(table_id, tz="UTC")
     assert len(partial_df) == 2
     assert partial_df["symbol"].to_list() == ["sh.600000", "sz.000001"]
     assert storage.get_total_rows(table_id) == 2
@@ -208,6 +207,7 @@ def test_parquet_daily_storage_and_data_reader(temp_data_dir):
         "format": "parquet",
         "partition": "day",
         "layout": "hive",
+        "timezone": "UTC",
         "schema": {"symbol": "String", "timestamp": "Int64", "price": "Float64"},
         "statistics": {},
     })
@@ -240,17 +240,16 @@ def test_parquet_daily_timezone_boundary_and_dot_ancestor(temp_data_dir):
         data_dir=str(ancestor_root),
         category="timeseries",
         partition="day",
-        tz="Asia/Shanghai",
         format_suffix=True,
     )
     table_id = "test.tz.day"
-    # 2026-11-26 17:30:00 UTC == 2026-11-27 01:30:00+08:00 (必须归入 day=27)
+    # 物理分区统一由 UTC 0 timestamp 派生：2026-11-26 17:30:00 UTC 必须归入 day=26
     ts_utc_prev = int(datetime(2026, 11, 26, 17, 30, 0, tzinfo=ZoneInfo("UTC")).timestamp() * 1000)
     df = pl.DataFrame({"symbol": ["sh.600000"], "timestamp": [ts_utc_prev], "price": [12.3]})
     storage.write_series(table_id, df)
     storage.finalize(table_id, mode="append")
 
-    expected_file = ancestor_root / f"{table_id}.parquet" / "year=2026" / "month=11" / "day=27" / "data.parquet"
+    expected_file = ancestor_root / f"{table_id}.parquet" / "year=2026" / "month=11" / "day=26" / "data.parquet"
     assert expected_file.is_file()
     assert storage.get_total_rows(table_id) == 1
     assert storage.get_all_symbols(table_id) == ["sh.600000"]
@@ -274,7 +273,6 @@ def test_parquet_monthly_event_with_dedup_keys(temp_data_dir):
         data_dir=str(temp_data_dir), format_suffix=True,
         category="event",
         partition="month",
-        tz="Asia/Shanghai",
     )
 
     df_d1 = pl.DataFrame({

@@ -40,9 +40,9 @@ carrotquant-data/
 │   │   └── server.py                 # LivingWSServer 纯 WebSocket 网关 + Token 握手鉴权
 │   ├── logger/                       # 统一日志子系统 (get_logger, LogManager, Queue-Drain, LogBroadcaster, archive/)
 │   ├── provider/                     # 离线数据源驱动 (Baostock, EastMoney, TDX, StockDB, DataCleaner, ProviderManager)
-│   ├── service/                      # 离线业务层 (SyncManager, SyncRunner, TableWriteLock, OfflineContext, modality, DataReader, MetadataReader, DataWriter, DataAdjuster, TaskPlanner, MetadataManager)
+│   ├── service/                      # 离线业务层 (SyncManager, SyncRunner, TableWriteLock, OfflineContext, query, DataReader, MetadataReader, DataWriter, DataAdjuster, TaskPlanner, MetadataManager)
 │   ├── storage/                      # 持久化层 (ParquetStorage, CSVStorage, StorageFactory, DataMerger, resolver.py, metadata.py)
-│   └── utils/                        # 工具 (time_utils.py)
+│   └── utils/                        # 工具 (time_utils.py, memory.py)
 ├── web/                              # React Web 金融终端 (src/, e2e/, package.json)
 ├── tests/                            # 与源码 1:1 镜像 (conftest.py, fixtures/, unit/, integration/)
 ├── docs/                             # Wiki 文档 (config, cli, sdk, rest_api, schema, web, living)
@@ -64,6 +64,7 @@ carrotquant-data/
 3. `storage.finalize()`：Polars Lazy 流式去重、排序与原子替换（异常由 `cleanup()` 回滚）。
 4. `MetadataManager.save()` 原子更新 `metadata.json`（`.tmp` -> `os.replace` -> `fsync`）。
 - **增量分区继承**：增量同步严格继承既有物理布局（`year=*` 或 `year=*/month=*`），严禁篡改既有分区。
+- **物理分区统一 UTC 0 与 `timestamp` 唯一计算契约**：`timestamp`（`Int64`, UTC 0 毫秒）是解析、Hive 物理分区（`year=`/`month=`/`day=`）、去重、排序、过滤与矩阵索引的唯一事实来源（SSOT）；`datetime`（`String`）仅作人类可读展示与调试用途，核心业务逻辑严禁读取、解析或依赖 `datetime`（严禁额外落盘 `date`/`time`/`trade_date` 等冗余时间列）。通用时间工具默认 `"UTC"`，表级市场时区绑定在 `metadata.json["timezone"]`（缺失且未显式传 `tz` 时严格抛错，零隐式回退），用于查询日期解析、日界复权对齐（支持 DST）、调度门控与 `datetime` 展示列。
 - **`metadata.json` 权威性**：`provider: null` 表示静态/外部表，不参与 `sync`；`mounts` 只读挂载目录严格要求存在 `metadata.json`；同数据目录下禁止重复 `(table_id, format)`。
 
 ### 3.3 StockDB 物理铁律
@@ -74,8 +75,8 @@ carrotquant-data/
 
 ### 3.4 Living 实时服务不变量
 - 版本号单点引用 `from cq.data import __version__`，严禁独立维护。
-- 非交易时段由 `TradeCalendarService` 门控休眠，零网络请求。
-- `streams` 盘中写入 `year=YYYY/month=MM/day=DD/.staging/*.parquet`，盘后归档为 `data.parquet`。
+- 非交易时段由 `TradeCalendarService` 门控休眠，零网络请求；`sync()` 采用区间覆盖合并（保留历史区间交易日、覆盖刷新当前区间），避免跨年丢失上年末交易日。
+- `streams` 盘中写入 `year=YYYY/month=MM/day=DD/.staging/*.parquet`，盘后归档为 `data.parquet`；`events`/`timeseries` 统一只落盘 `timestamp` + `datetime`（与离线 Schema 一致）。
 
 ---
 

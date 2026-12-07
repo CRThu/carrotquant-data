@@ -32,8 +32,8 @@ _TENCENT_URL = "https://qt.gtimg.cn/q="
 def build_time_fields_from_compact(
     compact_dt: str,
     tz: ZoneInfo = SH_TZ,
-) -> Tuple[int, str, str, str]:
-    """解析腾讯紧凑时间戳 'YYYYMMDDHHMMSS' 为标准四时间字段。"""
+) -> Tuple[int, str]:
+    """解析腾讯紧凑时间戳 'YYYYMMDDHHMMSS' 为标准时间字段 (timestamp, datetime)。"""
     clean = compact_dt.strip()
     if len(clean) >= 14 and clean[:14].isdigit():
         try:
@@ -148,7 +148,7 @@ class TencentAShareProvider(_TencentBaseProvider[AShareSnapshotFrame]):
                 if ap > 0 or av > 0:
                     asks.append((ap, av))
 
-        ts_ms, dt_str, date_str, time_str = build_time_fields_from_compact(
+        ts_ms, dt_str = build_time_fields_from_compact(
             parts[30] if len(parts) > 30 else ""
         )
 
@@ -156,8 +156,6 @@ class TencentAShareProvider(_TencentBaseProvider[AShareSnapshotFrame]):
             symbol=symbol,
             timestamp=ts_ms,
             datetime=dt_str,
-            date=date_str,
-            time=time_str,
             price=price,
             open=open_px,
             high=high_px,
@@ -180,15 +178,13 @@ class TencentIndexProvider(_TencentBaseProvider[AIndexSnapshotFrame]):
 
     def _parse_parts(self, symbol: str, parts: List[str]) -> Optional[AIndexSnapshotFrame]:
         price = safe_float(parts[3])
-        ts_ms, dt_str, date_str, time_str = build_time_fields_from_compact(
+        ts_ms, dt_str = build_time_fields_from_compact(
             parts[30] if len(parts) > 30 else ""
         )
         return AIndexSnapshotFrame(
             symbol=symbol,
             timestamp=ts_ms,
             datetime=dt_str,
-            date=date_str,
-            time=time_str,
             price=price,
             open=safe_float(parts[5]),
             high=safe_float(parts[33]),

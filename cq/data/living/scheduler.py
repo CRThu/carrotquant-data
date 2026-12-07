@@ -58,6 +58,7 @@ class DailyRunner:
         on_new_day: Optional[Callable[[str], None]] = None,
         startup_fn: Optional[Callable[[], Awaitable[Any]]] = None,
         max_sleep_seconds: float = 60.0,
+        tz_name: Optional[str] = None,
     ) -> None:
         self.name = name
         self.calendar = calendar
@@ -73,8 +74,10 @@ class DailyRunner:
         self._startup_fn = startup_fn
         self._max_sleep_seconds = max(0.05, float(max_sleep_seconds))
 
-        cal_cfg = getattr(calendar, "config", None)
-        self._tz_name = getattr(cal_cfg, "timezone", "Asia/Shanghai")
+        resolved_tz = tz_name if tz_name is not None else calendar.config.timezone
+        if not resolved_tz:
+            raise ValueError("DailyRunner 的交易日历缺失 timezone 配置")
+        self._tz_name = resolved_tz
         self._tz = ZoneInfo(self._tz_name)
         self._last_attempt_mono: Optional[float] = None
         self._last_seen_day: Optional[str] = None

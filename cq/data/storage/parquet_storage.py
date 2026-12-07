@@ -41,7 +41,6 @@ class ParquetStorage(StorageManager):
         category: str = "timeseries",
         partition: str = None,
         layout: str = "hive",
-        tz: Optional[str] = None,
         compression_level: Optional[int] = None,
         format_suffix: Optional[bool] = False,
     ):
@@ -62,7 +61,6 @@ class ParquetStorage(StorageManager):
         self.data_dir = Path(data_dir)
         self._partition = partition
         self._layout = layout
-        self._tz = tz
         self._compression_level = compression_level
         self.format_suffix = format_suffix
         self._lock = threading.Lock()
@@ -191,7 +189,6 @@ class ParquetStorage(StorageManager):
                 self._table_key(table_id),
                 df,
                 partition=self._partition,
-                tz=self._tz,
                 dedup_ts_cols=True,
             )
 
@@ -208,7 +205,6 @@ class ParquetStorage(StorageManager):
                 self._table_key(table_id),
                 df,
                 partition=self._partition,
-                tz=self._tz,
                 dedup_ts_cols=False,
             )
 

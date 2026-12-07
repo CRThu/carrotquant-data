@@ -51,6 +51,7 @@ class ScheduledTableRunner:
         on_status: Optional[ScheduledStatusListener] = None,
         storage: Optional[Any] = None,
         symbol_pool: Optional[Any] = None,
+        tz_name: Optional[str] = None,
     ) -> None:
         if kind not in SCHEDULED_CATEGORIES:
             raise ValueError(
@@ -63,8 +64,10 @@ class ScheduledTableRunner:
         self.invalidate_on_new_day = kind in ("events", "timeseries")
         self.calendar = calendar
         self.cache = cache
-        cal_cfg = getattr(calendar, "config", None)
-        self._tz_name = getattr(cal_cfg, "timezone", "Asia/Shanghai")
+        resolved_tz = tz_name if tz_name is not None else calendar.config.timezone
+        if not resolved_tz:
+            raise ValueError(f"ScheduledTableRunner({config.table}) 的交易日历缺失 timezone 配置")
+        self._tz_name = resolved_tz
         self._tz = ZoneInfo(self._tz_name)
         self._source_factory = source_factory
         self._context = context
@@ -121,6 +124,7 @@ class ScheduledTableRunner:
                 context=self._context,
                 symbol_pool=self._symbol_pool,
             )
+            src.set_timezone(self._tz_name)
             sources.append(src)
         self._sources = sources
 
@@ -236,7 +240,13 @@ class ScheduledTableRunner:
                 require_cutoff_when_empty=self.invalidate_on_new_day,
             ):
                 # 昨日补偿已落盘且今日尚未到触发窗口（或今日已完成），不提前请求外部源
-                return bool(self._updated_at and self._updated_at[:10] == today_str)
+                if not self._updated_at:
+                    return False
+                try:
+                    updated_local = datetime.fromisoformat(self._updated_at).astimezone(self._tz).strftime("%Y-%m-%d")
+                    return updated_local == today_str
+                except ValueError:
+                    return self._updated_at[:10] == today_str
 
         if not self._sources:
             self.open()

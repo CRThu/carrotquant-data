@@ -9,11 +9,10 @@ Living events & fields 真实网络集成测试（需显式指定 `-m network` �
 
 from __future__ import annotations
 
-import asyncio
-
 import pytest
 
-from cq.data.living.config.models import SourceItemConfig
+from cq.data.living.config.models import LivingConfig, SourceItemConfig
+from cq.data.living.context import LivingContext
 from cq.data.living.events import EventSourceRegistry
 from cq.data.living.fields import FieldSourceRegistry
 
@@ -38,10 +37,13 @@ async def test_living_eastmoney_events_network():
 
 @pytest.mark.asyncio
 async def test_living_eastmoney_field_respects_stop_event_network():
-    concept = FieldSourceRegistry.create(SourceItemConfig(name="eastmoney"), table="ashare.concept")
-    stop_event = asyncio.Event()
-    stop_event.set()
-    concept.bind_stop_event(stop_event)
+    ctx = LivingContext(config=LivingConfig())
+    ctx.stop_event.set()
+    concept = FieldSourceRegistry.create(
+        SourceItemConfig(name="eastmoney"),
+        table="ashare.concept",
+        context=ctx,
+    )
 
     with pytest.raises(InterruptedError):
         await concept.fetch("ashare.concept", "2026-06-18")

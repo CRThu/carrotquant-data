@@ -415,7 +415,9 @@ class LivingRuntime:
             stream_storage: Optional[StreamStorage] = None
             if resolved_storage_enabled:
                 cal_cfg = self.config.get_calendar(stream.calendar)
-                tz_name = cal_cfg.timezone if cal_cfg is not None else "Asia/Shanghai"
+                if cal_cfg is None:
+                    raise ValueError(f"流 '{stream.table}' 引用的交易日历 '{stream.calendar}' 未在配置中定义")
+                tz_name = cal_cfg.timezone
                 stream_attrs = _merge_attrs(LivingProviderRegistry, stream.table, stream.attrs)
                 stream_storage = StreamStorage(
                     stream.table,
@@ -453,6 +455,10 @@ class LivingRuntime:
         ):
             for cfg in items:
                 cal_service = self._get_or_create_calendar(cfg.calendar)
+                cal_cfg = self.config.get_calendar(cfg.calendar)
+                if cal_cfg is None:
+                    raise ValueError(f"表 '{cfg.table}' 引用的交易日历 '{cfg.calendar}' 未在配置中定义")
+                tz_name = cal_cfg.timezone
                 symbol_pool = self._get_or_create_symbol_pool(cfg.symbols) if cfg.symbols else None
                 scheduled_runner = ScheduledTableRunner(
                     config=cfg,
@@ -465,6 +471,7 @@ class LivingRuntime:
                     on_status=self._dispatch_scheduled_status,
                     storage=self._scheduled_storage,
                     symbol_pool=symbol_pool,
+                    tz_name=tz_name,
                 )
                 self.scheduled_runners[cfg.table] = scheduled_runner
                 self.scheduler.add_job(
@@ -481,6 +488,7 @@ class LivingRuntime:
                         on_new_day=scheduled_runner.invalidate_if_new_day,
                         startup_fn=scheduled_runner.seed_prev_day if kind == "events" else None,
                         max_sleep_seconds=self._max_idle_sleep_seconds,
+                        tz_name=tz_name,
                     )
                 )
 
@@ -501,6 +509,7 @@ class LivingRuntime:
                     trading_days_only=False,
                     require_cutoff_when_empty=False,
                     max_sleep_seconds=self._max_idle_sleep_seconds,
+                    tz_name=cal_cfg.timezone,
                 )
             )
 
@@ -508,7 +517,9 @@ class LivingRuntime:
             sym_cfg = self.config.get_symbols(pool_name)
             if sym_cfg is None or sym_cfg.update_at is None:
                 continue
-            pool_cal = self._pick_calendar_for_pool(pool_name)
+            pool_cal = self._get_or_create_calendar(sym_cfg.calendar)
+            cal_cfg = self.config.get_calendar(sym_cfg.calendar)
+            tz_name = sym_cfg.timezone or (cal_cfg.timezone if cal_cfg is not None else None)
             self.scheduler.add_job(
                 DailyRunner(
                     name=f"symbols-{pool_name}",
@@ -520,15 +531,9 @@ class LivingRuntime:
                     trading_days_only=True,
                     require_cutoff_when_empty=False,
                     max_sleep_seconds=self._max_idle_sleep_seconds,
+                    tz_name=tz_name,
                 )
             )
-
-    def _pick_calendar_for_pool(self, pool_name: str) -> TradeCalendarService:
-        """为标的池匹配引用它的流/表日历；兜底取首个可用日历。"""
-        for item in (*self.config.streams, *self.config.events, *self.config.fields, *self.config.timeseries):
-            if item.symbols == pool_name and item.calendar in self._calendars:
-                return self._calendars[item.calendar]
-        return next(iter(self._calendars.values()))
 
     def _create_archive_job(
         self,
@@ -550,6 +555,7 @@ class LivingRuntime:
             trading_days_only=True,
             require_cutoff_when_empty=True,
             max_sleep_seconds=self._max_idle_sleep_seconds,
+            tz_name=tz_name,
         )
 
     @staticmethod

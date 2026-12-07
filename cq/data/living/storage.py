@@ -4,8 +4,8 @@ cq/data/living/storage.py
 Living 实时数据二级 Parquet 存储模块（复用离线 ParquetStorage / MetadataManager）。
 - StreamStorage: 盘中按 (symbol, timestamp) 轻量去重缓冲，按 flush.chunk 写入
   year=YYYY/month=MM/day=DD/.staging，盘后按 flush.archive 及启动自愈时原子归档为 data.parquet；
-- ScheduledStorage: events 每日以月度 Hive 分区 (year=YYYY/month=MM/data.parquet) 按 trade_date
-  幂等覆盖落盘；fields 每日以平铺文件 (data.parquet) 全量覆盖最新截面。
+- ScheduledStorage: events 每日以月度 Hive 分区 (year=YYYY/month=MM/data.parquet) 按 timestamp
+  幂等覆盖落盘（落盘前剥离 trade_date，统一 timestamp + datetime）；fields 每日以平铺文件 (data.parquet) 全量覆盖最新截面。
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from cq.data.storage.metadata import (
     save_metadata,
 )
 from cq.data.storage.parquet_storage import ParquetStorage
-from cq.data.utils.time_utils import ts_to_iso
+from cq.data.utils.time_utils import align_to_day_end, local_day_to_utc_ymds, parse_date_to_ts, ts_to_iso
 
 SCHEDULED_CATEGORIES = frozenset({"events", "fields", "timeseries"})
 
@@ -49,7 +49,7 @@ class StreamStorage:
         table: str,
         storage_dir: str | Path,
         *,
-        timezone: str = "Asia/Shanghai",
+        timezone: str,
         compression_level: int = 7,
         attrs: Optional[Dict[str, Any]] = None,
     ) -> None:
@@ -61,7 +61,6 @@ class StreamStorage:
             data_dir=str(self.data_dir),
             category="timeseries",
             partition="day",
-            tz=timezone,
             compression_level=compression_level,
             format_suffix=False,
         )
@@ -104,6 +103,15 @@ class StreamStorage:
         with self._lock:
             return len(self._buffer)
 
+    def _utc_day_dirs_for_trade_date(self, target_date: str) -> List[Path]:
+        """将市场本地交易日映射到对应 UTC 0 的物理日目录列表（同日 1 个，跨 UTC 零点 2 个）。"""
+        ymds = local_day_to_utc_ymds(target_date, source_tz=self.tz_name)
+        table_dir = self.data_dir / self.table
+        return [
+            table_dir / f"year={y}" / f"month={m:02d}" / f"day={d:02d}"
+            for y, m, d in ymds
+        ]
+
     def has_staged_data(self, target_date: Optional[str] = None) -> bool:
         """检查磁盘上是否存在尚未归档的 .staging 分片。"""
         table_dir = self.data_dir / self.table
@@ -111,15 +119,11 @@ class StreamStorage:
             return False
 
         if target_date is not None:
-            dt = datetime.strptime(target_date[:10], "%Y-%m-%d")
-            stage_dir = (
-                table_dir
-                / f"year={dt.year}"
-                / f"month={dt.month:02d}"
-                / f"day={dt.day:02d}"
-                / ".staging"
-            )
-            return stage_dir.is_dir() and any(stage_dir.glob("*.parquet"))
+            for day_dir in self._utc_day_dirs_for_trade_date(target_date):
+                stage_dir = day_dir / ".staging"
+                if stage_dir.is_dir() and any(stage_dir.glob("*.parquet")):
+                    return True
+            return False
 
         return any(sd.is_dir() and any(sd.glob("*.parquet")) for sd in table_dir.glob("**/.staging"))
 
@@ -154,15 +158,8 @@ class StreamStorage:
     def _build_staging_filter(self, target_date: Optional[str]) -> Optional[Callable[[Path], bool]]:
         if target_date is None:
             return None
-        dt = datetime.strptime(target_date[:10], "%Y-%m-%d")
-        expected_parent = (
-            self.data_dir
-            / self.table
-            / f"year={dt.year}"
-            / f"month={dt.month:02d}"
-            / f"day={dt.day:02d}"
-        )
-        return lambda sd: sd.parent == expected_parent
+        expected_parents = set(self._utc_day_dirs_for_trade_date(target_date))
+        return lambda sd: sd.parent in expected_parents
 
     def _archive_sync(self, staging_filter: Optional[Callable[[Path], bool]]) -> None:
         self._storage.finalize(self.table, mode="append", staging_filter=staging_filter)
@@ -213,7 +210,7 @@ class StreamStorage:
 class ScheduledStorage:
     """
     定时表（events / fields）Parquet 存储适配器：
-    - events: 按 year=YYYY/month=MM/data.parquet 月度 Hive 分区并以 trade_date 幂等覆盖累积历史；
+    - events: 按 year=YYYY/month=MM/data.parquet 月度 Hive 分区并以 timestamp 幂等覆盖累积历史（不落盘 trade_date）；
     - fields: 不设时间分区，直接平铺覆盖写入 {table}/data.parquet，仅保留最新全量截面。
     """
 
@@ -221,12 +218,12 @@ class ScheduledStorage:
         self,
         storage_dir: str | Path,
         *,
-        timezone: str = "Asia/Shanghai",
+        timezone: Optional[str] = None,
         compression_level: int = 7,
         table_attrs: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> None:
         self.data_dir = Path(storage_dir)
-        self.tz_name = timezone
+        self.tz_name: Optional[str] = timezone
         self._compression_level = compression_level
         self._table_attrs: Dict[str, Dict[str, Any]] = {
             k: dict(v) for k, v in (table_attrs or {}).items() if v
@@ -254,7 +251,6 @@ class ScheduledStorage:
                 category=category,
                 partition=resolved_partition,
                 layout=layout,
-                tz=tz_name,
                 compression_level=self._compression_level,
                 format_suffix=False,
             )
@@ -276,10 +272,9 @@ class ScheduledStorage:
             board_keys = [c for c in ("board_code", "symbol") if c in col_set]
             if board_keys:
                 return board_keys
-        if {"trade_date", "symbol"} <= col_set:
-            return ["trade_date", "symbol"]
-        if "trade_date" in col_set:
-            return ["trade_date"]
+        ts_keys = [c for c in ("timestamp", "symbol") if c in col_set]
+        if ts_keys:
+            return ts_keys
         return None
 
     def _finalize_and_cleanup(
@@ -332,9 +327,7 @@ class ScheduledStorage:
             if not trade_date:
                 trade_date = datetime.now(ZoneInfo(tz_name)).strftime("%Y-%m-%d")
 
-            if "trade_date" not in df.columns:
-                df = df.with_columns(pl.lit(trade_date).alias("trade_date"))
-            elif df["trade_date"].null_count() > 0:
+            if "trade_date" in df.columns and df["trade_date"].null_count() > 0:
                 df = df.with_columns(pl.col("trade_date").cast(pl.String).fill_null(trade_date))
 
             if "timestamp" not in df.columns:
@@ -358,13 +351,16 @@ class ScheduledStorage:
                         return_dtype=pl.String,
                     ).alias("datetime")
                 )
+            # 统一与离线表 Schema 对齐：生成 timestamp + datetime 后剥离原始 trade_date 列
+            if "trade_date" in df.columns:
+                df = df.drop("trade_date")
             if result.overwrite:
                 mode = "overwrite"
                 dedup_keys = None
                 partition = "none"
             else:
                 mode = "append"
-                dedup_keys = ["symbol", "timestamp"] if kind == "timeseries" else ["trade_date"]
+                dedup_keys = ["symbol", "timestamp"] if kind == "timeseries" else ["timestamp"]
 
         sort_keys = self._resolve_sort_keys(df.columns, kind)
         storage = self._get_storage(tz_name, category=kind, partition=partition)
@@ -420,12 +416,15 @@ class ScheduledStorage:
             raise ValueError(f"kind 必须是 'events'、'fields' 或 'timeseries'，收到: {kind!r}")
         if not result.rows:
             return 0
+        target_tz = tz_name or self.tz_name
+        if not target_tz:
+            raise ValueError("tz_name is required when ScheduledStorage has no default timezone")
         count = await asyncio.to_thread(
             self._save_sync,
             table,
             result,
             kind=kind,
-            tz_name=tz_name or self.tz_name,
+            tz_name=target_tz,
         )
         layout_desc = (
             "平铺覆盖 Parquet"
@@ -456,6 +455,8 @@ class ScheduledStorage:
             return False
 
         target_tz = tz_name or self.tz_name
+        if not target_tz:
+            raise ValueError("tz_name is required when ScheduledStorage has no default timezone")
         has_flat_staging = any((table_dir / ".staging").glob("*.parquet"))
         partition = "none" if (kind == "fields" or has_flat_staging) else None
         storage = self._get_storage(target_tz, category=kind, partition=partition)
@@ -483,7 +484,7 @@ class ScheduledStorage:
                 cols = pl.scan_parquet(staging_files[0]).collect_schema().names()
                 sort_keys = self._resolve_sort_keys(cols, kind)
                 mode = "overwrite" if has_flat_staging else "append"
-                dedup_keys = None if has_flat_staging else (["symbol", "timestamp"] if kind == "timeseries" else ["trade_date"])
+                dedup_keys = None if has_flat_staging else (["symbol", "timestamp"] if kind == "timeseries" else ["timestamp"])
                 storage.finalize(
                     table,
                     mode=mode,
@@ -554,22 +555,33 @@ class ScheduledStorage:
             if synced_td >= td:
                 return True
 
+        tz_name = (meta.get("timezone") if isinstance(meta, dict) else None) or self.tz_name or "UTC"
         table_dir = self.data_dir / table
         flat_file = table_dir / "data.parquet"
         if flat_file.is_file():
-            data_file = flat_file
+            candidate_files = [flat_file]
         else:
-            year, month = td[:4], td[5:7]
-            data_file = table_dir / f"year={year}" / f"month={month}" / "data.parquet"
-        if not data_file.is_file():
+            ym_pairs = list(dict.fromkeys((y, m) for y, m, _ in local_day_to_utc_ymds(td, source_tz=tz_name)))
+            candidate_files = [
+                p
+                for y, m in ym_pairs
+                if (p := table_dir / f"year={y}" / f"month={m:02d}" / "data.parquet").is_file()
+            ]
+        if not candidate_files:
             return False
 
         try:
-            lf = pl.scan_parquet(data_file)
-            if "trade_date" not in lf.collect_schema().names():
-                return False
-            matched = lf.filter(pl.col("trade_date").cast(pl.String) == td).limit(1).collect()
-            return not matched.is_empty()
+            start_ts = parse_date_to_ts(td, source_tz=tz_name)
+            end_ts = align_to_day_end(start_ts, display_tz=tz_name)
+            for data_file in candidate_files:
+                lf = pl.scan_parquet(data_file)
+                schema_names = set(lf.collect_schema().names())
+                if "timestamp" not in schema_names:
+                    continue
+                matched = lf.filter(pl.col("timestamp").is_between(start_ts, end_ts)).limit(1).collect()
+                if not matched.is_empty():
+                    return True
+            return False
         except Exception as exc:
             logger.warning(f"[Living:Storage:{table}] 检查 events 交易日 {td} 归档失败: {exc}")
             return False

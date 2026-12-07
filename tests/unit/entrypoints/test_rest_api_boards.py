@@ -35,6 +35,7 @@ def test_list_boards_and_api_endpoint(tmp_path, monkeypatch):
         "format": "parquet",
         "partition": "none",
         "layout": "flat",
+        "timezone": "Asia/Shanghai",
         "schema": {"board_code": "String", "board_name": "String", "symbol": "String", "stock_name": "String"},
         "statistics": {"total_rows": 3}
     }
@@ -96,6 +97,7 @@ def test_list_boards_industry(tmp_path, monkeypatch):
         "format": "parquet",
         "partition": "none",
         "layout": "flat",
+        "timezone": "Asia/Shanghai",
         "schema": {"board_code": "String", "board_name": "String", "symbol": "String", "stock_name": "String"},
         "statistics": {"total_rows": 2}
     }

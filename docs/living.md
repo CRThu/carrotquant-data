@@ -66,9 +66,10 @@ living:
     enabled: true
     dir: "data/living"
 
-  # 市场交易日历定义库 (统筹各市场交易日比对源与日内开盘时段)
+  # 市场交易日历定义库 (统筹各市场时区、交易日比对源与日内开盘时段)
   calendars:
     cn_stock:
+      timezone: "Asia/Shanghai"
       file: "trade_calendar.json"
       update_at: "08:30"
       sources:
@@ -78,10 +79,11 @@ living:
         - "09:30-11:30"
         - "13:00-15:00"
 
-  # 标的代码池定义库 (每日盘前全量发现与缓存，供 streams/timeseries 显式复用)
+  # 标的代码池定义库 (每日盘前全量发现与缓存，挂载 calendar 继承时区与交易日门控)
   symbols:
     cn_ashare:
       kind: "ashare"
+      calendar: cn_stock
       file: "symbols_ashare.json"
       update_at: "09:15"
       sources:
@@ -90,6 +92,7 @@ living:
 
     cn_aindex:
       kind: "aindex"
+      calendar: cn_stock
       file: "symbols_aindex.json"
       update_at: "09:15"
       sources:
@@ -110,6 +113,9 @@ living:
     - table: ashare.snapshot
       calendar: cn_stock              # 显式复用 cn_stock 交易日历 (日历 + 开盘时段)
       symbols: cn_ashare              # 显式复用 cn_ashare 标的代码池
+      flush:
+        chunk: "10m"
+        archive: "15:05"
       # 报价驱动顺位列表 (书写顺序即为顺位优先级，第一个为主力源)
       # 东财单请求限流由 limiters.eastmoney 控制，interval 为单源整轮冷却
       sources:
@@ -222,7 +228,7 @@ living:
 | `calendars.<key>.update_at` | `string \| null` | `"08:30"` | 每日定时刷新时间（`HH:MM`）；设为 `null` 关闭自动更新。 |
 | `calendars.<key>.sources` | `list` | `["szse", "baostock"]` | 日历顺位回退源列表（书写顺序即优先级）。支持字符串或字典展开混写。 |
 | `calendars.<key>.sessions` | `list` | `["09:30-11:30", "13:00-15:00"]` | 开盘交易时段列表，支持自动跨日判定。 |
-| `calendars.<key>.timezone` | `string` | `"Asia/Shanghai"` | 所属市场时区（国内市场为 `Asia/Shanghai`，美股为 `America/New_York`）。 |
+| `calendars.<key>.timezone` | `string` | `"Asia/Shanghai"` | 所属市场时区（国内市场为 `Asia/Shanghai`，美股为 `America/New_York`）；落盘时同步写入表 `metadata.json["timezone"]`，供 `DataReader`/`DataAdjuster` 按市场日界读取与复权。 |
 | `living.symbols` | `dict` | `{}` | 标的代码池定义库（全市场代码与名称发现与本地持久化）。 |
 | `symbols.<key>.kind` | `string` | `"ashare"` | 标的类别标识（如 `ashare`、`aindex`）。 |
 | `symbols.<key>.file` | `string` | `"data/living/symbols_ashare.json"` | 本地标的池持久化文件路径（纯文件名自动解析至 `storage.dir` 下）。 |
@@ -301,9 +307,8 @@ sources:
 | 字段 | 类型 | 说明 |
 | :--- | :--- | :--- |
 | `symbol` | `string` | 标的代码（如 `sh.600000`） |
-| `datetime` | `string` | ISO8601 带时区偏移字符串（如 `2026-11-24T09:31:00.000+08:00`） |
-| `timestamp`| `int64`  | UTC-0 毫秒时间戳 |
-| `date`, `time` | `string` | 挂钟日期与时间 |
+| `datetime` | `string` | ISO8601 带时区偏移字符串（如 `2026-11-24T09:31:00.000+08:00`，仅供展示/调试） |
+| `timestamp`| `int64`  | UTC-0 毫秒时间戳（唯一计算/索引/过滤主键） |
 | `price`, `open`, `high`, `low`, `close`, `pre_close` | `float64` | 最新价与基准量价 |
 | `volume`, `amount` | `float64` | 今日累计成交量（手）与成交额（元） |
 | `bid1` ~ `bid5`, `bid_vol1` ~ `bid_vol5` | `float64` | 买一至买五档位价格与量 |
@@ -315,7 +320,7 @@ sources:
 | 字段 | 类型 | 说明 |
 | :--- | :--- | :--- |
 | `symbol` | `string` | 指数代码（如 `sh.000001` 上证指数） |
-| `datetime`, `timestamp`, `date`, `time` | - | 时间维度字段 |
+| `datetime`, `timestamp` | `string` / `int64` | 时间维度字段（`timestamp` 为唯一主键，`datetime` 仅供展示/调试） |
 | `price`, `open`, `high`, `low`, `close`, `pre_close` | `float64` | 指数最新点位与开高低收基准 |
 | `volume`, `amount` | `float64` | 全市场成分股汇总成交量（手）与成交额（元） |
 
@@ -346,7 +351,7 @@ data/living/
 │               ├── .staging/
 │               └── data.parquet
 │
-├── ashare.dragon_tiger/                         # events：月度 Hive 分区，按 trade_date 幂等覆盖
+├── ashare.dragon_tiger/                         # events：月度 Hive 分区，按 timestamp 幂等覆盖
 │   └── year=2026/
 │       └── month=11/
 │           └── data.parquet
@@ -361,12 +366,12 @@ data/living/
 
 1. **盘中微批暂存 (Intraday Staging)**：
    * 入队前按 `(symbol, timestamp)` 轻量去重，过滤未更新重复帧；
-   * 每隔 `flush.chunk`（默认 10 分钟），以及午休/收盘切换至非交易时段或收到 `SIGINT` 正常退出时，将增量缓冲刷盘写入 `year=YYYY/month=MM/day=DD/.staging/`；
+   * 每隔 `flush.chunk`（默认 10 分钟），以及午休/收盘切换至非交易时段或收到 `SIGINT` 正常退出时，将增量缓冲刷盘写入 `year=YYYY/month=MM/day=DD/.staging/`（物理分区目录统一按 UTC 0 `timestamp` 划分，`calendars.<key>.timezone` 仅用于交易时段门控与 `datetime` 展示）；
 2. **盘后原子归档与启动自愈 (EOD Compaction & Auto-Heal)**：
-   * 到达 `flush.archive`（默认 15:05），后台复用 `ParquetStorage.finalize()` 按 100 标的流式分桶合并当日分块，以 `["symbol", "timestamp"]` 排序去重、ZSTD Level 7 原子替换生成 `data.parquet` 并更新 `metadata.json`，校验后自动清除 `.staging/`；
+   * 到达 `flush.archive`（默认 15:05，按所绑定 `calendar` 的 `timezone` 挂钟时间触发），后台复用 `ParquetStorage.finalize()` 按 100 标的流式分桶合并当日分块，以 `["symbol", "timestamp"]` 排序去重、ZSTD Level 7 原子替换生成 `data.parquet` 并更新 `metadata.json`（写入所属日历 `timezone`），校验后自动清除 `.staging/`；按本地 `target_date` 归档时，`StreamStorage` 会将其精确投影为对应的 UTC 0 日目录（`UTC` 时区为 1 个，非 `UTC` 时区为起止 2 个相邻 UTC 日目录）并合并归档；
    * 若盘中异常崩溃导致遗留未归档的 `.staging/`，下次 `cqdata living run` 启动准备阶段会自动扫描并合并归档，无需手工介入；
 3. **每日事件表、维度表与定时时序表差异化落盘**：
-   * `events`（龙虎榜、机构买卖、除权除息 `ashare.xdxr`）按 `year=YYYY/month=MM/data.parquet` 月度分区增量合并（按 `trade_date` 幂等覆盖当日，累积月度历史）；全量覆盖类事件表（如复权因子 `ashare.adj_factor`，声明 `overwrite=True`）保留 `timestamp`/`datetime`/`trade_date` 时间列并以 `{table}/data.parquet` 平铺单文件覆盖落盘（`layout="flat"`, `partition="none"`）；
+   * `events`（龙虎榜、机构买卖、除权除息 `ashare.xdxr`）按 `year=YYYY/month=MM/data.parquet` 月度分区增量合并（按 `timestamp` 幂等覆盖当日，累积月度历史，落盘仅保留 `timestamp`/`datetime` 并剥离 `trade_date`）；全量覆盖类事件表（如复权因子 `ashare.adj_factor`，声明 `overwrite=True`）保留 `timestamp`/`datetime` 时间列并以 `{table}/data.parquet` 平铺单文件覆盖落盘（`layout="flat"`, `partition="none"`）；
    * `fields`（概念/行业板块成分股）按 `{table}/data.parquet` 平铺全量覆盖（`mode="overwrite"`），仅保留最新一版纯净维度截面（更新时间由 `metadata.json` 的 `updated_at` 承载），进程重启时直接从 `data.parquet` + `metadata.json` 恢复内存截面；
    * `timeseries`（盘后日线 `ashare.kline.1d`）按 `year=YYYY/data.parquet` 年度分区增量合并（`["symbol", "timestamp"]` 排序去重），与离线 `timeseries` 完全兼容，`DataReader.read_matrix` 可直接拉取矩阵。
 4. **无缝接入 `DataReader` 与 SDK**：
@@ -494,11 +499,11 @@ data/living/
   "ts": 1764034260000,
   "count": 1,
   "columns": [
-    "symbol", "datetime", "timestamp", "date", "time",
+    "symbol", "datetime", "timestamp",
     "price", "open", "high", "low", "close", "pre_close", "volume", "amount"
   ],
   "data": [
-    ["sh.000001", "2026-11-24T09:31:00.000+08:00", 1764034260000, "2026-11-24", "09:31:00", 3380.50, 3375.20, 3385.10, 3370.00, 3380.50, 3372.00, 450000000.0, 620000000000.0]
+    ["sh.000001", "2026-11-24T09:31:00.000+08:00", 1764034260000, 3380.50, 3375.20, 3385.10, 3370.00, 3380.50, 3372.00, 450000000.0, 620000000000.0]
   ]
 }
 
@@ -508,8 +513,8 @@ data/living/
   "req_id": "snap-2",
   "ts": 1764034260000,
   "results": {
-    "ashare.snapshot": { "table": "ashare.snapshot", "source": "tencent", "ts": 1764034260000, "count": 1, "columns": ["symbol", "...33列..."], "data": [["..."]] },
-    "aindex.snapshot": { "table": "aindex.snapshot", "source": "sina", "ts": 1764034260000, "count": 1, "columns": ["symbol", "...13列..."], "data": [["..."]] }
+    "ashare.snapshot": { "table": "ashare.snapshot", "source": "tencent", "ts": 1764034260000, "count": 1, "columns": ["symbol", "...31列..."], "data": [["..."]] },
+    "aindex.snapshot": { "table": "aindex.snapshot", "source": "sina", "ts": 1764034260000, "count": 1, "columns": ["symbol", "...11列..."], "data": [["..."]] }
   }
 }
 

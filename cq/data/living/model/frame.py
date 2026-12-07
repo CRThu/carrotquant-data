@@ -16,10 +16,8 @@ class AShareSnapshotFrame:
     物理对应存储表 ashare.snapshot，包含基础量价与五档盘口深度。
     """
     symbol: str
-    timestamp: int            # UTC-0 毫秒时间戳
-    datetime: str             # 对应市场时区挂钟时间字符串 (YYYY-MM-DD HH:MM:SS)
-    date: str                 # 挂钟日期 (YYYY-MM-DD)
-    time: str                 # 挂钟时间 (HH:MM:SS)
+    timestamp: int            # UTC-0 毫秒时间戳 (唯一计算/索引/过滤键)
+    datetime: str             # 对应市场时区 ISO 展示字符串 (仅供调试/展示)
     price: float              # 当前最新成交价 / Close
     open: float               # 今日开盘价
     high: float               # 今日最高价
@@ -39,8 +37,6 @@ class AShareSnapshotFrame:
             "symbol": self.symbol,
             "datetime": self.datetime,
             "timestamp": self.timestamp,
-            "date": self.date,
-            "time": self.time,
             "price": self.price,
             "open": self.open,
             "high": self.high,
@@ -79,10 +75,8 @@ class AIndexSnapshotFrame:
     物理对应存储表 aindex.snapshot，仅包含点位与市场总成交量额，无订单簿盘口与涨跌停限制。
     """
     symbol: str
-    timestamp: int            # UTC-0 毫秒时间戳
-    datetime: str             # 对应市场时区挂钟时间字符串 (YYYY-MM-DD HH:MM:SS)
-    date: str                 # 挂钟日期 (YYYY-MM-DD)
-    time: str                 # 挂钟时间 (HH:MM:SS)
+    timestamp: int            # UTC-0 毫秒时间戳 (唯一计算/索引/过滤键)
+    datetime: str             # 对应市场时区 ISO 展示字符串 (仅供调试/展示)
     price: float              # 当前最新点位 / Close
     open: float               # 今日开盘点位
     high: float               # 今日最高点位
@@ -98,8 +92,6 @@ class AIndexSnapshotFrame:
             "symbol": self.symbol,
             "datetime": self.datetime,
             "timestamp": self.timestamp,
-            "date": self.date,
-            "time": self.time,
             "price": self.price,
             "open": self.open,
             "high": self.high,

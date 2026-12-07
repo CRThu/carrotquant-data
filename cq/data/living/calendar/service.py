@@ -42,7 +42,9 @@ class TradeCalendarService:
         market: str = "cn_stock",
         refresh_retry_seconds: Optional[float] = None,
     ):
-        self.config = config or CalendarConfig()
+        if config is None:
+            raise ValueError("TradeCalendarService requires an explicit CalendarConfig with timezone")
+        self.config = config
         self.market = market
         self._tz = ZoneInfo(self.config.timezone)
         self._explicit_sources = list(sources) if sources is not None else None
@@ -198,10 +200,18 @@ class TradeCalendarService:
             self._last_error = err_msg
             raise RuntimeError(err_msg)
 
+        if not self._trading_days_sorted and self.cache_path.is_file():
+            self.load()
+
         self._active_source = chosen_name
         self._last_error = None
-        trading_days = [d for d, is_open in sorted(chosen_map.items()) if is_open]
-        self._set_trading_days(trading_days, start_date=s_date, end_date=e_date)
+        fetched_days = [d for d, is_open in sorted(chosen_map.items()) if is_open]
+        # 保留历史缓存中落在本次区间 [s_date, e_date] 之外的交易日，仅覆盖刷新当前区间，避免跨年丢失上年末数据
+        preserved_days = [d for d in self._trading_days_sorted if d < s_date or d > e_date]
+        merged_days = sorted({*preserved_days, *fetched_days})
+        merged_start = min(self._covered_start, s_date) if self._covered_start else s_date
+        merged_end = max(self._covered_end, e_date) if self._covered_end else e_date
+        self._set_trading_days(merged_days, start_date=merged_start, end_date=merged_end)
 
         updated_at = ts_to_iso(
             int(datetime.now(self._tz).timestamp() * 1000),
@@ -214,10 +224,10 @@ class TradeCalendarService:
             "timezone": self.config.timezone,
             "updated_at": updated_at,
             "source": chosen_name,
-            "start_date": s_date,
-            "end_date": e_date,
-            "total_trading_days": len(trading_days),
-            "trading_days": trading_days,
+            "start_date": merged_start,
+            "end_date": merged_end,
+            "total_trading_days": len(merged_days),
+            "trading_days": merged_days,
         }
         if save:
             atomic_write_json(self.cache_path, payload)

@@ -22,6 +22,9 @@ class FakeProvider(BaseProvider):
     def get_sort_keys(self, table_id):
         return ["timestamp"]
 
+    def get_table_timezone(self, table_id):
+        return "Asia/Shanghai"
+
     def fetch(self, table_id, symbol, start_date, end_date, **kwargs):
         data = {
             "timestamp": [start_date, end_date],

@@ -34,6 +34,7 @@ from cq.data.entrypoints.python_api import (
     read,
 )
 from cq.data.provider.provider_manager import ProviderManager
+from cq.data.service.metadata_reader import MetadataReader
 from cq.data.storage.metadata import load_metadata, resolve_table_root
 
 router = APIRouter(prefix="/api/v1", tags=["tables"])
@@ -316,6 +317,7 @@ def api_get_table_data(
             page=page,
             page_size=page_size,
             total_pages=total_pages,
+            timezone=MetadataReader().get_optional_timezone(table_id, format=format),
         )
     except Exception as e:
         handle_endpoint_exception(e, f"GET data for {table_id}")

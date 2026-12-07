@@ -12,6 +12,7 @@ import os
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
+from zoneinfo import ZoneInfo
 
 import polars as pl
 
@@ -29,9 +30,59 @@ from cq.data.storage.resolver import (
     scan_mounted_tables,
     scan_table_dirs,
 )
-from cq.data.utils.time_utils import ts_to_iso
+from cq.data.utils.time_utils import DEFAULT_TIMEZONE, ts_to_iso
 
 _UNSET = object()
+
+
+def resolve_table_timezone(
+    metadata: Optional[Dict[str, Any]],
+    explicit_tz: Optional[str] = None,
+    *,
+    table_id: str = "",
+) -> str:
+    """解析表级时区：优先使用显式传入的 tz，其次读取 metadata['timezone']；缺失时严格报错（零隐式回退）。"""
+    if explicit_tz is not None and str(explicit_tz).strip():
+        tz = str(explicit_tz).strip()
+        ZoneInfo(tz)
+        return tz
+    if isinstance(metadata, dict):
+        meta_tz = metadata.get("timezone")
+        if isinstance(meta_tz, str) and meta_tz.strip():
+            tz = meta_tz.strip()
+            ZoneInfo(tz)
+            return tz
+    label = f"表 '{table_id}'" if table_id else "目标表"
+    raise ValueError(f"{label} 的 metadata.json 缺失 'timezone' 字段，请显式传入 tz 或补齐 metadata.json。")
+
+
+def resolve_write_timezone(
+    table_id: str,
+    category: str = "timeseries",
+    *,
+    explicit_tz: Optional[str] = None,
+    existing_metadata: Optional[Dict[str, Any]] = None,
+    spec_timezone: Optional[str] = None,
+) -> str:
+    """
+    统一解析写入/注册/元数据生成场景的表级时区（SSOT）：
+    显式参数 > 已有 metadata['timezone'] > 注册表规格；
+    均缺失时，仅 fields 静态表允许回退 DEFAULT_TIMEZONE，timeseries/events 严格报错。
+    """
+    for candidate in (
+        explicit_tz,
+        existing_metadata.get("timezone") if isinstance(existing_metadata, dict) else None,
+        spec_timezone,
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            tz = candidate.strip()
+            ZoneInfo(tz)
+            return tz
+    if str(category).lower() == "fields":
+        return DEFAULT_TIMEZONE
+    raise ValueError(
+        f"表 '{table_id}' ({category}) 必须显式指定市场时区 timezone/tz（如 'Asia/Shanghai'、'America/New_York'、'UTC'），禁止隐式回退。"
+    )
 
 
 def build_table_attrs(
@@ -225,8 +276,9 @@ def refresh_metadata_from_storage(
     effective_partition = "none" if layout == "flat" else storage.partition
 
     start_ts, end_ts = storage.get_global_time_range(table_id)
-    iso_kwargs = {"display_tz": tz_name} if tz_name else {}
-    updated_at_str = ts_to_iso(int(time.time() * 1000), **iso_kwargs)
+    resolved_timezone = resolve_table_timezone(old_meta, explicit_tz=tz_name, table_id=table_id)
+
+    updated_at_str = ts_to_iso(int(time.time() * 1000), display_tz=resolved_timezone)
 
     if category == "timeseries":
         all_symbols = storage.get_all_symbols(table_id)
@@ -235,8 +287,8 @@ def refresh_metadata_from_storage(
             "updated_at": updated_at_str,
             "start_timestamp": start_ts,
             "end_timestamp": end_ts,
-            "start_datetime": ts_to_iso(start_ts, **iso_kwargs) if start_ts else "",
-            "end_datetime": ts_to_iso(end_ts, **iso_kwargs) if end_ts else "",
+            "start_datetime": ts_to_iso(start_ts, display_tz=resolved_timezone) if start_ts else "",
+            "end_datetime": ts_to_iso(end_ts, display_tz=resolved_timezone) if end_ts else "",
             "total_rows": total_rows,
             "symbol_count": len(all_symbols),
             "time_steps": len(unique_tss),
@@ -251,8 +303,8 @@ def refresh_metadata_from_storage(
             "updated_at": updated_at_str,
             "start_timestamp": start_ts,
             "end_timestamp": end_ts,
-            "start_datetime": ts_to_iso(start_ts, **iso_kwargs) if start_ts else "",
-            "end_datetime": ts_to_iso(end_ts, **iso_kwargs) if end_ts else "",
+            "start_datetime": ts_to_iso(start_ts, display_tz=resolved_timezone) if start_ts else "",
+            "end_datetime": ts_to_iso(end_ts, display_tz=resolved_timezone) if end_ts else "",
             "total_rows": total_rows,
         }
 
@@ -273,6 +325,7 @@ def refresh_metadata_from_storage(
         "format": fmt,
         "partition": effective_partition,
         "layout": layout,
+        "timezone": resolved_timezone,
         "schema": schema_dict,
         "statistics": stats,
     }
@@ -304,5 +357,7 @@ __all__ = [
     "load_metadata",
     "save_metadata",
     "build_table_attrs",
+    "resolve_table_timezone",
+    "resolve_write_timezone",
     "refresh_metadata_from_storage",
 ]

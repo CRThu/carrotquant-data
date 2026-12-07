@@ -22,12 +22,9 @@ from cq.data.logger import get_logger
 logger = get_logger(__name__)
 
 
-def make_dt_expr(tz: Optional[str]) -> pl.Expr:
-    """构造毫秒时间戳转日期时间的表达式；指定 tz 时转换至市场本地时区。"""
-    expr = pl.from_epoch(pl.col("timestamp"), time_unit="ms")
-    if tz:
-        return expr.dt.replace_time_zone("UTC").dt.convert_time_zone(tz)
-    return expr
+def make_dt_expr() -> pl.Expr:
+    """构造毫秒时间戳转 UTC 0 日期时间的表达式（Hive 物理分区统一由 UTC 0 派生）。"""
+    return pl.from_epoch(pl.col("timestamp"), time_unit="ms")
 
 
 def get_staging_dir(
@@ -61,7 +58,6 @@ def write_partitioned_staging(
     df: pl.DataFrame,
     *,
     partition: str,
-    tz: Optional[str],
     dedup_ts_cols: bool,
 ) -> None:
     """按 flat / year / month / day 将批数据切分写入对应分区的 .staging 暂存目录。"""
@@ -70,7 +66,7 @@ def write_partitioned_staging(
         _write_stage_chunk(stage_dir, df, dedup_ts_cols=False)
         return
 
-    dt_col = make_dt_expr(tz)
+    dt_col = make_dt_expr()
     if partition == "day":
         temp_cols = ["_year", "_month", "_day"]
         exprs = [dt_col.dt.year().alias("_year"), dt_col.dt.month().alias("_month"), dt_col.dt.day().alias("_day")]

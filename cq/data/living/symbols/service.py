@@ -41,7 +41,11 @@ class SymbolPoolService:
         max_stale_days: Optional[int] = 7,
         limiters: Optional[Any] = None,
     ):
-        self.config = config or SymbolsConfig()
+        if config is None:
+            raise ValueError("SymbolPoolService requires an explicit SymbolsConfig with timezone")
+        if not config.timezone:
+            raise ValueError("SymbolPoolService requires config.timezone (or LivingConfig calendar inheritance)")
+        self.config = config
         self.pool_name = pool_name
         self._tz = ZoneInfo(self.config.timezone)
         self._explicit_sources = list(sources) if sources is not None else None
@@ -80,14 +84,18 @@ class SymbolPoolService:
 
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
-        raw_symbols = data.get("symbols") or []
-        self._symbols = sorted({str(s).strip() for s in raw_symbols if str(s).strip()})
         raw_names = data.get("names") or {}
-        self._names = (
-            {str(k).strip(): str(v).strip() for k, v in raw_names.items() if str(k).strip()}
-            if isinstance(raw_names, dict)
-            else {}
-        )
+        if isinstance(raw_names, dict) and raw_names:
+            self._names = {
+                str(k).strip(): str(v).strip()
+                for k, v in raw_names.items()
+                if str(k).strip() and str(v).strip()
+            }
+            self._symbols = sorted({str(k).strip() for k in raw_names.keys() if str(k).strip()})
+        else:
+            raw_symbols = data.get("symbols") or []
+            self._symbols = sorted({str(s).strip() for s in raw_symbols if str(s).strip()})
+            self._names = {}
         self._active_source = data.get("source")
         self._updated_at = data.get("updated_at")
         return bool(self._symbols)
@@ -175,9 +183,8 @@ class SymbolPoolService:
                 chosen_name = src_name
                 chosen_symbols = unique
                 chosen_names = {
-                    s: str(fetched[s]).strip()
+                    s: str(fetched.get(s) or "").strip()
                     for s in unique
-                    if fetched.get(s)
                 }
                 break
             except Exception as exc:
@@ -190,7 +197,7 @@ class SymbolPoolService:
             raise RuntimeError(err_msg)
 
         self._symbols = chosen_symbols
-        self._names = chosen_names
+        self._names = {s: name for s, name in chosen_names.items() if name}
         self._active_source = chosen_name
         self._last_error = None
         updated_at = ts_to_iso(
@@ -207,7 +214,6 @@ class SymbolPoolService:
             "updated_at": updated_at,
             "source": chosen_name,
             "total_symbols": len(chosen_symbols),
-            "symbols": chosen_symbols,
             "names": chosen_names,
         }
         if save:

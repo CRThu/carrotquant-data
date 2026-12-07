@@ -2,6 +2,8 @@ import polars as pl
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from cq.data.utils.time_utils import DEFAULT_TIMEZONE
+
 class DataCleaner:
     """
     数据清洗工具类，负责标准化时间、列名等数据清洗逻辑
@@ -9,7 +11,7 @@ class DataCleaner:
 
     @staticmethod
     def standardize(df: pl.DataFrame, time_col: str, time_fmt: str = None, 
-                   source_tz: str = "Asia/Shanghai", display_tz: str = "Asia/Shanghai",
+                   source_tz: str = DEFAULT_TIMEZONE, display_tz: str = DEFAULT_TIMEZONE,
                    time_shift_hours: int = 0) -> pl.DataFrame:
         """
         标准化时间列，生成 timestamp (Int64) 和 datetime (String) 字段
@@ -18,8 +20,8 @@ class DataCleaner:
             df: 输入的 Polars DataFrame
             time_col: 原始时间列名 (可以是字符串或日期类型)
             time_fmt: 字符串时间解析格式 (例如 "%Y-%m-%d" 或 "%Y%m%d%H%M%S%.3f")
-            source_tz: 原始数据的时区名称 (IANA 格式，默认 Asia/Shanghai)
-            display_tz: 展示时区名称 (IANA 格式，默认 Asia/Shanghai)
+            source_tz: 原始数据的时区名称 (IANA 格式，默认 UTC)
+            display_tz: 展示时区名称 (IANA 格式，默认 UTC)
             time_shift_hours: 时间偏移（小时），正数表示向后偏移，用于将00:00对齐到收盘时间（如15:00）
             
         Returns:

@@ -188,7 +188,8 @@ def test_ts_to_str_zero_and_none_input():
     """
     assert ts_to_str(0) == "1970-01-01"
     assert ts_to_str(None) == ""
-    assert ts_to_iso(0) == "1970-01-01T08:00:00.000+08:00"
+    assert ts_to_iso(0) == "1970-01-01T00:00:00.000+00:00"
+    assert ts_to_iso(0, display_tz="Asia/Shanghai") == "1970-01-01T08:00:00.000+08:00"
     assert ts_to_iso(None) == ""
 
 def test_parse_date_to_ts_pre_1970():
@@ -227,12 +228,14 @@ def test_align_to_day_start_and_end():
     start_ts = align_to_day_start(ts, display_tz="Asia/Shanghai")
     end_ts = align_to_day_end(ts, display_tz="Asia/Shanghai")
 
-    assert ts_to_iso(start_ts) == "2024-06-01T00:00:00.000+08:00"
-    assert ts_to_iso(end_ts) == "2024-06-01T23:59:59.999+08:00"
+    assert ts_to_iso(start_ts, display_tz="Asia/Shanghai") == "2024-06-01T00:00:00.000+08:00"
+    assert ts_to_iso(end_ts, display_tz="Asia/Shanghai") == "2024-06-01T23:59:59.999+08:00"
 
-    # 空值防御
+    # ts=0 为合法 UTC 0 纪元时间戳，仅 None 返回 0
     assert align_to_day_start(0) == 0
-    assert align_to_day_end(0) == 0
+    assert align_to_day_end(0) == 86_399_999
+    assert align_to_day_start(None) == 0
+    assert align_to_day_end(None) == 0
 
 
 def test_ts_to_str_microsecond_and_overflow():
@@ -240,9 +243,50 @@ def test_ts_to_str_microsecond_and_overflow():
     dt = datetime(2024, 6, 1, 12, 0, 0, 123456, tzinfo=ZoneInfo("Asia/Shanghai"))
     ts = int(dt.timestamp() * 1000)
 
-    res = ts_to_str(ts, fmt="%Y-%m-%d %H:%M:%S.%f")
+    res = ts_to_str(ts, fmt="%Y-%m-%d %H:%M:%S.%f", display_tz="Asia/Shanghai")
     assert res == "2024-06-01 12:00:00.123"
 
     # 极大溢出时间戳
     assert ts_to_str(10**18) == "1970-01-01"
-    assert ts_to_iso(10**18) == ""
+    assert ts_to_iso(10**18) == ""
+
+
+def test_date_bounds_and_local_day_to_utc_ymds():
+    """测试 date_bounds_to_utc_ymds 与 local_day_to_utc_ymds 跨 UTC 午夜边界投影。"""
+    from cq.data.utils.time_utils import date_bounds_to_utc_ymds, local_day_to_utc_ymds
+
+    # 负偏移美东年末：2024-12-31 00:00 EST -> UTC 2024-12-31 05:00；23:59:59.999 EST -> UTC 2025-01-01 04:59
+    s_ymd, e_ymd = date_bounds_to_utc_ymds("2024-12-31", "2024-12-31", source_tz="America/New_York")
+    assert s_ymd == (2024, 12, 31)
+    assert e_ymd == (2025, 1, 1)
+
+    # 正偏移东八区跨年：2024-01-01 00:00+08 -> UTC 2023-12-31 16:00；23:59+08 -> UTC 2024-01-01 15:59
+    s_sh, e_sh = date_bounds_to_utc_ymds("2024-01-01", "2024-01-01", source_tz="Asia/Shanghai")
+    assert s_sh == (2023, 12, 31)
+    assert e_sh == (2024, 1, 1)
+
+    # 单边边界
+    s_only, e_only = date_bounds_to_utc_ymds("2024-06-01", None, source_tz="America/New_York")
+    assert s_only == (2024, 6, 1)
+    assert e_only is None
+
+    # local_day_to_utc_ymds 对美东同一本地日应返回相邻两个 UTC 自然日
+    assert local_day_to_utc_ymds("2024-06-05", source_tz="America/New_York") == [(2024, 6, 5), (2024, 6, 6)]
+    assert local_day_to_utc_ymds("2024-06-05", source_tz="UTC") == [(2024, 6, 5)]
+
+
+def test_parse_date_to_ts_iso_offsets_and_dst_boundaries():
+    """测试带偏移 ISO8601 字符串解析及 DST 春季跳空/秋季回拨日界对齐。"""
+    ts_z = parse_date_to_ts("2024-01-01T00:00:00Z", source_tz="Asia/Shanghai")
+    ts_ny = parse_date_to_ts("2023-12-31T19:00:00-05:00", source_tz="UTC")
+    assert ts_z == ts_ny == 1704067200000
+
+    # 美东春季跳空日 2024-03-10（23 小时）与秋季回拨日 2024-11-03（25 小时）
+    spring_start = parse_date_to_ts("2024-03-10", source_tz="America/New_York")
+    spring_end = align_to_day_end(spring_start, display_tz="America/New_York")
+    assert spring_end - spring_start == 23 * 3600 * 1000 - 1
+
+    fall_start = parse_date_to_ts("2024-11-03", source_tz="America/New_York")
+    fall_end = align_to_day_end(fall_start, display_tz="America/New_York")
+    assert fall_end - fall_start == 25 * 3600 * 1000 - 1
+

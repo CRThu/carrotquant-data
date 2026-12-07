@@ -105,17 +105,18 @@ cqdata metadata generate <table_dir> --category <timeseries|events|fields> [OPTI
 | :--- | :--- | :--- | :--- | :--- |
 | `table_dir` | 位置参数 | `str` | **必填** | 目标数据表目录路径（如 `data/offline/custom.kline.1d.parquet`） |
 | `--category` | `-c` | `str` | **必填** | 显式指定表类别：`timeseries`、`events` 或 `fields` |
-| `--table-id` | `-t` | `str` | `None` | 显式指定表 ID（默认从目录名去除 `.parquet`/`.csv` 后缀推导） |
+| `--table-id` | `-t` | `str` | `None` | 显式指定表 ID（目录内已存在含有效 `table_id` 的 `metadata.json` 时可省略并复用，否则必填） |
 | `--provider` | `-p` | `str` | `None` | 数据源驱动标识（默认 `null` 表示只读/静态外部表） |
 | `--market` | - | `str` | `None` | 数据集所属市场维度属性（如 `ashare`、`aetf`、`us`、`crypto`） |
 | `--domain` | - | `str` | `None` | 数据集所属业务域属性（如 `kline`、`adj_factor`、`concept`） |
 | `--freq` | - | `str` | `None` | K 线频率维度属性（如 `1d`、`5m`、`1m`） |
 | `--adj` | - | `str` | `None` | 复权维度属性（如 `raw`、`adj`） |
+| `--timezone` | `--tz` | `str` | `None` | 表级市场时区（IANA 格式；未指定时继承注册表或已有元数据，`timeseries`/`events` 表缺失时严格报错，`fields` 表默认 `"UTC"`） |
 | `--attr` | - | `List[str]` | `None` | 额外自定义属性键值对（`key=value` 格式，可多次传入） |
 
 ```bash
 # 为外部 Parquet 表生成只读元数据并写入结构化 attrs (provider=null)
-cqdata metadata generate D:/Quant/shared/my_crypto.parquet -c timeseries --market crypto --domain kline --freq 1d --adj raw --attr exchange=binance
+cqdata metadata generate D:/Quant/shared/my_crypto.parquet -c timeseries --market crypto --domain kline --freq 1d --adj raw --tz UTC --attr exchange=binance
 ```
 
 ---

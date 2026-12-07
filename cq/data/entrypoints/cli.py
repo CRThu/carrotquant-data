@@ -242,6 +242,7 @@ def metadata_generate_cmd(
     domain: Optional[str] = typer.Option(None, "--domain", help="数据集所属业务域属性 (如 kline, adj_factor, concept)"),
     freq: Optional[str] = typer.Option(None, "--freq", help="K线频率维度属性 (如 1d, 5m, 1m)"),
     adj: Optional[str] = typer.Option(None, "--adj", help="复权维度属性 (如 raw, adj)"),
+    timezone: Optional[str] = typer.Option(None, "--timezone", "--tz", help="表级市场时区 (IANA 格式；timeseries/events 未预设时必填，fields 默认 UTC)"),
     attr: Optional[List[str]] = typer.Option(None, "--attr", help="额外自定义属性键值对 (格式 key=value，可多次传入)"),
 ):
     """
@@ -270,6 +271,7 @@ def metadata_generate_cmd(
             table_id=table_id,
             provider=provider,
             attrs=attrs or None,
+            timezone=timezone,
         )
     except (ValueError, FileNotFoundError) as exc:
         typer.echo(f"[!] 错误: {exc}", err=True)

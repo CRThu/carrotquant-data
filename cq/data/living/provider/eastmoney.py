@@ -13,7 +13,6 @@ cq/data/living/provider/eastmoney.py
 from __future__ import annotations
 
 import asyncio
-import os
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -284,7 +283,7 @@ class EastMoneyAShareProvider(_EastMoneyBaseProvider[AShareSnapshotFrame]):
         symbol = from_em_market_code(item.get("f13", 0), code)
         raw_ts = item.get("f124")
         ts_ms = int(raw_ts) * 1000 if isinstance(raw_ts, (int, float)) and raw_ts > 0 else None
-        timestamp, dt_str, date_str, time_str = build_time_fields_from_ms(ts_ms)
+        timestamp, dt_str = build_time_fields_from_ms(ts_ms)
 
         price = safe_float(item.get("f2"))
         bid1 = safe_float(item.get("f31"))
@@ -296,8 +295,6 @@ class EastMoneyAShareProvider(_EastMoneyBaseProvider[AShareSnapshotFrame]):
             symbol=symbol,
             timestamp=timestamp,
             datetime=dt_str,
-            date=date_str,
-            time=time_str,
             price=price,
             open=safe_float(item.get("f17")),
             high=safe_float(item.get("f15")),
@@ -326,15 +323,13 @@ class EastMoneyIndexProvider(_EastMoneyBaseProvider[AIndexSnapshotFrame]):
         symbol = from_em_market_code(item.get("f13", 1), code)
         raw_ts = item.get("f124")
         ts_ms = int(raw_ts) * 1000 if isinstance(raw_ts, (int, float)) and raw_ts > 0 else None
-        timestamp, dt_str, date_str, time_str = build_time_fields_from_ms(ts_ms)
+        timestamp, dt_str = build_time_fields_from_ms(ts_ms)
         price = safe_float(item.get("f2"))
 
         return AIndexSnapshotFrame(
             symbol=symbol,
             timestamp=timestamp,
             datetime=dt_str,
-            date=date_str,
-            time=time_str,
             price=price,
             open=safe_float(item.get("f17")),
             high=safe_float(item.get("f15")),

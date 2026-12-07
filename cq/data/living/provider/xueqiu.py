@@ -39,8 +39,8 @@ class _XueqiuBaseProvider(BaseAsyncHttpProvider[TFrame]):
     source_name = "xueqiu"
     requires_symbols = True
     supports_full_market = False
-    default_batch_size = 400
-    default_max_concurrency = 6
+    default_batch_size = 200
+    default_max_concurrency = 2
     default_timeout_seconds = 3.0
 
     def __init__(self, config: Optional[ProviderConfig] = None, **kwargs):
@@ -140,15 +140,13 @@ class XueqiuAShareProvider(_XueqiuBaseProvider[AShareSnapshotFrame]):
     def _parse_quote(self, symbol: str, quote: Dict[str, Any]) -> Optional[AShareSnapshotFrame]:
         raw_ts = quote.get("timestamp")
         ts_ms = int(raw_ts) if isinstance(raw_ts, (int, float)) and raw_ts > 0 else None
-        timestamp, dt_str, date_str, time_str = build_time_fields_from_ms(ts_ms)
+        timestamp, dt_str = build_time_fields_from_ms(ts_ms)
         price = safe_float(quote.get("current"))
 
         return AShareSnapshotFrame(
             symbol=symbol,
             timestamp=timestamp,
             datetime=dt_str,
-            date=date_str,
-            time=time_str,
             price=price,
             open=safe_float(quote.get("open")),
             high=safe_float(quote.get("high")),
@@ -170,15 +168,13 @@ class XueqiuIndexProvider(_XueqiuBaseProvider[AIndexSnapshotFrame]):
     def _parse_quote(self, symbol: str, quote: Dict[str, Any]) -> Optional[AIndexSnapshotFrame]:
         raw_ts = quote.get("timestamp")
         ts_ms = int(raw_ts) if isinstance(raw_ts, (int, float)) and raw_ts > 0 else None
-        timestamp, dt_str, date_str, time_str = build_time_fields_from_ms(ts_ms)
+        timestamp, dt_str = build_time_fields_from_ms(ts_ms)
         price = safe_float(quote.get("current"))
 
         return AIndexSnapshotFrame(
             symbol=symbol,
             timestamp=timestamp,
             datetime=dt_str,
-            date=date_str,
-            time=time_str,
             price=price,
             open=safe_float(quote.get("open")),
             high=safe_float(quote.get("high")),

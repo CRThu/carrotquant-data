@@ -2,7 +2,7 @@
 examples/04_timeseries.py
 
 CarrotQuant.Data 时序模态 (cq.data.timeseries) 示例
-演示 raw 与动态后复权 adj 的 read / scan / matrix 三种读取形态及 Pandas 导出。
+演示 raw 与动态后复权 adj 的 read / scan / matrix / iter_matrix 读取形态及 Pandas 导出。
 """
 
 import cq.data
@@ -57,7 +57,25 @@ def main():
     )
     print("MatrixData shape:", mat.shape)
 
-    print("\n=== 4. 导出为 Pandas DataFrame ===")
+    print("\n=== 4. 流式分批提取矩阵 (iter_matrix) ===")
+    for i, batch in enumerate(
+        cq.data.timeseries.iter_matrix(
+            fields=["close", "volume"],
+            market="ashare",
+            domain="kline",
+            freq="1d",
+            by="symbols",
+            batch_size=1,
+            symbols=["sh.600000", "sz.000001"],
+            start_date="2024-01-01",
+            end_date="2024-01-10",
+            dtype="float32",
+            order="F",
+        )
+    ):
+        print(f"Batch {i}: shape={batch.shape}, symbols={batch.symbols}")
+
+    print("\n=== 5. 导出为 Pandas DataFrame ===")
     df_pandas = df_adj.to_pandas()
     print("Pandas type:", type(df_pandas))
 

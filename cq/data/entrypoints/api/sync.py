@@ -46,6 +46,7 @@ def api_write_data(request: TableWriteRequest):
             mode=request.mode,
             sort_keys=request.sort_keys,
             attrs=request.attrs,
+            tz=request.tz,
         )
         return {
             "status": "success",

@@ -1,9 +1,7 @@
-import os
 import socket
 
 import baostock as bs
 import polars as pl
-from datetime import datetime
 from typing import Any
 from cq.data.logger import get_logger
 
@@ -18,7 +16,6 @@ from cq.data.provider.base import BaseProvider
 from cq.data.provider.bs_primitives import BS_LOCK, bs_login, bs_relogin
 from cq.data.provider.provider_manager import ProviderManager, register_provider, register_table
 from cq.data.provider.data_cleaner import DataCleaner
-from cq.data.utils.time_utils import ts_to_str
 
 from cq.data.config import settings
 from cq.data.logger import SuppressOutput
@@ -33,6 +30,7 @@ class BaostockCallError(RuntimeError):
     "baostock",
     name="Baostock",
     description="开源 A 股历史日线、5 分钟线与后复权因子数据源",
+    timezone="Asia/Shanghai",
 )
 @register_table("ashare.kline.1d.adj", category="timeseries", market="ashare", domain="kline", freq="1d", adj="adj", name="A股日线 (后复权)", description="个股后复权 K 线数据")
 @register_table("ashare.kline.1d.raw", category="timeseries", market="ashare", domain="kline", freq="1d", adj="raw", name="A股日线 (不复权)", description="个股日线 OHLCV 数据")
@@ -180,17 +178,8 @@ class BaostockProvider(BaseProvider):
         if table_id not in supported:
             raise ValueError(f"Table '{table_id}' is not supported by BaostockProvider.")
 
-        # 1. 参数标准化：转换毫秒戳为 YYYY-MM-DD
-        if isinstance(start_date, int):
-            start_date = ts_to_str(start_date)
-        if isinstance(end_date, int):
-            end_date = ts_to_str(end_date)
-
-        # 2. 空日期防御与 1970-01-01 起始兜底
-        if not start_date:
-            start_date = "1970-01-01"
-        if not end_date:
-            end_date = datetime.now().strftime("%Y-%m-%d")
+        # 1. 参数标准化与默认时间边界
+        start_date, end_date = self._normalize_fetch_dates(table_id, start_date, end_date)
 
         # 3. 路由逻辑：基于结构化属性 domain 分发
         domain = ProviderManager.get_table_attrs(table_id).get("domain")
@@ -310,18 +299,18 @@ class BaostockProvider(BaseProvider):
             )
 
         # 数据清洗与标准化
-        # Baostock 数据源为北京时间 (UTC+8)，显式传入时区参数
-        # 强制将日期时间对齐至收盘时间 15:00:00，以确保分区边界安全
+        # 强制将日线日期对齐至收盘时间 15:00:00，以确保分区边界安全
+        tz = self.get_table_timezone(table_id)
         if is_day:
-            return DataCleaner.standardize(df, "date", time_fmt="%Y-%m-%d", 
-                                         source_tz="Asia/Shanghai", display_tz="Asia/Shanghai", time_shift_hours=15)
+            return DataCleaner.standardize(df, "date", time_fmt="%Y-%m-%d",
+                                         source_tz=tz, display_tz=tz, time_shift_hours=15)
         else:
             # Baostock 分钟线 time 格式: YYYYMMDDHHMMSSsss (无小数点)
             # 此时 date 列是多余的，一并删除
             if "date" in df.columns:
                 df = df.drop("date")
-            return DataCleaner.standardize(df, "time", time_fmt="%Y%m%d%H%M%S%3f", 
-                                         source_tz="Asia/Shanghai", display_tz="Asia/Shanghai")
+            return DataCleaner.standardize(df, "time", time_fmt="%Y%m%d%H%M%S%3f",
+                                         source_tz=tz, display_tz=tz)
 
     def _fetch_adj_factor(self, table_id: str, symbol: str, start_date: str, end_date: str, **kwargs) -> pl.DataFrame:
         """
@@ -380,7 +369,7 @@ class BaostockProvider(BaseProvider):
             )
         
         # 数据清洗与标准化
-        # Event 数据的 timestamp 必须是 date 的 15:00:00 (收盘时间) UTC+8 对应的毫秒戳
-        return DataCleaner.standardize(df, "date", time_fmt="%Y-%m-%d", 
-                                       source_tz="Asia/Shanghai", display_tz="Asia/Shanghai", time_shift_hours=15)
+        tz = self.get_table_timezone(table_id)
+        return DataCleaner.standardize(df, "date", time_fmt="%Y-%m-%d",
+                                       source_tz=tz, display_tz=tz, time_shift_hours=15)
 

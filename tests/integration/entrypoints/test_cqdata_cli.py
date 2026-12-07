@@ -190,6 +190,7 @@ def test_cli_metadata_generate_command(temp_data_dir):
         "--domain", "kline",
         "--freq", "1d",
         "--adj", "raw",
+        "--tz", "America/New_York",
         "--attr", "exchange=NASDAQ",
     ])
     assert result.exit_code == 0

@@ -60,13 +60,14 @@ from cq.data.provider.em_primitives import (
     to_standard_symbol,
 )
 from cq.data.provider.em_utils import em_push2, em_datacenter
-from cq.data.utils.time_utils import ts_to_str
+from zoneinfo import ZoneInfo
 
 
 @register_provider(
     "eastmoney",
     name="东方财富",
     description="东方财富概念/行业板块成分股、龙虎榜与机构交易数据源",
+    timezone="Asia/Shanghai",
 )
 @register_table("ashare.concept", category="fields", sort_keys=["board_code", "board_name", "symbol"], market="ashare", domain="concept", name="概念板块成分", description="概念板块代码与成分股映射")
 @register_table("ashare.industry", category="fields", sort_keys=["board_code", "board_name", "symbol"], market="ashare", domain="industry", name="行业板块成分", description="行业板块成分股映射")
@@ -112,11 +113,9 @@ class EastMoneyProvider(BaseProvider):
         if table_id not in self.get_supported_tables():
             raise ValueError(f"Table '{table_id}' is not supported by EastMoneyProvider.")
 
-        # 参数标准化：转换毫秒戳为 YYYY-MM-DD
-        if isinstance(start_date, int):
-            start_date = ts_to_str(start_date)
-        if isinstance(end_date, int):
-            end_date = ts_to_str(end_date)
+        # 参数标准化：按表级市场时区转换毫秒戳与默认起止边界
+        start_date, end_date = self._normalize_fetch_dates(table_id, start_date, end_date)
+        tz = self.get_table_timezone(table_id)
 
         domain = ProviderManager.get_table_attrs(table_id).get("domain")
         if domain == "concept":
@@ -124,9 +123,9 @@ class EastMoneyProvider(BaseProvider):
         elif domain == "industry":
             return self._fetch_board_cons_df("industry", symbol)
         elif domain == "dragon_tiger":
-            return self._fetch_dragon_tiger(start_date, end_date, **kwargs)
+            return self._fetch_dragon_tiger(start_date, end_date, tz=tz, **kwargs)
         elif domain == "inst_trade":
-            return self._fetch_inst_trade(start_date, end_date, **kwargs)
+            return self._fetch_inst_trade(start_date, end_date, tz=tz, **kwargs)
         else:
             raise NotImplementedError(f"Table '{table_id}' not implemented.")
 
@@ -209,9 +208,10 @@ class EastMoneyProvider(BaseProvider):
     ) -> pl.DataFrame:
         """批量拉取龙虎榜数据，返回标准化 Polars DataFrame。"""
         code = kwargs.get("code")
+        tz = kwargs.get("tz", "Asia/Shanghai")
 
         if not end_date:
-            end_date = datetime.now().strftime("%Y-%m-%d")
+            end_date = datetime.now(ZoneInfo(tz)).strftime("%Y-%m-%d")
         if not start_date:
             start_date = "1970-01-01"
 
@@ -256,7 +256,7 @@ class EastMoneyProvider(BaseProvider):
         if "trade_date" in df.columns:
             df = DataCleaner.standardize(
                 df, "trade_date", time_fmt="%Y-%m-%d",
-                source_tz="Asia/Shanghai", display_tz="Asia/Shanghai",
+                source_tz=tz, display_tz=tz,
                 time_shift_hours=15,
             )
 
@@ -271,9 +271,10 @@ class EastMoneyProvider(BaseProvider):
     ) -> pl.DataFrame:
         """批量拉取机构买卖每日统计，返回标准化 Polars DataFrame。"""
         code = kwargs.get("code")
+        tz = kwargs.get("tz", "Asia/Shanghai")
 
         if not end_date:
-            end_date = datetime.now().strftime("%Y-%m-%d")
+            end_date = datetime.now(ZoneInfo(tz)).strftime("%Y-%m-%d")
         if not start_date:
             start_date = "1970-01-01"
 
@@ -318,7 +319,7 @@ class EastMoneyProvider(BaseProvider):
         if "trade_date" in df.columns:
             df = DataCleaner.standardize(
                 df, "trade_date", time_fmt="%Y-%m-%d",
-                source_tz="Asia/Shanghai", display_tz="Asia/Shanghai",
+                source_tz=tz, display_tz=tz,
                 time_shift_hours=15,
             )
 

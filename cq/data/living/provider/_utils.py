@@ -13,7 +13,7 @@ import time
 from typing import Any, List, Optional, Sequence, Tuple, TypeVar
 from zoneinfo import ZoneInfo
 
-from cq.data.utils.time_utils import ts_to_iso, ts_to_str
+from cq.data.utils.time_utils import ts_to_iso
 
 SH_TZ = ZoneInfo("Asia/Shanghai")
 T = TypeVar("T")
@@ -81,17 +81,15 @@ def chunk_sequence(items: Sequence[T], size: int) -> List[List[T]]:
 def build_time_fields_from_ms(
     ts_ms: Optional[int],
     tz: ZoneInfo = SH_TZ,
-) -> Tuple[int, str, str, str]:
+) -> Tuple[int, str]:
     """
-    由 UTC 毫秒戳构造标准四时间字段: (timestamp, datetime_iso, date, time)。
+    由 UTC 毫秒戳构造标准时间字段: (timestamp, datetime_iso)。
     若未提供有效时间戳，取当前系统时钟。
     """
     effective_ms = int(ts_ms) if ts_ms and ts_ms > 0 else int(time.time() * 1000)
     tz_name = tz.key if hasattr(tz, "key") else "Asia/Shanghai"
     iso_dt = ts_to_iso(effective_ms, display_tz=tz_name)
-    date_str = ts_to_str(effective_ms, fmt="%Y-%m-%d", display_tz=tz_name)
-    time_str = ts_to_str(effective_ms, fmt="%H:%M:%S", display_tz=tz_name)
-    return effective_ms, iso_dt, date_str, time_str
+    return effective_ms, iso_dt
 
 
 def decode_response_text(resp: Any, encoding: str = "utf-8") -> str:

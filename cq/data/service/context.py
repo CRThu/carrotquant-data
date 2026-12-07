@@ -14,8 +14,8 @@ from typing import List, Optional, Union
 import polars as pl
 
 from cq.data.config.models import OfflineConfig, load_global_config, load_offline_config
-from cq.data.service.data_reader import DataReader
-from cq.data.service.data_writer import DataWriter
+from cq.data.service.reader import DataReader
+from cq.data.service.writer import DataWriter
 from cq.data.service.metadata_manager import MetadataManager
 from cq.data.service.metadata_reader import MetadataReader
 from cq.data.service.sync_manager import SyncManager

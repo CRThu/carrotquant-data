@@ -184,13 +184,23 @@ class SyncManager:
                 logger.info(f"[*] Symbol limit applied: {symbol_limit}")
             
             # 5. 规划补丁
+            raw_provider_tz = provider.get_table_timezone(table_id) if hasattr(provider, "get_table_timezone") else None
+            table_tz = (
+                str(existing_meta["timezone"]).strip()
+                if existing_meta and isinstance(existing_meta.get("timezone"), str) and existing_meta["timezone"].strip()
+                else (
+                    raw_provider_tz.strip()
+                    if isinstance(raw_provider_tz, str) and raw_provider_tz.strip()
+                    else (spec.timezone.strip() if spec is not None and isinstance(spec.timezone, str) and spec.timezone.strip() else "UTC")
+                )
+            )
             sync_tracker.update_progress(table_id, current=0, total=len(symbols), message=f"正在规划 {len(symbols)} 个代码的数据水位线...")
-            tasks = self.planner.plan(table_id, formats, symbols, start_date, end_date, force_refresh=force_refresh)
+            tasks = self.planner.plan(table_id, formats, symbols, start_date, end_date, force_refresh=force_refresh, tz=table_tz)
             total_tasks = len(tasks)
             if tasks:
                 start_ts_min = min(t['start'] for t in tasks)
                 end_ts_max = max(t['end'] for t in tasks)
-                time_range_desc = f"[{ts_to_str(start_ts_min)} -> {ts_to_str(end_ts_max)}]"
+                time_range_desc = f"[{ts_to_str(start_ts_min, display_tz=table_tz)} -> {ts_to_str(end_ts_max, display_tz=table_tz)}]"
             else:
                 time_range_desc = "None (本地已是最新)"
             sync_tracker.update_progress(table_id, current=0, total=total_tasks, message=f"规划完成: 需补全 {total_tasks} 个代码 {time_range_desc}")
@@ -215,8 +225,8 @@ class SyncManager:
                     
                     # 实时进度 Log 与 命令行动态提示信息更新
                     current_idx = batch_idx + j + 1
-                    s_str = ts_to_str(start_ts)
-                    e_str = ts_to_str(end_ts)
+                    s_str = ts_to_str(start_ts, display_tz=table_tz)
+                    e_str = ts_to_str(end_ts, display_tz=table_tz)
                     msg_text = f"正在抓取 {symbol} ({current_idx}/{total_tasks}) [{s_str} -> {e_str}]"
                     sync_tracker.update_progress(table_id, current=current_idx, total=total_tasks, current_symbol=symbol, message=msg_text)
                     logger.info(f"[PROGRESS] {table_id} | {current_idx}/{total_tasks} | {symbol} | [{s_str} -> {e_str}]")
@@ -292,6 +302,7 @@ class SyncManager:
                     data_written,
                     force_refresh,
                     provider_source=provider_source,
+                    tz_name=table_tz,
                 )
             
             if total_tasks == 0:
@@ -322,6 +333,7 @@ class SyncManager:
         data_written: bool,
         force_refresh: bool,
         provider_source: Optional[str] = None,
+        tz_name: Optional[str] = None,
     ):
         """执行物理巡检并更新元数据"""
         logger.info(f"[*] Updating metadata for {table_id} ({format})...")
@@ -340,6 +352,7 @@ class SyncManager:
             storage,
             category=storage.category,
             df_hint=last_success_df,
+            tz_name=tz_name,
             meta_mgr=self.metadata_mgr,
             provider=provider_source,
             attrs=spec_attrs if spec_attrs else old_metadata.get("attrs") if old_metadata else None,

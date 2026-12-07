@@ -1,8 +1,8 @@
-import sys
 import time
 import socket
 from datetime import datetime, timedelta
 from typing import Any, List, Dict, Optional, Set, Callable
+from zoneinfo import ZoneInfo
 import polars as pl
 from cq.data.logger import get_logger
 
@@ -11,7 +11,6 @@ logger = get_logger(__name__)
 from cq.data.provider.base import BaseProvider
 from cq.data.provider.provider_manager import ProviderManager, register_provider, register_table
 from cq.data.provider.data_cleaner import DataCleaner
-from cq.data.utils.time_utils import ts_to_str
 
 try:
     from . import stockdb, stock_sdk
@@ -61,6 +60,7 @@ def check_stockdb_connection(host: str = "127.0.0.1", port: int = 7899, timeout:
     "stockdb",
     name="StockDB",
     description="本地 LevelDB 时序引擎数据源（支持 A 股/ETF 高频行情、复权因子与板块）",
+    timezone="Asia/Shanghai",
 )
 @register_table("ashare.kline.1m.raw", category="timeseries", market="ashare", domain="kline", freq="1m", adj="raw", name="A股1分钟 (不复权)", description="个股 1 分钟超高频行情")
 @register_table("ashare.kline.1d.raw", category="timeseries", market="ashare", domain="kline", freq="1d", adj="raw", name="A股日线 (不复权/全截面因子)", description="个股日线与截面多因子")
@@ -208,16 +208,8 @@ class StockDBProvider(BaseProvider):
 
         self._ensure_connected()
 
-        # 参数标准化：转换为 YYYY-MM-DD 字符串
-        if isinstance(start_date, int):
-            start_date = ts_to_str(start_date)
-        if isinstance(end_date, int):
-            end_date = ts_to_str(end_date)
-
-        if not start_date:
-            start_date = "1970-01-01"
-        if not end_date:
-            end_date = datetime.now().strftime("%Y-%m-%d")
+        # 参数标准化：按表级市场时区转换为 YYYY-MM-DD 字符串
+        start_date, end_date = self._normalize_fetch_dates(table_id, start_date, end_date)
 
         attrs = ProviderManager.get_table_attrs(table_id)
         domain = attrs.get("domain")
@@ -295,9 +287,10 @@ class StockDBProvider(BaseProvider):
             pl.lit(norm_symbol).cast(pl.String).alias("symbol")
         )
 
+        tz = self.get_table_timezone(table_id)
         return DataCleaner.standardize(
             df, "date", time_fmt="%Y%m%d",
-            source_tz="Asia/Shanghai", display_tz="Asia/Shanghai", time_shift_hours=15
+            source_tz=tz, display_tz=tz, time_shift_hours=15
         )
 
     def _fetch_kline_1m(
@@ -323,8 +316,13 @@ class StockDBProvider(BaseProvider):
             "amount": pl.Float64,
         }
 
+        tz = self.get_table_timezone(table_id)
         s_dt = datetime.strptime(start_date[:10], "%Y-%m-%d") if start_date else datetime(1970, 1, 1)
-        e_dt = datetime.strptime(end_date[:10], "%Y-%m-%d") if end_date else datetime.now()
+        e_dt = (
+            datetime.strptime(end_date[:10], "%Y-%m-%d")
+            if end_date
+            else datetime.now(ZoneInfo(tz)).replace(tzinfo=None)
+        )
 
         # 原生轻量键探针：用 .do() 提取 Key 清单，仅取首条 Key 精准定位物理起始日期
         k_list = self._safe_query(
@@ -378,7 +376,7 @@ class StockDBProvider(BaseProvider):
 
         return DataCleaner.standardize(
             df, "date", time_fmt="%Y%m%d%H%M%S",
-            source_tz="Asia/Shanghai", display_tz="Asia/Shanghai", time_shift_hours=0
+            source_tz=tz, display_tz=tz, time_shift_hours=0
         )
 
     def _fetch_adj_factor(
@@ -439,17 +437,18 @@ class StockDBProvider(BaseProvider):
             "back_adj_factor": pl.Float64,
         }
 
+        tz = self.get_table_timezone(table_id)
         if not rows:
             empty_df = pl.DataFrame(schema=schema)
             return DataCleaner.standardize(
                 empty_df, "date", time_fmt="%Y%m%d",
-                source_tz="Asia/Shanghai", display_tz="Asia/Shanghai", time_shift_hours=15
+                source_tz=tz, display_tz=tz, time_shift_hours=15
             )
 
         df = pl.DataFrame(rows, schema=schema)
         return DataCleaner.standardize(
             df, "date", time_fmt="%Y%m%d",
-            source_tz="Asia/Shanghai", display_tz="Asia/Shanghai", time_shift_hours=15
+            source_tz=tz, display_tz=tz, time_shift_hours=15
         )
 
     def _fetch_concept(self, table_id: str, symbol: str) -> pl.DataFrame:

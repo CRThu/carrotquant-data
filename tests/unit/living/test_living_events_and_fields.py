@@ -86,6 +86,8 @@ class _StubTableSource(BaseTableSource):
 
 def _make_calendar(tmp_path: Path, days: List[str]) -> TradeCalendarService:
     cfg = CalendarConfig(
+        sessions=["09:30-11:30", "13:00-15:00"],
+        timezone="Asia/Shanghai",
         file=str(tmp_path / "cal.json"),
         update_at=None,
         sources=[SourceItemConfig(name="stub", priority=1)],
@@ -221,6 +223,7 @@ async def test_scheduled_runner_event_invalidates_across_day_and_no_fast_fail(tm
         snapshots.append((table, ts))
 
     cfg = EventConfig(
+        calendar="cn_stock",
         table="ashare.dragon_tiger",
         update_at="17:30",
         retry_interval="0s",
@@ -263,7 +266,7 @@ async def test_scheduled_runner_event_invalidates_across_day_and_no_fast_fail(tm
 async def test_scheduled_runner_field_carries_previous_day_cache(tmp_path: Path):
     cal = _make_calendar(tmp_path, ["2026-11-25", "2026-11-26"])
     store = SnapshotCache()
-    storage = ScheduledStorage(tmp_path)
+    storage = ScheduledStorage(tmp_path, timezone="Asia/Shanghai")
     await storage.save_result(
         "ashare.concept",
         TableFetchResult(
@@ -276,6 +279,7 @@ async def test_scheduled_runner_field_carries_previous_day_cache(tmp_path: Path)
     )
 
     cfg = FieldConfig(
+        calendar="cn_stock",
         table="ashare.concept",
         update_at="15:30",
         max_stale_days=7,
@@ -321,7 +325,7 @@ async def test_ws_server_on_change_subscribe_and_broadcast(tmp_path: Path):
         ),
         encoding="utf-8",
     )
-    storage = ScheduledStorage(tmp_path)
+    storage = ScheduledStorage(tmp_path, timezone="Asia/Shanghai")
     await storage.save_result(
         "ashare.concept",
         TableFetchResult(
@@ -338,6 +342,8 @@ async def test_ws_server_on_change_subscribe_and_broadcast(tmp_path: Path):
         storage=StorageConfig(enabled=True, dir=str(tmp_path)),
         calendars={
             "cn_stock": CalendarConfig(
+                sessions=["09:30-11:30", "13:00-15:00"],
+                timezone="Asia/Shanghai",
                 file=str(cal_file),
                 update_at=None,
                 sources=[SourceItemConfig(name="szse", priority=1)],
@@ -345,6 +351,7 @@ async def test_ws_server_on_change_subscribe_and_broadcast(tmp_path: Path):
         },
         events=[
             EventConfig(
+                calendar="cn_stock",
                 table="ashare.dragon_tiger",
                 update_at="23:59",
                 sources=[SourceItemConfig(name="stub_em", priority=1)],
@@ -352,6 +359,7 @@ async def test_ws_server_on_change_subscribe_and_broadcast(tmp_path: Path):
         ],
         fields=[
             FieldConfig(
+                calendar="cn_stock",
                 table="ashare.concept",
                 update_at="23:59",
                 sources=[SourceItemConfig(name="stub_em", priority=1)],
@@ -427,8 +435,9 @@ async def test_ws_server_on_change_subscribe_and_broadcast(tmp_path: Path):
 def test_living_config_rejects_duplicate_table_across_sections():
     with pytest.raises(ValueError, match="重复的数据表定义"):
         LivingConfig(
-            events=[EventConfig(table="ashare.dragon_tiger", sources=[SourceItemConfig(name="eastmoney")])],
-            fields=[FieldConfig(table="ashare.dragon_tiger", sources=[SourceItemConfig(name="eastmoney")])],
+            calendars={"cn_stock": CalendarConfig(update_at=None, sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai")},
+            events=[EventConfig(calendar="cn_stock", update_at="17:30", table="ashare.dragon_tiger", sources=[SourceItemConfig(name="eastmoney")])],
+            fields=[FieldConfig(calendar="cn_stock", update_at="15:30", table="ashare.dragon_tiger", sources=[SourceItemConfig(name="eastmoney")])],
         )
 
 
@@ -447,6 +456,7 @@ async def test_event_invalidates_clears_last_error_and_stop_signal_aborts(tmp_pa
         ]
     )
     cfg = EventConfig(
+        calendar="cn_stock",
         table="ashare.dragon_tiger",
         update_at="17:30",
         retry_interval="0s",
@@ -527,6 +537,7 @@ async def test_scheduled_runner_fallback_cooldown_nontrading_and_interrupted(tmp
 
     # 1) 非交易日直接跳过
     cfg = EventConfig(
+        calendar="cn_stock",
         table="ashare.dragon_tiger",
         update_at="17:30",
         retry_interval="60s",
@@ -571,7 +582,7 @@ async def test_scheduled_runner_fallback_cooldown_nontrading_and_interrupted(tmp
     # 3) retry_interval="60s" 冷却窗口：首次抛错后，窗口内再次 tick_once 不重复请求
     src_fail = _StubTableSource([RuntimeError("err1"), RuntimeError("err2")])
     runner2 = ScheduledTableRunner(
-        EventConfig(table="ashare.inst_trade", update_at="17:30", retry_interval="60s", sources=[SourceItemConfig(name="s")]),
+        EventConfig(calendar="cn_stock", table="ashare.inst_trade", update_at="17:30", retry_interval="60s", sources=[SourceItemConfig(name="s")]),
         kind="events",
         calendar=cal,
         cache=store,
@@ -594,7 +605,7 @@ async def test_scheduled_runner_fallback_cooldown_nontrading_and_interrupted(tmp
     # 4) InterruptedError 通过 poll_once 时优雅返回 False 且不记录 last_error
     src_int = _StubTableSource([InterruptedError("stop")])
     runner3 = ScheduledTableRunner(
-        FieldConfig(table="ashare.concept", update_at="15:30", retry_interval="0s", sources=[SourceItemConfig(name="s")]),
+        FieldConfig(calendar="cn_stock", table="ashare.concept", update_at="15:30", retry_interval="0s", sources=[SourceItemConfig(name="s")]),
         kind="fields",
         calendar=cal,
         cache=store,
@@ -606,7 +617,7 @@ async def test_scheduled_runner_fallback_cooldown_nontrading_and_interrupted(tmp
     # 5) 空 sources 在 open() 时显式抛错
     with pytest.raises(ValueError, match="未配置任何数据源"):
         ScheduledTableRunner(
-            EventConfig(table="ashare.empty_test", sources=[]),
+            EventConfig(calendar="cn_stock", update_at="17:30", table="ashare.empty_test", sources=[]),
             kind="events",
             calendar=cal,
             cache=store,
@@ -623,7 +634,7 @@ async def test_event_waits_for_update_at_when_empty_while_field_fetches_immediat
         [TableFetchResult(columns=["symbol"], rows=[{"symbol": "sh.600519"}], source="s", trade_date="2026-11-27")]
     )
     event_runner = ScheduledTableRunner(
-        EventConfig(table="ashare.dragon_tiger", update_at="17:30", retry_interval="0s", sources=[SourceItemConfig(name="s")]),
+        EventConfig(calendar="cn_stock", table="ashare.dragon_tiger", update_at="17:30", retry_interval="0s", sources=[SourceItemConfig(name="s")]),
         kind="events",
         calendar=cal,
         cache=store,
@@ -657,7 +668,7 @@ async def test_event_waits_for_update_at_when_empty_while_field_fetches_immediat
         [TableFetchResult(columns=["symbol"], rows=[{"symbol": "sh.600519"}], source="s", trade_date="2026-11-27")]
     )
     field_runner = ScheduledTableRunner(
-        FieldConfig(table="ashare.concept", update_at="17:30", retry_interval="0s", sources=[SourceItemConfig(name="s")]),
+        FieldConfig(calendar="cn_stock", table="ashare.concept", update_at="17:30", retry_interval="0s", sources=[SourceItemConfig(name="s")]),
         kind="fields",
         calendar=cal,
         cache=store,
@@ -720,17 +731,17 @@ def test_runtime_stream_filter_and_missing_calendar_validation(tmp_path: Path):
     cal_file = tmp_path / "cal.json"
     cal_file.write_text('{"trading_days": ["2026-11-26"]}', encoding="utf-8")
     cfg = LivingConfig(
-        calendars={"cn_stock": CalendarConfig(file=str(cal_file), update_at=None, sources=[SourceItemConfig(name="szse")])},
-        events=[EventConfig(table="ashare.dragon_tiger", sources=[SourceItemConfig(name="eastmoney")])],
-        fields=[FieldConfig(table="ashare.concept", sources=[SourceItemConfig(name="eastmoney")])],
+        calendars={"cn_stock": CalendarConfig(sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(cal_file), update_at=None, sources=[SourceItemConfig(name="szse")])},
+        events=[EventConfig(calendar="cn_stock", update_at="17:30", table="ashare.dragon_tiger", sources=[SourceItemConfig(name="eastmoney")])],
+        fields=[FieldConfig(calendar="cn_stock", update_at="15:30", table="ashare.concept", sources=[SourceItemConfig(name="eastmoney")])],
     )
     rt = LivingRuntime(cfg, stream_filter="ashare.dragon_tiger")
     assert list(rt.scheduled_runners.keys()) == ["ashare.dragon_tiger"]
 
     with pytest.raises(ValueError, match="未定义的 calendar"):
         LivingConfig(
-            calendars={"cn_stock": CalendarConfig(file=str(cal_file), update_at=None, sources=[SourceItemConfig(name="szse")])},
-            events=[EventConfig(table="ashare.dragon_tiger", calendar="missing_cal", sources=[SourceItemConfig(name="eastmoney")])],
+            calendars={"cn_stock": CalendarConfig(sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(cal_file), update_at=None, sources=[SourceItemConfig(name="szse")])},
+            events=[EventConfig(update_at="17:30", table="ashare.dragon_tiger", calendar="missing_cal", sources=[SourceItemConfig(name="eastmoney")])],
         )
 
 
@@ -868,6 +879,7 @@ async def test_scheduled_runner_reports_fetching_state_during_poll(tmp_path: Pat
             )
 
     cfg = FieldConfig(
+        calendar="cn_stock",
         table="ashare.concept",
         update_at="08:50",
         sources=[SourceItemConfig(name="slow_em", priority=1)],
@@ -957,6 +969,7 @@ async def test_events_seed_prev_day_writes_disk_only_and_is_idempotent(tmp_path:
             )
 
     cfg = EventConfig(
+        calendar="cn_stock",
         table="ashare.dragon_tiger",
         update_at="17:30",
         sources=[SourceItemConfig(name="em", priority=1)],
@@ -1024,7 +1037,7 @@ async def test_events_seed_prev_day_skips_non_events_and_handles_valid_empty(tmp
             )
 
     field_runner = ScheduledTableRunner(
-        FieldConfig(table="ashare.concept", update_at="08:50", sources=[SourceItemConfig(name="em", priority=1)]),
+        FieldConfig(calendar="cn_stock", table="ashare.concept", update_at="08:50", sources=[SourceItemConfig(name="em", priority=1)]),
         kind="fields",
         calendar=cal,
         cache=SnapshotCache(),
@@ -1036,7 +1049,7 @@ async def test_events_seed_prev_day_skips_non_events_and_handles_valid_empty(tmp
     assert fetched == []
 
     event_runner = ScheduledTableRunner(
-        EventConfig(table="ashare.xdxr", update_at="18:00", sources=[SourceItemConfig(name="em", priority=1)]),
+        EventConfig(calendar="cn_stock", table="ashare.xdxr", update_at="18:00", sources=[SourceItemConfig(name="em", priority=1)]),
         kind="events",
         calendar=cal,
         cache=SnapshotCache(),
@@ -1094,7 +1107,7 @@ def test_living_runtime_wires_startup_fn_only_for_events(tmp_path: Path):
 
     cfg = LivingConfig(
         data_dir=str(tmp_path / "data"),
-        calendars={"cn_a": CalendarConfig(timezone="Asia/Shanghai", cache_file=str(cal_file))},
+        calendars={"cn_a": CalendarConfig(update_at=None, sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", cache_file=str(cal_file))},
         events=[
             EventConfig(
                 table="ashare.dragon_tiger",
@@ -1142,6 +1155,7 @@ async def test_events_seed_prev_day_error_boundaries(tmp_path: Path):
             )
 
     cfg_two = EventConfig(
+        calendar="cn_stock",
         table="ashare.dragon_tiger",
         update_at="17:30",
         sources=[SourceItemConfig(name="bad", priority=1), SourceItemConfig(name="good", priority=2)],
@@ -1181,6 +1195,7 @@ async def test_events_seed_prev_day_error_boundaries(tmp_path: Path):
             raise OSError("disk full")
 
     cfg_one = EventConfig(
+        calendar="cn_stock",
         table="ashare.inst_trade",
         update_at="17:30",
         sources=[SourceItemConfig(name="good", priority=1)],
@@ -1238,8 +1253,14 @@ async def test_scheduled_storage_multi_date_events_partition_and_same_day_preser
         trade_date="2026-12-02",
     )
     await storage.save_result("ashare.adj_factor", inc_result, kind="events", tz_name="Asia/Shanghai")
+    from cq.data.living.utils import trade_date_close_ts
+
     df_dec = pl.read_parquet(p_2026_12)
-    assert sorted(df_dec["trade_date"].to_list()) == ["2026-12-01", "2026-12-02"]
+    assert "trade_date" not in df_dec.columns
+    assert sorted(df_dec["timestamp"].to_list()) == [
+        trade_date_close_ts("2026-12-01", "Asia/Shanghai"),
+        trade_date_close_ts("2026-12-02", "Asia/Shanghai"),
+    ]
 
     # 当结果显式声明 overwrite=True 时，以平铺单文件 data.parquet 覆盖写入并保留 events 时间列
     from cq.data.storage.metadata import load_metadata
@@ -1262,7 +1283,8 @@ async def test_scheduled_storage_multi_date_events_partition_and_same_day_preser
     assert flat_file.is_file()
     df_flat = pl.read_parquet(flat_file)
     assert len(df_flat) == 2
-    assert {"timestamp", "datetime", "trade_date"} <= set(df_flat.columns)
+    assert {"timestamp", "datetime"} <= set(df_flat.columns)
+    assert "trade_date" not in df_flat.columns
     assert flat_storage.has_events_trade_date("ashare.adj_factor", "2026-12-02") is True
     # 即使 2026-12-01 当天无除权记录，synced_trade_date=2026-12-02 仍证明已覆盖；2026-12-03 未覆盖
     assert flat_storage.has_events_trade_date("ashare.adj_factor", "2026-12-01") is True
@@ -1380,6 +1402,7 @@ async def test_events_seed_prev_day_skips_when_today_trigger_is_due(tmp_path: Pa
             )
 
     cfg = EventConfig(
+        calendar="cn_stock",
         table="ashare.adj_factor",
         update_at="07:00",
         sources=[SourceItemConfig(name="baostock", priority=1)],
@@ -1432,6 +1455,7 @@ async def test_incremental_events_empty_is_valid_marks_synced_across_new_month(t
             )
 
     cfg = EventConfig(
+        calendar="cn_stock",
         table="ashare.xdxr",
         update_at="20:00",
         sources=[SourceItemConfig(name="eastmoney", priority=1)],

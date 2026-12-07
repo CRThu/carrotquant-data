@@ -24,7 +24,7 @@ TZ_SH = ZoneInfo("Asia/Shanghai")
 
 @pytest.mark.asyncio
 async def test_daily_runner_trading_day_gate_cross_day_reset_and_exception_isolation(tmp_path: Path):
-    cal = TradeCalendarService(CalendarConfig(file=str(tmp_path / "cal.json")))
+    cal = TradeCalendarService(CalendarConfig(update_at=None, sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(tmp_path / "cal.json")))
     cal._set_trading_days(["2026-11-27", "2026-11-30"], start_date="2026-11-01", end_date="2026-12-31")
 
     calls = 0
@@ -124,7 +124,7 @@ async def test_scheduler_graceful_stop_and_timeout_cancel():
 @pytest.mark.asyncio
 async def test_daily_runner_cross_year_sleep_cap_and_async_loop(tmp_path: Path):
     # 1) 跨年日历在 00:05（早于 update_at=08:30）因 needs_refresh_fn 触发刷新，完成后睡向明天
-    cal_2026 = TradeCalendarService(CalendarConfig(file=str(tmp_path / "cal_2026.json"), update_at="08:30"))
+    cal_2026 = TradeCalendarService(CalendarConfig(sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(tmp_path / "cal_2026.json"), update_at="08:30"))
     cal_2026._set_trading_days(["2026-12-31"], start_date="2026-01-01", end_date="2026-12-31")
     cal_2026._updated_at = "2026-12-31T08:30:00+08:00"
     refreshed = 0
@@ -154,7 +154,7 @@ async def test_daily_runner_cross_year_sleep_cap_and_async_loop(tmp_path: Path):
     assert cal_daily._compute_sleep_seconds(t_new_year, 100.0) == 3600.0
 
     # 2) DailyRunner.run() 异步循环可自动触发跨年 needs_refresh_fn
-    cal_loop = TradeCalendarService(CalendarConfig(file=str(tmp_path / "cal_loop.json"), update_at="08:30"))
+    cal_loop = TradeCalendarService(CalendarConfig(sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(tmp_path / "cal_loop.json"), update_at="08:30"))
     cal_loop._set_trading_days(["2025-12-31"], start_date="2025-01-01", end_date="2025-12-31")
     cal_loop._updated_at = "2025-12-31T08:30:00+08:00"
     triggered = asyncio.Event()
@@ -189,10 +189,10 @@ async def test_daily_runner_cross_year_sleep_cap_and_async_loop(tmp_path: Path):
 @pytest.mark.asyncio
 async def test_daily_runner_none_update_at_and_calendar_exception_isolation(tmp_path: Path):
     """验证 update_at=None 休眠封顶与 is_trading_day 异常隔离不崩溃。"""
-    cal = TradeCalendarService(CalendarConfig(file=str(tmp_path / "cal.json")))
+    cal = TradeCalendarService(CalendarConfig(update_at=None, sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(tmp_path / "cal.json")))
 
     class _BadCal:
-        config = CalendarConfig(file=str(tmp_path / "cal.json"))
+        config = CalendarConfig(update_at=None, sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(tmp_path / "cal.json"))
 
         def is_trading_day(self, _dt=None) -> bool:
             raise RuntimeError("cal broken")

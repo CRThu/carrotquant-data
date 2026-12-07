@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, Iterable, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 from cq.data.logger import get_logger
+from cq.data.utils.time_utils import DEFAULT_TIMEZONE, date_bounds_to_utc_ymds
 
 logger = get_logger(__name__)
 
@@ -311,9 +312,65 @@ def resolve_scan_source(
     return str(table_dir / "year=*" / f"*.{ext}")
 
 
+def _extract_partition_key(path: Path, table_dir: Path, depth: int) -> Optional[Tuple[int, ...]]:
+    """从 Hive 路径中提取前 depth 级 (year[, month[, day]]) 整数键，任意层级不合规返回 None。"""
+    try:
+        parts = path.relative_to(table_dir).parts
+    except ValueError:
+        return None
+    if len(parts) < depth + 1:
+        return None
+    prefixes = ("year=", "month=", "day=")
+    key: List[int] = []
+    for idx in range(depth):
+        part = parts[idx]
+        if not part.startswith(prefixes[idx]):
+            return None
+        try:
+            key.append(int(part[len(prefixes[idx]) :]))
+        except ValueError:
+            return None
+    return tuple(key)
+
+
 def resolve_parquet_scan_source(
     table_dir: Path,
     metadata: Optional[Dict[str, Any]] = None,
-) -> Optional[str]:
-    """根据物理布局返回供 Polars ``scan_parquet`` 使用的文件路径或 Hive 通配 Pattern。"""
-    return resolve_scan_source(table_dir, "parquet", metadata=metadata)
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    tz: str = DEFAULT_TIMEZONE,
+) -> Optional[Union[str, List[str]]]:
+    """
+    根据物理布局返回供 Polars ``scan_parquet`` 使用的文件路径、Hive 通配 Pattern 或剪枝后的文件列表。
+    当传入 start_date/end_date 且表为 Hive 分区（year / month / day）时，自动按分区目录执行物理剪枝。
+    """
+    pattern_or_file = resolve_scan_source(table_dir, "parquet", metadata=metadata)
+    if pattern_or_file is None or (start_date is None and end_date is None):
+        return pattern_or_file
+
+    s_ymd, e_ymd = date_bounds_to_utc_ymds(start_date, end_date, source_tz=tz)
+
+    layout, partition = detect_table_layout(table_dir, "parquet", metadata=metadata)
+    if layout != "hive" or partition not in _VALID_HIVE_PARTITIONS:
+        return pattern_or_file
+
+    depth = {"year": 1, "month": 2, "day": 3}[partition]
+    s_key = s_ymd[:depth] if s_ymd is not None else None
+    e_key = e_ymd[:depth] if e_ymd is not None else None
+
+    all_files = resolve_data_files(table_dir, "parquet")
+    if not all_files:
+        return []
+
+    matched: List[str] = []
+    for fp in all_files:
+        p_key = _extract_partition_key(fp, table_dir, depth)
+        if p_key is None:
+            matched.append(str(fp))
+            continue
+        if s_key is not None and p_key < s_key:
+            continue
+        if e_key is not None and p_key > e_key:
+            continue
+        matched.append(str(fp))
+    return matched

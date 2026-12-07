@@ -352,11 +352,12 @@ curl -X GET "http://127.0.0.1:8000/api/v1/tables/ashare.kline.1d.raw.baostock/ro
 | :--- | :--- | :---: | :--- | :--- |
 | `table_id` | String | **是** | - | 目标数据表 ID (如 `custom.factors.momentum`) |
 | `data` | List[Dict] | **是** | - | 要写入的行数据对象数组 |
-| `category` | String | 否 | `"timeseries"` | 数据集类别 (`timeseries`、`events` 或 `fields`)，默认为 `"timeseries"` |
+| `category` | String | 否 | `"events"` | 数据集类别 (`timeseries`、`events` 或 `fields`)，默认为 `"events"` |
 | `formats` | List[String] | 否 | `["parquet"]` | 目标存储格式列表 (`["parquet"]`, `["csv"]` 或 `["parquet", "csv"]`) |
 | `mode` | String | 否 | `"append"` | 写入模式 (`append` 增量合并去重，`overwrite` 全量覆盖) |
 | `sort_keys` | List[String] | 否 | `None` | 事件表自定义排序列 |
 | `attrs` | Dict[String, Any] | 否 | `None` | 结构化数据集属性字典（如 `{"market": "crypto", "domain": "kline", "freq": "1d", "adj": "raw"}`），供 `/data/{market}/{category}` 零前缀依赖路由使用 |
+| `tz` | String | 否 | `None` | 表级市场 IANA 时区（如 `"Asia/Shanghai"`、`"America/New_York"`、`"UTC"`）；**新建未注册的 `timeseries`/`events` 表必须显式传入（缺失返回 `400`）** |
 
 #### 请求 JSON 示例
 ```json
@@ -365,6 +366,7 @@ curl -X GET "http://127.0.0.1:8000/api/v1/tables/ashare.kline.1d.raw.baostock/ro
   "category": "timeseries",
   "formats": ["parquet", "csv"],
   "mode": "append",
+  "tz": "Asia/Shanghai",
   "data": [
     {
       "symbol": "sh.600000",
@@ -407,8 +409,8 @@ curl -X GET "http://127.0.0.1:8000/api/v1/tables/ashare.kline.1d.raw.baostock/ro
 | 参数名 | 类型 | 是否必填 | 默认值 | 说明 |
 | :--- | :--- | :---: | :--- | :--- |
 | `symbols` | String | 否 | `None` | 证券代码过滤，多个代码以逗号分隔 (如 `sh.600000,sz.000001`) |
-| `start_date` | String | 否 | `None` | 起始日期过滤 (`YYYY-MM-DD`) |
-| `end_date` | String | 否 | `None` | 结束日期过滤 (`YYYY-MM-DD`) |
+| `start_date` | String | 否 | `None` | 起始日期过滤 (`YYYY-MM-DD` 或带偏移 ISO8601，纯日期按表 `metadata.json["timezone"]` 解析；缺失 `timezone` 或复权表时区不一致时返回 `400 Bad Request`) |
+| `end_date` | String | 否 | `None` | 结束日期过滤 (`YYYY-MM-DD` 或带偏移 ISO8601，纯日期按表 `metadata.json["timezone"]` 解析) |
 | `columns` | String | 否 | `None` | 选挑字段清单，逗号分隔 (如 `timestamp,symbol,close`) |
 | `format` | String | 否 | `"auto"` | 物理存储格式 (`auto`, `parquet`, `csv`) |
 | `page` | Integer | 否 | `1` | 当前页码 (从 1 开始) |

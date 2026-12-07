@@ -65,6 +65,7 @@ class DataReaderProtocol(Protocol):
         end_date: Optional[str] = None,
         columns: Optional[Union[str, List[str]]] = None,
         format: str = "auto",
+        sort: bool = True,
     ) -> pl.LazyFrame:
         """惰性扫描时间序列数据，返回未物化的 Polars LazyFrame。"""
         ...
@@ -104,6 +105,7 @@ class DataReaderProtocol(Protocol):
         end_date: Optional[str] = None,
         columns: Optional[Union[str, List[str]]] = None,
         format: str = "auto",
+        sort: bool = True,
     ) -> pl.LazyFrame:
         """惰性扫描时态事件数据，返回未物化的 Polars LazyFrame。"""
         ...

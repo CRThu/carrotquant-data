@@ -4,8 +4,8 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from cq.data.service.data_reader import DataReader
-from cq.data.service.data_writer import DataWriter
+from cq.data.service.reader import DataReader
+from cq.data.service.writer import DataWriter
 
 
 @pytest.fixture
@@ -42,7 +42,8 @@ def test_reader_lazy_pushdown_and_monthly_pruning(temp_env):
         df=df,
         category="timeseries",
         formats="parquet",
-        partition="month"
+        partition="month",
+        tz="UTC",
     )
     assert res["status"] == "success"
 

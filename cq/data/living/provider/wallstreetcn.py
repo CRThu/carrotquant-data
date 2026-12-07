@@ -136,15 +136,13 @@ class WallstreetcnAShareProvider(_WallstreetcnBaseProvider[AShareSnapshotFrame])
     def _parse_row(self, symbol: str, row: Dict[str, Any]) -> Optional[AShareSnapshotFrame]:
         raw_ts = row.get("update_time")
         ts_ms = int(raw_ts) * 1000 if isinstance(raw_ts, (int, float)) and raw_ts > 0 else None
-        timestamp, dt_str, date_str, time_str = build_time_fields_from_ms(ts_ms)
+        timestamp, dt_str = build_time_fields_from_ms(ts_ms)
         price = safe_float(row.get("last_px"))
 
         return AShareSnapshotFrame(
             symbol=symbol,
             timestamp=timestamp,
             datetime=dt_str,
-            date=date_str,
-            time=time_str,
             price=price,
             open=safe_float(row.get("open_px")),
             high=safe_float(row.get("high_px")),
@@ -169,15 +167,13 @@ class WallstreetcnIndexProvider(_WallstreetcnBaseProvider[AIndexSnapshotFrame]):
     def _parse_row(self, symbol: str, row: Dict[str, Any]) -> Optional[AIndexSnapshotFrame]:
         raw_ts = row.get("update_time")
         ts_ms = int(raw_ts) * 1000 if isinstance(raw_ts, (int, float)) and raw_ts > 0 else None
-        timestamp, dt_str, date_str, time_str = build_time_fields_from_ms(ts_ms)
+        timestamp, dt_str = build_time_fields_from_ms(ts_ms)
         price = safe_float(row.get("last_px"))
 
         return AIndexSnapshotFrame(
             symbol=symbol,
             timestamp=timestamp,
             datetime=dt_str,
-            date=date_str,
-            time=time_str,
             price=price,
             open=safe_float(row.get("open_px")),
             high=safe_float(row.get("high_px")),

@@ -667,7 +667,7 @@ async def test_symbol_pool_saves_names_and_detects_st(tmp_path: Path):
 
     cache_file = tmp_path / "symbols_ashare.json"
     svc = SymbolPoolService(
-        config=SymbolsConfig(file=str(cache_file), update_at="09:15"),
+        config=SymbolsConfig(kind="ashare", calendar="cn_stock", timezone="Asia/Shanghai", file=str(cache_file), update_at="09:15"),
         pool_name="cn_ashare",
         sources=[sina_src],
     )
@@ -676,7 +676,7 @@ async def test_symbol_pool_saves_names_and_detects_st(tmp_path: Path):
     assert svc.names == {"sh.600000": "浦发银行", "sz.000004": "*ST国华"}
 
     svc_reloaded = SymbolPoolService(
-        config=SymbolsConfig(file=str(cache_file), update_at="09:15"),
+        config=SymbolsConfig(kind="ashare", calendar="cn_stock", timezone="Asia/Shanghai", file=str(cache_file), update_at="09:15"),
         pool_name="cn_ashare",
     )
     assert svc_reloaded.load() is True
@@ -696,7 +696,7 @@ async def test_symbol_pool_saves_names_and_detects_st(tmp_path: Path):
         encoding="utf-8",
     )
     svc_legacy = SymbolPoolService(
-        config=SymbolsConfig(file=str(legacy_file), update_at=None),
+        config=SymbolsConfig(kind="ashare", calendar="cn_stock", timezone="Asia/Shanghai", file=str(legacy_file), update_at=None),
         pool_name="cn_ashare",
     )
     assert svc_legacy.load() is True

@@ -11,7 +11,7 @@ from cq.data.provider.base import BaseProvider
 from cq.data.provider.provider_manager import ProviderManager
 from cq.data.entrypoints.python_api import register_provider
 from cq.data.service.sync_manager import sync
-from cq.data.service.data_reader import read_events
+from cq.data.service.reader import read_events
 from cq.data.config import settings
 
 
@@ -44,7 +44,7 @@ class MockCustomProvider(BaseProvider):
 def test_register_provider_class():
     """测试通过类注册自定义 Provider"""
     pm = ProviderManager()
-    res = register_provider("my_source", MockCustomProvider, tables=["custom.kline.1d.my_source"])
+    res = register_provider("my_source", MockCustomProvider, tables=["custom.kline.1d.my_source"], timezone="UTC")
     assert res is MockCustomProvider
 
     provider = pm.get_provider("custom.kline.1d.my_source", api_key="test_123")
@@ -63,7 +63,7 @@ def test_register_provider_decorator_positional():
     """测试通过位置参数类装饰器注册自定义 Provider"""
     pm = ProviderManager()
 
-    @register_provider("decor_pos_source", tables=["custom.kline.1d.decor_pos_source"])
+    @register_provider("decor_pos_source", tables=["custom.kline.1d.decor_pos_source"], timezone="UTC")
     class DecoratedPosProvider(BaseProvider):
         def fetch(self, table_id: str, symbol: str, start_time: int = None, end_time: int = None) -> pl.DataFrame:
             return pl.DataFrame({"symbol": [symbol], "timestamp": [1704067200000], "close": [10.5]})
@@ -92,7 +92,7 @@ def test_register_provider_decorator_keyword():
     """测试通过关键字参数类装饰器注册自定义 Provider"""
     pm = ProviderManager()
 
-    @register_provider(source="decor_kw_source", tables=["custom.kline.1d.decor_kw_source"])
+    @register_provider(source="decor_kw_source", tables=["custom.kline.1d.decor_kw_source"], timezone="UTC")
     class DecoratedKwProvider(BaseProvider):
         def fetch(self, table_id: str, symbol: str, start_time: int = None, end_time: int = None) -> pl.DataFrame:
             return pl.DataFrame()
@@ -118,7 +118,7 @@ def test_register_provider_instance():
     """测试通过实例注册自定义 Provider"""
     pm = ProviderManager()
     instance = MockCustomProvider(api_key="instance_key")
-    res = ProviderManager.register_provider("my_source_inst", instance, tables=["custom.kline.1d.my_source_inst"])
+    res = ProviderManager.register_provider("my_source_inst", instance, tables=["custom.kline.1d.my_source_inst"], timezone="UTC")
     assert res is instance
     
     provider = pm.get_provider("custom.kline.1d.my_source_inst")
@@ -182,7 +182,7 @@ def test_custom_event_provider_sync_and_read(tmp_path):
         register_provider(
             "my_event_src",
             MockCustomEventProvider,
-            tables=[{"table": "custom.dragon_tiger.my_event_src", "category": "events"}],
+            tables=[{"table": "custom.dragon_tiger.my_event_src", "category": "events", "timezone": "Asia/Shanghai"}],
         )
         
         # 1. 触发同步

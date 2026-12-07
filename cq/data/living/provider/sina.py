@@ -7,7 +7,6 @@ cq/data/living/provider/sina.py
 
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime
 from typing import Any, List, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
@@ -33,8 +32,8 @@ def build_time_fields_from_wallclock(
     date_str: str,
     time_str: str,
     tz: ZoneInfo = SH_TZ,
-) -> Tuple[int, str, str, str]:
-    """将新浪本地挂钟日期与时间字符串转为标准四时间字段。"""
+) -> Tuple[int, str]:
+    """将新浪本地挂钟日期与时间字符串转为标准时间字段 (timestamp, datetime)。"""
     clean_date = date_str.strip()
     clean_time = time_str.strip()
     if not clean_date or not clean_time:
@@ -131,7 +130,7 @@ class SinaAShareProvider(_SinaBaseProvider[AShareSnapshotFrame]):
             if ap > 0 or av > 0:
                 asks.append((ap, av))
 
-        ts_ms, dt_str, date_str, time_str = build_time_fields_from_wallclock(
+        ts_ms, dt_str = build_time_fields_from_wallclock(
             items[30], items[31]
         )
 
@@ -139,8 +138,6 @@ class SinaAShareProvider(_SinaBaseProvider[AShareSnapshotFrame]):
             symbol=symbol,
             timestamp=ts_ms,
             datetime=dt_str,
-            date=date_str,
-            time=time_str,
             price=price,
             open=safe_float(items[1]),
             high=safe_float(items[4]),
@@ -163,7 +160,7 @@ class SinaIndexProvider(_SinaBaseProvider[AIndexSnapshotFrame]):
 
     def _parse_items(self, symbol: str, items: List[str]) -> Optional[AIndexSnapshotFrame]:
         price = safe_float(items[3])
-        ts_ms, dt_str, date_str, time_str = build_time_fields_from_wallclock(
+        ts_ms, dt_str = build_time_fields_from_wallclock(
             items[30], items[31]
         )
         raw_vol = safe_float(items[8])
@@ -172,8 +169,6 @@ class SinaIndexProvider(_SinaBaseProvider[AIndexSnapshotFrame]):
             symbol=symbol,
             timestamp=ts_ms,
             datetime=dt_str,
-            date=date_str,
-            time=time_str,
             price=price,
             open=safe_float(items[1]),
             high=safe_float(items[4]),

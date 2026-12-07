@@ -1,5 +1,5 @@
 """
-tests/unit/test_data_reader.py
+tests/unit/test_reader.py
 
 数据读取服务 (DataReader) 单元测试
 覆盖 read_series 与 read_events 的列投影 (columns)、多代码/时间范围切片及格式转换
@@ -8,7 +8,7 @@ tests/unit/test_data_reader.py
 import pytest
 import polars as pl
 
-from cq.data.service.data_reader import DataReader, read_series, read_events
+from cq.data.service.reader import DataReader, read_series, read_events
 from cq.data.storage.storage_factory import StorageFactory
 from cq.data.service.metadata_manager import MetadataManager
 from cq.data.utils.time_utils import parse_date_to_ts, ts_to_iso
@@ -47,6 +47,7 @@ def mock_stored_data(temp_data_dir):
     meta_mgr = MetadataManager(str(temp_data_dir))
     meta_mgr.save(ts_table, "parquet", {
         "category": "timeseries",
+        "timezone": "UTC",
         "schema": {
             "symbol": "String",
             "timestamp": "Int64",
@@ -67,6 +68,7 @@ def mock_stored_data(temp_data_dir):
     ev_storage.finalize(ev_table, mode="overwrite", sort_keys=["symbol"])
     meta_mgr.save(ev_table, "parquet", {
         "category": "event",
+        "timezone": "UTC",
         "schema": {
             "symbol": "String",
             "stock_name": "String",

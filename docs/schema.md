@@ -44,8 +44,8 @@
 所有数据源在落盘和对外暴露前，已由数据清洗层（`DataCleaner`）强制完成归一化：
 1. **代码标准化 (`symbol`)**：统一带市场小写前缀（如 `sh.600000`, `sz.000001`, `bj.830000`）。
 2. **核心双时间轴 (`timestamp`, `datetime`)**：
-   - `timestamp` (`pl.Int64`)：UTC 毫秒时间戳，物理时序主键与排序列。
-   - `datetime` (`pl.String`)：带本地时区偏移的 ISO 8601 标准时间字符串（如 `2024-01-03T15:00:00.000+08:00`）。
+   - `timestamp` (`pl.Int64`)：UTC 毫秒时间戳，物理时序主键与排序列（所有 Hive `year=/month=/day=` 分区目录亦统一按 UTC 0 划分）。
+   - `datetime` (`pl.String`)：带本地时区偏移的 ISO 8601 标准时间字符串（如 `2024-01-03T15:00:00.000+08:00`），偏移由表级 `metadata.json["timezone"]` 决定并在 DST 切换日自动随日期调整（如 `-05:00` / `-04:00`）。
 3. **价格与量能物理量纲规范**：价格保留 2~4 位小数，金额统一以人民币“元”为单位，成交量统一以“股”为单位。
 
 ---
@@ -242,6 +242,7 @@
   "format": "parquet",
   "partition": "month",
   "layout": "hive",
+  "timezone": "Asia/Shanghai",
   "attrs": {
     "market": "ashare",
     "domain": "kline",
@@ -253,4 +254,5 @@
 }
 ```
 
+- `timezone` 为表级市场挂钟时区（IANA 格式，如 `"Asia/Shanghai"`、`"America/New_York"`、`"UTC"`）。读取、日期范围裁剪（`start_date`/`end_date`）与日频复权对齐均以该字段为准（动态复权要求 K 线表与因子表 `timezone` 严格一致，新建未注册表未指定时默认写入 `"UTC"`）；若 `metadata.json` 缺失 `timezone` 且调用方未显式传入 `tz`，读取与刷新将显式报错（零隐式回退）。
 - `attrs` 由 `@register_table(..., market=..., domain=..., freq=..., adj=...)` 或 `DataWriter.write(..., attrs=...)` 透传落盘，用于脱离 `table_id` 字符串硬编码进行数据集识别，可通过 `MetadataReader.get_attrs()` 与 `MetadataReader.find_tables(**attrs)` 检索。

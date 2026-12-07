@@ -141,6 +141,10 @@ df_raw = cq.data.timeseries.read(market="ashare", domain="kline", symbols="sh.60
 df_adj = cq.data.timeseries.read(market="ashare", domain="kline", symbols="sh.600000", adj="adj", start_date="2024-01-01")
 df_concept = cq.data.fields.read(market="ashare", domain="concept")
 
+# 大规模矩阵流式分批读取（by="symbols" | "dates"，恒定内存）
+for mat in cq.data.timeseries.iter_matrix(fields="close", market="ashare", domain="kline", freq="1d", by="symbols", batch_size=512):
+    pass
+
 # 物理表直读与触发同步
 df = cq.data.read("ashare.kline.1d.raw.baostock", symbols=["sh.600000"], columns=["datetime", "close"])
 cq.data.sync(["ashare.kline.1d.raw.baostock"], formats=["parquet"])

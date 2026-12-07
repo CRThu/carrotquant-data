@@ -17,7 +17,7 @@ import pytest
 from cq.data.config import settings
 from cq.data.service.models import MatrixData
 from cq.data.service.protocols import DataReaderProtocol, MetadataReaderProtocol
-from cq.data.service.data_reader import (
+from cq.data.service.reader import (
     DataReader,
     get_data_reader,
     read_events_as_matrix,
@@ -27,7 +27,7 @@ from cq.data.service.data_reader import (
     scan_fields,
     scan_series,
 )
-from cq.data.service.data_writer import DataWriter
+from cq.data.service.writer import DataWriter
 from cq.data.service.metadata_reader import MetadataReader
 from cq.data.storage.csv_storage import CSVStorage
 from cq.data.utils.time_utils import parse_date_to_ts, ts_to_iso
@@ -84,6 +84,7 @@ def _write_dual_format_series(root: Path, table_id: str) -> None:
         category="timeseries",
         formats=["parquet", "csv"],
         mode="overwrite",
+        tz="UTC",
     )
     assert res["status"] == "success"
 
@@ -109,6 +110,7 @@ def _write_dual_format_events(root: Path, table_id: str) -> None:
         category="events",
         formats=["parquet", "csv"],
         mode="overwrite",
+        tz="UTC",
     )
     assert res["status"] == "success"
 
@@ -298,7 +300,7 @@ def test_read_matrix_alignment_nan_and_tensor(temp_env, fmt):
         }
     )
     writer = DataWriter(data_dir=temp_env)
-    writer.write(table_id=table_id, df=df, category="timeseries", formats=[fmt], mode="overwrite")
+    writer.write(table_id=table_id, df=df, category="timeseries", formats=[fmt], mode="overwrite", tz="UTC")
 
     m = read_matrix(
         table_id=table_id,
@@ -401,6 +403,7 @@ def test_read_events_as_matrix_day_alignment_weekend_ffill_and_intraday(temp_env
         category="events",
         formats=["parquet"],
         mode="overwrite",
+        tz="UTC",
     )
 
     # 模拟 1m 日内多 Bar 目标时间轴：2024-01-05 两根 Bar + 2024-01-08 两根 Bar

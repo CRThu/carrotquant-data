@@ -1,24 +1,24 @@
 """
-cqdata/entrypoints/python_api.py
+cq/data/entrypoints/python_api.py
 
 Python SDK API 接入面模块。
 为 Python 量化脚本与交互环境提供干净、专一、直观的高阶函数调用。
 """
 
-from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, Literal, Optional, Sequence, Tuple, Union
 from pathlib import Path
 import numpy as np
 import polars as pl
 
-from cq.data.service import data_reader as dr
-from cq.data.service import modality
+from cq.data.service import reader as dr
+from cq.data.service import query
 from cq.data.service.models import MatrixData
-from cq.data.service.data_adjuster import AdjustmentFactors, DataAdjuster
+from cq.data.service.adjuster import AdjustmentFactors, DataAdjuster
 from cq.data.service import metadata_reader as mr
 from cq.data.service import sync_manager as sm
 from cq.data.config import settings
 from cq.data.service.metadata_manager import MetadataManager
-from cq.data.service.data_writer import DataWriter
+from cq.data.service.writer import DataWriter
 from cq.data.provider.provider_manager import ProviderManager
 
 
@@ -32,18 +32,22 @@ def read(
     format: str = "auto"
 ) -> pl.DataFrame:
     """
-    统一数据切片读取入口 (自动按 table_id 智能路由，支持内置及自定义数据表)
+    统一物理表长表读取入口（按 table_id 元数据自动路由到 timeseries / events / fields）。
+
+    返回窄/长表形态的 ``pl.DataFrame``（每行一条记录，保留磁盘原始列类型）。
+    大表查询务必通过 ``symbols`` / ``start_date`` / ``end_date`` / ``columns`` 缩减扫描范围；
+    若需先做表达式聚合或流式降维，请优先使用 ``scan()``；若需对齐的 ``时间×标的`` 纯数值二维矩阵，请使用 ``timeseries.matrix()``。
 
     Args:
-        table_id: 数据集 ID (例如 'ashare.kline.1d.raw.baostock' 或 'custom_table')
-        symbols: 证券代码或代码列表
-        start_date: 起始日期 ('YYYY-MM-DD')
-        end_date: 结束日期 ('YYYY-MM-DD')
-        columns: 选挑字段清单 (例如 ['timestamp', 'close', 'volume'])
-        format: 存储格式 ('auto', 'parquet', 'csv')
+        table_id: 数据集 ID（例如 ``'ashare.kline.1d.raw.baostock'`` 或自定义表名）。
+        symbols: 标的代码或代码列表；为 ``None`` 时读取全市场。
+        start_date: 起始日期（``'YYYY-MM-DD'``，仅对含时间轴的表生效）。
+        end_date: 结束日期（``'YYYY-MM-DD'``，仅对含时间轴的表生效）。
+        columns: 列裁剪清单（如 ``['symbol', 'timestamp', 'close']``）；强烈建议仅选所需列以降低内存占用。
+        format: 存储格式（``'auto'`` / ``'parquet'`` / ``'csv'``），默认优先 Parquet。
 
     Returns:
-        pl.DataFrame
+        pl.DataFrame: 长表数据；按 ``(symbol, timestamp)`` 有序（fields 表按静态结构返回）。
     """
     if not table_id or not isinstance(table_id, str):
         raise ValueError("table_id must be a non-empty string.")
@@ -85,9 +89,26 @@ def scan(
     end_date: Optional[str] = None,
     columns: Optional[Union[str, List[str]]] = None,
     format: str = "auto",
+    sort: bool = True,
 ) -> pl.LazyFrame:
     """
-    统一惰性扫描入口 (自动按 table_id 智能路由，返回未物化的 pl.LazyFrame)。
+    统一惰性扫描入口（按 table_id 自动路由，返回未物化的 ``pl.LazyFrame`` 长表）。
+
+    支持在 ``.collect()`` 前链式拼接 ``.filter()``、``.with_columns()``、``.group_by()`` 与 ``.cast(pl.Float32)``，
+    由 Polars 查询优化器下推谓词和列裁剪，是大规模数据降维聚合的首选入口。
+
+    Args:
+        table_id: 数据集 ID（例如 ``'ashare.kline.1m.raw.tdx'``）。
+        symbols: 标的代码或代码列表。
+        start_date: 起始日期（``'YYYY-MM-DD'``）。
+        end_date: 结束日期（``'YYYY-MM-DD'``）。
+        columns: 列裁剪清单；仅读取后续计算所需的列。
+        format: 存储格式（``'auto'`` / ``'parquet'`` / ``'csv'``）。
+        sort: 是否按 ``(symbol, timestamp)`` 做全局排序（默认 ``True``）。
+            仅做按日截面聚合或无需严格有序时设为 ``False``，可跳过跨分区全局排序并大幅降低峰值内存。
+
+    Returns:
+        pl.LazyFrame: 未物化的惰性长表。
     """
     if not table_id or not isinstance(table_id, str):
         raise ValueError("table_id must be a non-empty string.")
@@ -111,6 +132,7 @@ def scan(
             end_date=end_date,
             columns=columns,
             format=format,
+            sort=sort,
         )
     return dr.scan_series(
         table_id=table_id,
@@ -119,6 +141,7 @@ def scan(
         end_date=end_date,
         columns=columns,
         format=format,
+        sort=sort,
     )
 
 
@@ -143,9 +166,34 @@ class _TimeseriesSDK:
         source: Optional[str] = None,
         format: str = "auto",
         data_dir: Optional[Union[str, Path]] = None,
+        sort: bool = True,
     ) -> pl.DataFrame:
-        """读取时序 DataFrame，支持语义寻址与动态后复权。"""
-        _, df = modality.read_timeseries(
+        """
+        读取时序长表 ``pl.DataFrame``，支持语义寻址与动态后复权。
+
+        Args:
+            table_id: 显式数据表 ID；未传时按 ``(market, domain, freq, adj, source)`` 语义解析。
+            market: 市场标识（如 ``'ashare'`` / ``'aetf'`` / ``'aindex'``）。
+            domain: 数据域（如 ``'kline'``）。
+            freq: 频率（如 ``'1d'`` / ``'5m'`` / ``'1m'``）。
+            adj: 复权模式，``'raw'`` 为原始价格，``'adj'`` 为后复权。
+                若目标源无静态复权表，会额外扫描复权因子表并执行 ``join_asof`` 动态折算（大图高频下开销明显高于 ``matrix(..., adj='adj')``）。
+            factor_table_id: 可选，显式指定复权因子 ``events`` 表 ID。
+            factor_source: 可选，显式指定复权因子数据源（如 ``'baostock'``）。
+            adj_columns: 可选，自定义待复权价格列名；默认覆盖 ``open/high/low/close/preclose``。
+            symbols: 标的代码或代码列表。
+            start_date: 起始日期（``'YYYY-MM-DD'``）。
+            end_date: 结束日期（``'YYYY-MM-DD'``）。
+            columns: 列裁剪清单；强烈建议只取必要列。
+            source: 可选，指定数据源（如 ``'baostock'`` / ``'tdx'``）。
+            format: 存储格式（``'auto'`` / ``'parquet'`` / ``'csv'``）。
+            data_dir: 可选，覆盖默认数据根目录。
+            sort: 是否按 ``(symbol, timestamp)`` 全局排序（默认 ``True``）；无需有序时设为 ``False`` 可避免排序内存峰值。
+
+        Returns:
+            pl.DataFrame: 时序长表数据。
+        """
+        _, df = query.read_timeseries(
             table_id=table_id,
             market=market,
             domain=domain,
@@ -161,6 +209,7 @@ class _TimeseriesSDK:
             source=source,
             format=format,
             data_dir=data_dir,
+            sort=sort,
         )
         return df
 
@@ -182,9 +231,35 @@ class _TimeseriesSDK:
         source: Optional[str] = None,
         format: str = "auto",
         data_dir: Optional[Union[str, Path]] = None,
+        sort: bool = True,
     ) -> pl.LazyFrame:
-        """惰性扫描时序 LazyFrame，支持动态后复权。"""
-        return modality.scan_timeseries(
+        """
+        惰性扫描时序长表 ``pl.LazyFrame``，支持列裁剪下推与真惰性动态后复权。
+
+        适合先在 Polars Lazy 引擎中完成过滤、派生列、``.cast(pl.Float32)`` 或按日降维聚合再 ``.collect()``。
+
+        Args:
+            table_id: 显式数据表 ID；未传时按语义参数解析。
+            market: 市场标识（如 ``'ashare'``）。
+            domain: 数据域（如 ``'kline'``）。
+            freq: 频率（如 ``'1d'`` / ``'1m'``）。
+            adj: 复权模式（``'raw'`` | ``'adj'``）；动态后复权会在扫描流水线中关联复权因子表并做 ``join_asof`` 折算。
+            factor_table_id: 可选，显式指定复权因子表 ID。
+            factor_source: 可选，显式指定复权因子数据源。
+            adj_columns: 可选，自定义待复权价格列名。
+            symbols: 标的代码或代码列表。
+            start_date: 起始日期（``'YYYY-MM-DD'``）。
+            end_date: 结束日期（``'YYYY-MM-DD'``）。
+            columns: 列裁剪清单（已下推至动态复权前后，不会读取未请求的冗余列）。
+            source: 可选，数据源名称。
+            format: 存储格式（``'auto'`` / ``'parquet'`` / ``'csv'``）。
+            data_dir: 可选，覆盖默认数据根目录。
+            sort: 是否按 ``(symbol, timestamp)`` 排序（默认 ``True``）；截面或聚合前可设为 ``False`` 跳过全局排序。
+
+        Returns:
+            pl.LazyFrame: 未物化的时序惰性长表。
+        """
+        return query.scan_timeseries(
             table_id=table_id,
             market=market,
             domain=domain,
@@ -200,6 +275,7 @@ class _TimeseriesSDK:
             source=source,
             format=format,
             data_dir=data_dir,
+            sort=sort,
         )
 
     def matrix(
@@ -224,9 +300,122 @@ class _TimeseriesSDK:
         format: str = "auto",
         data_dir: Optional[Union[str, Path]] = None,
     ) -> MatrixData:
-        """提取时间×标的对齐矩阵 (MatrixData)，支持动态后复权。"""
-        return modality.matrix_timeseries(
+        """
+        提取时间×标的对齐的二维数值矩阵容器（``MatrixData``），支持原地动态后复权。
+
+        每个请求字段对应一张独立的 ``(T_dates, N_symbols)`` NumPy 二维数组（可通过 ``mat['close']`` 访问），
+        跳过全局排序与中间 pivot 宽表，适合卡尔曼滤波、协方差/PCA、Numba/向量化回测等纯数值密集计算。
+
+        Args:
+            fields: 要提取的数值字段名或列表，默认 ``('open', 'high', 'low', 'close', 'volume')``。
+            table_id: 显式数据表 ID；未传时按语义参数解析。
+            market: 市场标识（如 ``'ashare'``）。
+            domain: 数据域（如 ``'kline'``）。
+            freq: 频率（如 ``'1d'`` / ``'1m'``）。
+            adj: 复权模式（``'raw'`` | ``'adj'``）；动态复权直接在目标矩阵上原地乘法折算，无 ``join_asof`` 开销。
+            factor_table_id: 可选，显式指定复权因子表 ID。
+            factor_source: 可选，显式指定复权因子数据源。
+            adj_columns: 可选，自定义待复权价格列名。
+            symbols: 标的代码或代码列表。
+            start_date: 起始日期（``'YYYY-MM-DD'``）。
+            end_date: 结束日期（``'YYYY-MM-DD'``）。
+            dtype: 目标数组元素类型（默认 ``np.float64``）；大规模计算推荐传入 ``np.float32`` 直接减半内存。
+            fill_value: 缺失或停牌位置的填充值（默认 ``NaN``）。
+            order: NumPy 内存连续布局：
+                ``'C'``（行优先，默认）使同一时刻的全市场截面连续，适合横截面算子；
+                ``'F'``（列优先）使同一只股票的完整时间序列连续，适合单标的时间递推（如卡尔曼滤波、EMA）。
+            source: 可选，数据源名称。
+            format: 存储格式（``'auto'`` / ``'parquet'`` / ``'csv'``）。
+            data_dir: 可选，覆盖默认数据根目录。
+
+        Returns:
+            MatrixData: 包含对齐的 ``dates``、``symbols`` 与 ``arrays[field]`` 的矩阵容器。
+        """
+        return query.matrix_timeseries(
             fields=fields,
+            table_id=table_id,
+            market=market,
+            domain=domain,
+            freq=freq,
+            adj=adj,
+            factor_table_id=factor_table_id,
+            factor_source=factor_source,
+            adj_columns=adj_columns,
+            symbols=symbols,
+            start_date=start_date,
+            end_date=end_date,
+            dtype=dtype,
+            fill_value=fill_value,
+            order=order,
+            source=source,
+            format=format,
+            data_dir=data_dir,
+        )
+
+    def iter_matrix(
+        self,
+        fields: Union[str, Sequence[str]] = ("open", "high", "low", "close", "volume"),
+        *,
+        by: Literal["symbols", "dates"] = "symbols",
+        batch_size: Optional[int] = None,
+        step: Optional[int] = None,
+        table_id: Optional[str] = None,
+        market: Optional[str] = None,
+        domain: Optional[str] = None,
+        freq: Optional[str] = "1d",
+        adj: str = "raw",
+        factor_table_id: Optional[str] = None,
+        factor_source: Optional[str] = None,
+        adj_columns: Optional[Sequence[str]] = None,
+        symbols: Optional[Union[str, List[str]]] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        dtype: Any = np.float64,
+        fill_value: float = float("nan"),
+        order: Literal["C", "F"] = "C",
+        source: Optional[str] = None,
+        format: str = "auto",
+        data_dir: Optional[Union[str, Path]] = None,
+    ) -> Iterator[MatrixData]:
+        """
+        流式分批提取时间×标的对齐矩阵生成器（``Iterator[MatrixData]``），用于 1m 等大规模数据的恒定内存批处理。
+
+        每次迭代仅物化当前批次的 ``MatrixData``，处理完毕进入下一轮循环后立即释放内存。
+
+        Args:
+            fields: 要提取的数值字段名或列表，默认 ``('open', 'high', 'low', 'close', 'volume')``。
+            by: 切分轴：
+                ``'symbols'``（默认）沿标的列轴切分，所有批次自动对齐到同一全局 ``dates`` 时间轴，适合三维卡尔曼滤波等单标的时间递推；
+                ``'dates'`` 沿时间步行轴切分，跨不同频率保持单批矩阵内存近似恒定，适合截面计算与接力递推。
+            batch_size: 每批大小（正整数）；默认 ``None`` 时按确定性常量取值（``by='symbols'`` 取 ``512`` 只标的，``by='dates'`` 取 ``4096`` 个时间步）。
+            step: 滑动步长（正整数）；默认 ``None`` 时等于 ``batch_size``（互不重叠分批）。
+                传入 ``step < batch_size`` 可产生重叠滑动窗口（如 ``by='dates', batch_size=4096, step=2048``）。
+            table_id: 显式数据表 ID；未传时按语义参数解析。
+            market: 市场标识（如 ``'ashare'``）。
+            domain: 数据域（如 ``'kline'``）。
+            freq: 频率（如 ``'1d'`` / ``'1m'``）。
+            adj: 复权模式（``'raw'`` | ``'adj'``）。
+            factor_table_id: 可选，显式指定复权因子表 ID。
+            factor_source: 可选，显式指定复权因子数据源。
+            adj_columns: 可选，自定义待复权价格列名。
+            symbols: 标的代码或代码列表。
+            start_date: 起始日期（``'YYYY-MM-DD'``）。
+            end_date: 结束日期（``'YYYY-MM-DD'``）。
+            dtype: 目标数组元素类型（默认 ``np.float64``；大规模计算推荐传入 ``np.float32``）。
+            fill_value: 缺失或停牌位置填充值（默认 ``NaN``）。
+            order: NumPy 内存布局，``'C'`` 行优先（截面连续）或 ``'F'`` 列优先（单标的时间序列连续）。
+            source: 可选，数据源名称。
+            format: 存储格式（``'auto'`` / ``'parquet'`` / ``'csv'``）。
+            data_dir: 可选，覆盖默认数据根目录。
+
+        Yields:
+            MatrixData: 当前批次对齐后的二维数值矩阵容器。
+        """
+        return query.iter_matrix_timeseries(
+            fields=fields,
+            by=by,
+            batch_size=batch_size,
+            step=step,
             table_id=table_id,
             market=market,
             domain=domain,
@@ -264,8 +453,25 @@ class _EventsSDK:
         format: str = "auto",
         data_dir: Optional[Union[str, Path]] = None,
     ) -> pl.DataFrame:
-        """读取离散事件流 DataFrame。"""
-        _, df = modality.read_events(
+        """
+        读取离散事件流长表 ``pl.DataFrame``（如复权因子 ``adj_factor``、龙虎榜等）。
+
+        Args:
+            table_id: 显式数据表 ID；未传时按 ``(market, domain, source)`` 解析。
+            market: 市场标识（如 ``'ashare'``）。
+            domain: 事件域（如 ``'adj_factor'`` / ``'dragon_tiger'``）。
+            symbols: 标的代码或代码列表。
+            start_date: 起始日期（``'YYYY-MM-DD'``）。
+            end_date: 结束日期（``'YYYY-MM-DD'``）。
+            columns: 列裁剪清单。
+            source: 可选，数据源名称。
+            format: 存储格式（``'auto'`` / ``'parquet'`` / ``'csv'``）。
+            data_dir: 可选，覆盖默认数据根目录。
+
+        Returns:
+            pl.DataFrame: 离散事件长表。
+        """
+        _, df = query.read_events(
             table_id=table_id,
             market=market,
             domain=domain,
@@ -293,8 +499,25 @@ class _EventsSDK:
         format: str = "auto",
         data_dir: Optional[Union[str, Path]] = None,
     ) -> pl.LazyFrame:
-        """惰性扫描离散事件流 LazyFrame。"""
-        return modality.scan_events(
+        """
+        惰性扫描离散事件流 ``pl.LazyFrame``。
+
+        Args:
+            table_id: 显式数据表 ID；未传时按 ``(market, domain, source)`` 解析。
+            market: 市场标识。
+            domain: 事件域。
+            symbols: 标的代码或代码列表。
+            start_date: 起始日期（``'YYYY-MM-DD'``）。
+            end_date: 结束日期（``'YYYY-MM-DD'``）。
+            columns: 列裁剪清单。
+            source: 可选，数据源名称。
+            format: 存储格式（``'auto'`` / ``'parquet'`` / ``'csv'``）。
+            data_dir: 可选，覆盖默认数据根目录。
+
+        Returns:
+            pl.LazyFrame: 未物化的离散事件惰性长表。
+        """
+        return query.scan_events(
             table_id=table_id,
             market=market,
             domain=domain,
@@ -325,8 +548,29 @@ class _EventsSDK:
         format: str = "auto",
         data_dir: Optional[Union[str, Path]] = None,
     ) -> MatrixData:
-        """将稀疏事件表对齐到目标 (dates, symbols) 网格。"""
-        return modality.matrix_events(
+        """
+        将稀疏事件表对齐投影到目标 ``(dates, symbols)`` 二维数值网格（``MatrixData``）。
+
+        Args:
+            fields: 要投影的数值字段名或列表（如 ``'back_adj_factor'``）。
+            dates: 目标时间坐标轴（通常直接传入 ``mat.dates``）。
+            symbols: 目标标的坐标轴（通常直接传入 ``mat.symbols``）。
+            table_id: 显式数据表 ID；未传时按语义参数解析。
+            market: 市场标识。
+            domain: 事件域。
+            align_by: 时间对齐方式；``'day'`` 按自然日对齐（适合分钟线对齐日频事件），``'exact'`` 按精确时间戳对齐。
+            ffill: 事件发生后是否向后前向填充至下一次事件（默认 ``True``）。
+            fill_value: 首个事件之前或无事件标的的默认填充值（默认 ``NaN``）。
+            dtype: 目标数组元素类型（默认 ``np.float64``，可选 ``np.float32``）。
+            order: NumPy 内存布局，``'C'`` 行优先（时间截面连续）或 ``'F'`` 列优先（单标的时间序列连续）。
+            source: 可选，数据源名称。
+            format: 存储格式（``'auto'`` / ``'parquet'`` / ``'csv'``）。
+            data_dir: 可选，覆盖默认数据根目录。
+
+        Returns:
+            MatrixData: 与目标 ``(dates, symbols)`` 严格对齐的事件矩阵。
+        """
+        return query.matrix_events(
             fields=fields,
             dates=dates,
             symbols=symbols,
@@ -359,8 +603,23 @@ class _FieldsSDK:
         format: str = "auto",
         data_dir: Optional[Union[str, Path]] = None,
     ) -> pl.DataFrame:
-        """读取无时间轴静态/截面映射 DataFrame。"""
-        _, df = modality.read_fields(
+        """
+        读取无时间轴静态/截面映射表 ``pl.DataFrame``（如概念板块 ``concept``、行业 ``industry``）。
+
+        Args:
+            table_id: 显式数据表 ID；未传时按 ``(market, domain, source)`` 解析。
+            market: 市场标识。
+            domain: 数据域（如 ``'concept'`` / ``'industry'``）。
+            symbols: 标的代码或代码列表。
+            columns: 列裁剪清单。
+            source: 可选，数据源名称。
+            format: 存储格式（``'auto'`` / ``'parquet'`` / ``'csv'``）。
+            data_dir: 可选，覆盖默认数据根目录。
+
+        Returns:
+            pl.DataFrame: 静态截面映射长表。
+        """
+        _, df = query.read_fields(
             table_id=table_id,
             market=market,
             domain=domain,
@@ -384,8 +643,23 @@ class _FieldsSDK:
         format: str = "auto",
         data_dir: Optional[Union[str, Path]] = None,
     ) -> pl.LazyFrame:
-        """惰性扫描无时间轴静态/截面映射 LazyFrame。"""
-        return modality.scan_fields(
+        """
+        惰性扫描无时间轴静态/截面映射表 ``pl.LazyFrame``。
+
+        Args:
+            table_id: 显式数据表 ID；未传时按 ``(market, domain, source)`` 解析。
+            market: 市场标识。
+            domain: 数据域。
+            symbols: 标的代码或代码列表。
+            columns: 列裁剪清单。
+            source: 可选，数据源名称。
+            format: 存储格式（``'auto'`` / ``'parquet'`` / ``'csv'``）。
+            data_dir: 可选，覆盖默认数据根目录。
+
+        Returns:
+            pl.LazyFrame: 未物化的静态截面惰性表。
+        """
+        return query.scan_fields(
             table_id=table_id,
             market=market,
             domain=domain,
@@ -412,6 +686,7 @@ def write(
     partition: Optional[str] = None,
     data_dir: Optional[Union[str, Path]] = None,
     attrs: Optional[Dict[str, Any]] = None,
+    tz: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     统一数据写入与导入入口。
@@ -426,6 +701,8 @@ def write(
         sort_keys: 事件表排序字段列表
         partition: 分区策略 ('year', 'month', 'auto')
         data_dir: 自定义存储根目录 (可选)
+        attrs: 附加元数据字段 (可选)
+        tz: 显式指定表级市场 IANA 时区 (如 'Asia/Shanghai'、'America/New_York')，可选
 
     Returns:
         Dict[str, Any]: 包含 table_id, category, formats, rows_written 等信息的字典
@@ -440,6 +717,7 @@ def write(
         sort_keys=sort_keys,
         partition=partition,
         attrs=attrs,
+        tz=tz,
     )
 
 
@@ -451,9 +729,10 @@ def register_provider(
     description: str = "",
     desc: str = "",
     tables: Optional[Any] = None,
+    timezone: Optional[str] = None,
 ) -> Union[Any, Callable]:
     """
-    注册自定义数据源 Provider 驱动 (支持普通函数调用与类装饰器两种模式，支持声明数据源描述与 tables 清单)。
+    注册自定义数据源 Provider 驱动 (支持普通函数调用与类装饰器两种模式，支持声明数据源描述、默认时区与 tables 清单)。
     """
     return ProviderManager.register_provider(
         source=source,
@@ -462,6 +741,7 @@ def register_provider(
         description=description,
         desc=desc,
         tables=tables,
+        timezone=timezone,
     )
 
 
@@ -470,6 +750,7 @@ def register_table(
     *,
     category: str = "timeseries",
     sort_keys: Optional[List[str]] = None,
+    timezone: Optional[str] = None,
     name: str = "",
     description: str = "",
     desc: str = "",
@@ -489,6 +770,7 @@ def register_table(
         table=table,
         category=category,
         sort_keys=sort_keys,
+        timezone=timezone,
         name=name,
         description=description,
         desc=desc,

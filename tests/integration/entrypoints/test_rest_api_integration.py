@@ -48,6 +48,7 @@ def test_rest_api_full_flow_with_physical_storage(temp_data_dir, monkeypatch):
         metadata={
             "table_id": table_id,
             "category": "timeseries",
+            "timezone": "Asia/Shanghai",
             "attrs": {"market": "ashare", "domain": "kline", "freq": "1d", "adj": "raw"},
             "schema": {"timestamp": "Int64", "datetime": "String", "symbol": "String", "open": "Float64", "high": "Float64", "low": "Float64", "close": "Float64", "volume": "Float64"},
             "statistics": {
@@ -185,7 +186,7 @@ def test_rest_api_dynamic_routes_ashare(temp_data_dir, monkeypatch):
     真实物理存储端到端验证 REST /api/v1/timeseries (ashare)：
     覆盖 1d/5m/1m × raw/adj(静态+动态) × parquet/csv。
     """
-    from cq.data.service.data_writer import DataWriter
+    from cq.data.service.writer import DataWriter
 
     monkeypatch.setattr("cq.data.config.settings.data_dir", str(temp_data_dir))
     writer = DataWriter(data_dir=temp_data_dir)
@@ -228,7 +229,7 @@ def test_rest_api_dynamic_routes_etf_index_and_custom_attrs(temp_data_dir, monke
     真实物理存储端到端验证 REST /api/v1/timeseries：
     覆盖 aetf 1d/1m 动态复权、aindex 1d/1m 及 adj=adj 拦截、自定义 attrs 外部表路由。
     """
-    from cq.data.service.data_writer import DataWriter
+    from cq.data.service.writer import DataWriter
     from cq.data.service.metadata_manager import MetadataManager
 
     monkeypatch.setattr("cq.data.config.settings.data_dir", str(temp_data_dir))
@@ -280,6 +281,7 @@ def test_rest_api_dynamic_routes_etf_index_and_custom_attrs(temp_data_dir, monke
             "table_id": "my_custom_crypto_alias",
             "category": "timeseries",
             "formats": ["parquet"],
+            "tz": "UTC",
             "attrs": {"market": "crypto", "domain": "kline", "freq": "1d", "adj": "raw", "source": "binance"},
             "data": [{"symbol": "BTC.USDT", "timestamp": 1717570800000, "close": 68000.0}],
         },
@@ -303,6 +305,7 @@ def test_rest_api_dynamic_routes_etf_index_and_custom_attrs(temp_data_dir, monke
         formats=["parquet"],
         mode="overwrite",
         attrs={"market": "crypto", "domain": "kline", "freq": "5m", "adj": "adj"},
+        tz="UTC",
     )
     MetadataManager.generate(
         temp_data_dir / "crypto_5m_adj_okx.parquet",
@@ -322,7 +325,7 @@ def test_rest_api_dynamic_routes_events_and_fields(temp_data_dir, monkeypatch):
     真实物理存储端到端验证 REST 事件/属性表动态路由：
     覆盖 concept / industry / adj_factor / dragon_tiger / inst_trade。
     """
-    from cq.data.service.data_writer import DataWriter
+    from cq.data.service.writer import DataWriter
 
     monkeypatch.setattr("cq.data.config.settings.data_dir", str(temp_data_dir))
     writer = DataWriter(data_dir=temp_data_dir)
@@ -410,4 +413,63 @@ def test_rest_api_dynamic_routes_events_and_fields(temp_data_dir, monkeypatch):
         assert r.status_code == 200, f"{url} -> {r.text}"
         assert r.json()["table_id"] == expected_table
         assert r.json()["count"] == 1
+
+
+def test_rest_api_timezone_contract_and_write_tz(temp_data_dir, monkeypatch):
+    """端到端验证 REST API：POST /write 透传 tz、缺失 timezone 报 400、复权时区不匹配报 400。"""
+    import json
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    monkeypatch.setattr("cq.data.config.settings.data_dir", str(temp_data_dir))
+    ts_est = int(datetime(2024, 12, 31, 20, 0, 0, tzinfo=ZoneInfo("America/New_York")).timestamp() * 1000)
+
+    # 1. POST /api/v1/write 透传 tz="America/New_York"
+    resp_w = client.post(
+        "/api/v1/write",
+        json={
+            "table_id": "us.kline.1d.raw.custom",
+            "category": "timeseries",
+            "formats": ["parquet"],
+            "mode": "overwrite",
+            "tz": "America/New_York",
+            "data": [{"symbol": "AAPL", "timestamp": ts_est, "close": 250.0}],
+        },
+    )
+    assert resp_w.status_code == 200, resp_w.text
+
+    # 2. 按市场日界 2024-12-31 查询（物理落在 UTC year=2025）
+    resp_q = client.get(
+        "/api/v1/timeseries?table_id=us.kline.1d.raw.custom&start_date=2024-12-31&end_date=2024-12-31"
+    )
+    assert resp_q.status_code == 200, resp_q.text
+    assert resp_q.json()["count"] == 1
+    assert resp_q.json()["timezone"] == "America/New_York"
+
+    # 3. 写入 Asia/Shanghai 因子表，动态复权时区不匹配应返回 400
+    resp_f = client.post(
+        "/api/v1/write",
+        json={
+            "table_id": "us.adj_factor.custom",
+            "category": "events",
+            "formats": ["parquet"],
+            "mode": "overwrite",
+            "tz": "Asia/Shanghai",
+            "data": [{"symbol": "AAPL", "timestamp": ts_est, "back_adj_factor": 2.0}],
+        },
+    )
+    assert resp_f.status_code == 200, resp_f.text
+    resp_mismatch = client.get(
+        "/api/v1/timeseries?table_id=us.kline.1d.raw.custom&adj=adj&factor_table_id=us.adj_factor.custom"
+    )
+    assert resp_mismatch.status_code == 400
+
+    # 4. metadata.json 缺失 timezone 时返回 400
+    meta_path = temp_data_dir / "us.kline.1d.raw.custom.parquet" / "metadata.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta.pop("timezone", None)
+    meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    resp_missing = client.get("/api/v1/timeseries?table_id=us.kline.1d.raw.custom")
+    assert resp_missing.status_code == 400
+
 

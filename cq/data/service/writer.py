@@ -1,5 +1,5 @@
 """
-cqdata/service/data_writer.py
+cqdata/service/writer.py
 
 数据写入与导入服务模块。
 负责将外部 DataFrame 标准化并落地至本地存储 (Parquet / CSV)，
@@ -9,6 +9,7 @@ cqdata/service/data_writer.py
 import time
 from pathlib import Path
 from typing import List, Optional, Union, Dict, Any
+from zoneinfo import ZoneInfo
 import polars as pl
 from cq.data.logger import get_logger
 
@@ -16,13 +17,12 @@ logger = get_logger(__name__)
 
 from cq.data.config import settings
 from cq.data.service.metadata_manager import MetadataManager
-from cq.data.storage.metadata import detect_parquet_layout, refresh_metadata_from_storage, resolve_table_dir
+from cq.data.storage.metadata import _UNSET, detect_parquet_layout, refresh_metadata_from_storage, resolve_table_dir, resolve_write_timezone
 from cq.data.storage.storage_factory import StorageFactory
-from cq.data.utils.time_utils import ts_to_iso, parse_date_to_ts
+from cq.data.utils.time_utils import DEFAULT_TIMEZONE
 from cq.data.provider.base import VALID_CATEGORIES
 from cq.data.provider.data_cleaner import DataCleaner
 from cq.data.provider.provider_manager import ProviderManager
-from cq.data.storage.metadata import _UNSET
 
 
 class DataWriter:
@@ -41,10 +41,35 @@ class DataWriter:
         self.data_dir = Path(data_dir) if data_dir else Path(settings.data_dir)
         self.meta_mgr = MetadataManager(str(self.data_dir))
 
+    def _resolve_write_timezone(
+        self,
+        table_id: str,
+        formats: List[str],
+        explicit_tz: Optional[str],
+        *,
+        category: str = "timeseries",
+    ) -> str:
+        """收集既有 metadata 与注册表规格后委派给 resolve_write_timezone (SSOT)。"""
+        existing_meta: Optional[Dict[str, Any]] = None
+        for fmt in formats:
+            loaded = self.meta_mgr.load(table_id, fmt)
+            if isinstance(loaded, dict) and isinstance(loaded.get("timezone"), str) and loaded["timezone"].strip():
+                existing_meta = loaded
+                break
+        spec = ProviderManager.get_table_spec(table_id)
+        return resolve_write_timezone(
+            table_id,
+            category,
+            explicit_tz=explicit_tz,
+            existing_metadata=existing_meta,
+            spec_timezone=spec.timezone if spec is not None else None,
+        )
+
     def _normalize_dataframe(
         self,
         df: pl.DataFrame,
         category: str = "timeseries",
+        tz: str = DEFAULT_TIMEZONE,
     ) -> tuple[pl.DataFrame, str]:
         """
         验证并标准化 DataFrame 的时间与主键列。
@@ -83,9 +108,9 @@ class DataWriter:
         # 2. 如果缺少 timestamp 但有 date 或 datetime，进行标准化
         if "timestamp" not in result_df.columns:
             if "date" in result_df.columns:
-                result_df = DataCleaner.standardize(result_df, time_col="date")
+                result_df = DataCleaner.standardize(result_df, time_col="date", source_tz=tz, display_tz=tz)
             elif "datetime" in result_df.columns:
-                result_df = DataCleaner.standardize(result_df, time_col="datetime")
+                result_df = DataCleaner.standardize(result_df, time_col="datetime", source_tz=tz, display_tz=tz)
 
         # 3. 如果已有 timestamp 但缺少 datetime，补齐 datetime
         if "timestamp" in result_df.columns and "datetime" not in result_df.columns:
@@ -95,7 +120,7 @@ class DataWriter:
             result_df = result_df.with_columns(
                 pl.from_epoch(pl.col("timestamp"), time_unit="ms")
                 .dt.replace_time_zone("UTC")
-                .dt.convert_time_zone("Asia/Shanghai")
+                .dt.convert_time_zone(tz)
                 .dt.strftime("%Y-%m-%dT%H:%M:%S%.3f%:z")
                 .alias("datetime")
             )
@@ -128,6 +153,7 @@ class DataWriter:
         sort_keys: Optional[List[str]] = None,
         partition: Optional[str] = None,
         attrs: Optional[Dict[str, Any]] = None,
+        tz: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         写入数据至指定的本地数据表
@@ -157,8 +183,10 @@ class DataWriter:
         if mode not in ("append", "overwrite"):
             raise ValueError(f"Invalid mode: {mode}. Must be 'append' or 'overwrite'.")
 
+        resolved_tz = self._resolve_write_timezone(table_id, target_formats, tz, category=category)
+
         # 标准化 DataFrame
-        normalized_df, resolved_category = self._normalize_dataframe(df, category)
+        normalized_df, resolved_category = self._normalize_dataframe(df, category, tz=resolved_tz)
 
         if normalized_df.is_empty():
             logger.warning(f"DataWriter: Attempting to write empty DataFrame to {table_id}. Skipping.")
@@ -198,7 +226,7 @@ class DataWriter:
             storage.finalize(table_id, mode=mode, sort_keys=sort_keys if resolved_category in ("events", "fields") else None)
 
             # 更新 metadata.json
-            self._update_metadata(table_id, fmt, storage, normalized_df, resolved_category, attrs=attrs)
+            self._update_metadata(table_id, fmt, storage, normalized_df, resolved_category, attrs=attrs, tz_name=resolved_tz)
 
         logger.info(f"[+] Successfully written {len(normalized_df)} rows to table '{table_id}' ({target_formats}).")
         return {
@@ -217,6 +245,7 @@ class DataWriter:
         df: pl.DataFrame,
         category: str,
         attrs: Optional[Dict[str, Any]] = None,
+        tz_name: Optional[str] = None,
     ):
         """物理巡检并原子化保存 metadata.json"""
         resolved_attrs: Any = _UNSET
@@ -234,6 +263,7 @@ class DataWriter:
             storage,
             category=category,
             df_hint=df,
+            tz_name=tz_name,
             meta_mgr=self.meta_mgr,
             provider=None,
             attrs=resolved_attrs,
@@ -250,6 +280,7 @@ def write(
     partition: Optional[str] = None,
     data_dir: Optional[Union[str, Path]] = None,
     attrs: Optional[Dict[str, Any]] = None,
+    tz: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     写入数据至指定数据表的快捷函数
@@ -264,6 +295,7 @@ def write(
         partition: 分区策略 ('year', 'month', 'auto')
         data_dir: 自定义数据存储根目录
         attrs: 可选数据集结构化属性字典
+        tz: 可选表级市场时区 (如 'Asia/Shanghai', 'America/New_York', 'UTC')
     """
 
     writer = DataWriter(data_dir=data_dir)
@@ -276,4 +308,5 @@ def write(
         sort_keys=sort_keys,
         partition=partition,
         attrs=attrs,
+        tz=tz,
     )

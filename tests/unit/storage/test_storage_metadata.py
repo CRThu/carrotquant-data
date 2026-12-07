@@ -13,7 +13,7 @@ from pathlib import Path
 import polars as pl
 
 from cq.data.living.scheduled_runner import ScheduledTableRunner
-from cq.data.service.data_reader import DataReader
+from cq.data.service.reader import DataReader
 from cq.data.service.sync_manager import SyncManager
 from cq.data.storage.metadata import (
     detect_parquet_layout,
@@ -101,7 +101,7 @@ def test_refresh_metadata_handles_monthly_schema_fallback(tmp_path: Path):
     storage.finalize(table_id)
 
     sync_mgr = SyncManager(data_dir=str(tmp_path))
-    sync_mgr._update_metadata(table_id, "parquet", storage, None, data_written=True, force_refresh=True)
+    sync_mgr._update_metadata(table_id, "parquet", storage, None, data_written=True, force_refresh=True, tz_name="Asia/Shanghai")
     loaded = sync_mgr.metadata_mgr.load(table_id, "parquet")
     assert loaded["partition"] == "month"
     assert loaded["schema"] == {"symbol": "String", "timestamp": "Int64", "datetime": "String", "close": "Float64"}
@@ -128,6 +128,7 @@ def test_refresh_metadata_handles_monthly_schema_fallback(tmp_path: Path):
             "table_id": "ashare.flat_refresh",
             "category": "fields",
             "format": "parquet",
+            "timezone": "UTC",
             "schema": {"board_code": "String", "extra_rate": "Float64", "removed_col": "Int64"},
         },
     )
@@ -185,6 +186,7 @@ def test_resolve_data_files_and_custom_filenames(tmp_path: Path):
             "format": "parquet",
             "layout": "flat",
             "partition": "none",
+            "timezone": "UTC",
             "schema": {"symbol": "String", "name": "String"},
         },
         format_suffix=True,
@@ -217,6 +219,7 @@ def test_resolve_data_files_and_custom_filenames(tmp_path: Path):
             "format": "csv",
             "layout": "flat",
             "partition": "none",
+            "timezone": "UTC",
             "schema": {"board_code": "String", "symbol": "String"},
         },
         format_suffix=True,

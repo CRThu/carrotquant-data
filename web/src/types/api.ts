@@ -274,6 +274,7 @@ export interface TablesResponse {
 export interface QueryMatrixResponse {
   category?: 'timeseries' | 'events' | 'fields';
   table_id: string;
+  timezone?: string;
   total: number;
   page: number;
   page_size: number;

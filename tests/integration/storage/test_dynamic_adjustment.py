@@ -60,6 +60,7 @@ def populated_kline_and_factor_storage(temp_data_dir):
         "table_id": "ashare.adj_factor.baostock",
         "category": "events",
         "format": "parquet",
+        "timezone": "Asia/Shanghai",
         "schema": {"symbol": "String", "datetime": "String", "timestamp": "Int64", "back_adj_factor": "Float64"},
         "statistics": {"start_datetime": "2023-05-10T15:00:00.000+08:00", "end_datetime": "2024-06-04T15:00:00.000+08:00", "total_rows": 3}
     })
@@ -103,6 +104,7 @@ def populated_kline_and_factor_storage(temp_data_dir):
         "table_id": "ashare.kline.1d.raw.baostock",
         "category": "timeseries",
         "format": "parquet",
+        "timezone": "Asia/Shanghai",
         "schema": {
             "symbol": "String", "datetime": "String", "timestamp": "Int64",
             "open": "Float64", "high": "Float64", "low": "Float64", "close": "Float64",
@@ -150,6 +152,7 @@ def populated_kline_and_factor_storage(temp_data_dir):
         "table_id": "ashare.kline.1m.raw.tdx",
         "category": "timeseries",
         "format": "parquet",
+        "timezone": "Asia/Shanghai",
         "schema": {
             "symbol": "String", "datetime": "String", "timestamp": "Int64",
             "open": "Float64", "high": "Float64", "low": "Float64", "close": "Float64",
@@ -264,6 +267,7 @@ def test_end_to_end_static_adj_precedence(populated_kline_and_factor_storage, te
         "table_id": "ashare.kline.1d.adj.baostock",
         "category": "timeseries",
         "format": "parquet",
+        "timezone": "Asia/Shanghai",
         "schema": {
             "symbol": "String", "datetime": "String", "timestamp": "Int64",
             "open": "Float64", "high": "Float64", "low": "Float64", "close": "Float64",
@@ -356,6 +360,7 @@ def test_end_to_end_matrix_adjustment_1d_1m_and_aetf(populated_kline_and_factor_
         "table_id": "aetf.kline.1d.raw.stockdb",
         "category": "timeseries",
         "format": "parquet",
+        "timezone": "Asia/Shanghai",
         "schema": {
             "symbol": "String", "datetime": "String", "timestamp": "Int64",
             "open": "Float64", "close": "Float64", "volume": "Float64",
@@ -380,6 +385,7 @@ def test_end_to_end_matrix_adjustment_1d_1m_and_aetf(populated_kline_and_factor_
         "table_id": "aetf.adj_factor.stockdb",
         "category": "event",
         "format": "parquet",
+        "timezone": "Asia/Shanghai",
         "schema": {"symbol": "String", "datetime": "String", "timestamp": "Int64", "back_adj_factor": "Float64"},
         "statistics": {
             "start_datetime": "2024-06-04T15:00:00.000+08:00",
@@ -412,7 +418,7 @@ def test_end_to_end_matrix_adjustment_1d_1m_and_aetf(populated_kline_and_factor_
 
 def test_end_to_end_5m_csv_aetf_1m_aindex_and_factor_source(populated_kline_and_factor_storage, temp_data_dir):
     """端到端验证：5m 频率、CSV 格式复权、AETF 1m、AIndex 多周期及显式 factor_source 切换。"""
-    from cq.data.service.data_writer import DataWriter
+    from cq.data.service.writer import DataWriter
 
     writer = DataWriter(data_dir=temp_data_dir)
 

@@ -149,6 +149,8 @@ async def test_calendar_service_priority_stops_on_primary_success(tmp_path: Path
     """验证单一活动源原则：主力源成功时直接采信并停止，绝不冗余请求低优先级备源"""
     cache_file = tmp_path / "trade_calendar.json"
     cfg = CalendarConfig(
+        update_at=None,
+        sources=[],
         file=str(cache_file),
         sessions=["09:30-11:30", "13:00-15:00"],
         timezone="Asia/Shanghai",
@@ -196,6 +198,8 @@ async def test_calendar_service_priority_stops_on_primary_success(tmp_path: Path
 
     # 跨日夜盘时段测试 (21:00-02:30)
     night_cfg = CalendarConfig(
+        update_at=None,
+        sources=[],
         file=str(cache_file),
         sessions=["09:00-11:30", "21:00-02:30"],
         timezone="Asia/Shanghai",
@@ -210,7 +214,7 @@ async def test_calendar_service_priority_stops_on_primary_success(tmp_path: Path
 @pytest.mark.asyncio
 async def test_calendar_service_priority_fallback_and_total_failure(tmp_path: Path):
     """验证主力源失败或返回空时自动顺位回退至备源，全部失效时抛出 RuntimeError"""
-    cfg = CalendarConfig(file=str(tmp_path / "cal.json"))
+    cfg = CalendarConfig(update_at=None, sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(tmp_path / "cal.json"))
     bad_primary = FakeCalendarSource("szse", {}, should_fail=True)
     empty_secondary = FakeCalendarSource("empty_src", {})
     ok_backup = FakeCalendarSource("baostock", {"2026-11-25": True})
@@ -232,6 +236,9 @@ async def test_calendar_service_priority_fallback_and_total_failure(tmp_path: Pa
 async def test_calendar_config_explicit_priority_ordering(monkeypatch, tmp_path: Path):
     """验证显式配置 priority=1 时优先于排在前面的 priority=2 源"""
     cfg = CalendarConfig(
+        update_at=None,
+        sessions=["09:30-11:30", "13:00-15:00"],
+        timezone="Asia/Shanghai",
         file=str(tmp_path / "cal.json"),
         sources=[
             {"name": "szse", "priority": 2},
@@ -261,6 +268,8 @@ async def test_calendar_ensure_ready_cache_fallback_and_cooldown(tmp_path):
     """验证无缓存冷启动失败直接抛错；有有效缓存时例行刷新失败保留旧缓存并按冷却间隔重试。"""
     cache_file = tmp_path / "cal.json"
     cfg = CalendarConfig(
+        sessions=["09:30-11:30", "13:00-15:00"],
+        timezone="Asia/Shanghai",
         file=str(cache_file),
         update_at="00:00",
         sources=[SourceItemConfig(name="szse")],
@@ -317,6 +326,9 @@ def test_calendar_seconds_until_next_session_and_night_session(tmp_path):
     tz_sh = ZoneInfo("Asia/Shanghai")
     cal = TradeCalendarService(
         CalendarConfig(
+            update_at=None,
+            sources=[],
+            timezone="Asia/Shanghai",
             file=str(tmp_path / "cal.json"),
             sessions=["09:30-11:30", "13:00-15:00"],
         )
@@ -330,6 +342,9 @@ def test_calendar_seconds_until_next_session_and_night_session(tmp_path):
 
     night_cal = TradeCalendarService(
         CalendarConfig(
+            update_at=None,
+            sources=[],
+            timezone="Asia/Shanghai",
             file=str(tmp_path / "night_cal.json"),
             sessions=["09:00-11:30", "21:00-02:30"],
         )
@@ -361,7 +376,7 @@ async def test_calendar_single_cooldown_with_respect_cooldown_false(tmp_path):
             raise RuntimeError("transient network error")
 
     cal = TradeCalendarService(
-        CalendarConfig(file=str(tmp_path / "cal.json"), update_at="08:30", retry_interval="50ms"),
+        CalendarConfig(sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(tmp_path / "cal.json"), update_at="08:30", retry_interval="50ms"),
         sources=[_FlakyCalSource()],
         refresh_retry_seconds=60.0,
     )
@@ -385,3 +400,47 @@ async def test_calendar_single_cooldown_with_respect_cooldown_false(tmp_path):
     await asyncio.sleep(0.06)
     await daily.tick_once(now=now_t)
     assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_calendar_service_sync_preserves_history_and_overwrites_range(tmp_path: Path):
+    """验证日历 sync() 保留历史区间交易日、仅覆盖刷新本次同步区间，消除跨年边界丢失问题。"""
+
+    class _YearStubSource(BaseCalendarSource):
+        name = "year_stub"
+
+        def __init__(self, mapping):
+            self._mapping = mapping
+
+        async def fetch_range(self, start_date: str, end_date: str):
+            return {k: v for k, v in self._mapping.items() if start_date <= k <= end_date}
+
+    cache_file = tmp_path / "trade_calendar.json"
+    cfg = CalendarConfig(sources=[], timezone="Asia/Shanghai", file=str(cache_file), update_at=None, sessions=[])
+
+    # 1. 先同步 2025 年
+    svc_2025 = TradeCalendarService(
+        cfg,
+        sources=[_YearStubSource({"2025-12-30": True, "2025-12-31": True})],
+    )
+    await svc_2025.sync("2025-01-01", "2025-12-31", save=True)
+    assert svc_2025.trading_days == ["2025-12-30", "2025-12-31"]
+
+    # 2. 新实例同步 2026 年，应从磁盘载入并保留 2025 年交易日，仅覆盖 2026 区间
+    svc_2026 = TradeCalendarService(
+        cfg,
+        sources=[_YearStubSource({"2026-01-04": True, "2026-01-05": True})],
+    )
+    payload = await svc_2026.sync("2026-01-01", "2026-12-31", save=True)
+    assert payload["start_date"] == "2025-01-01"
+    assert payload["end_date"] == "2026-12-31"
+    assert svc_2026.trading_days == ["2025-12-30", "2025-12-31", "2026-01-04", "2026-01-05"]
+    assert svc_2026.get_prev_trading_day("2026-01-04") == "2025-12-31"
+
+    # 3. 重拉 2026 区间（假设 2026-01-05 改为休市），应覆盖 2026 区间但继续保留 2025
+    svc_2026_fix = TradeCalendarService(
+        cfg,
+        sources=[_YearStubSource({"2026-01-04": True, "2026-01-05": False})],
+    )
+    await svc_2026_fix.sync("2026-01-01", "2026-12-31", save=True)
+    assert svc_2026_fix.trading_days == ["2025-12-30", "2025-12-31", "2026-01-04"]

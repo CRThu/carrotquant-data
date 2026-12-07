@@ -59,7 +59,7 @@ def test_register_provider_with_stacked_register_table_decorators(isolated_regis
     """验证 @register_provider + 多行 @register_table 叠加装饰器的注册顺序与双向查询。"""
     init_calls = 0
 
-    @register_provider("mocksrc", name="模拟数据源", desc="用于单测的模拟数据源")
+    @register_provider("mocksrc", name="模拟数据源", desc="用于单测的模拟数据源", timezone="Asia/Shanghai")
     @register_table("ashare.kline.1d.raw", category="timeseries", name="日线", desc="日线行情")
     @register_table("ashare.adj_factor.mocksrc", category="events", name="复权因子")
     @register_table("ashare.concept", category="fields", sort_keys=["board_code", "symbol"], name="概念板块")
@@ -124,7 +124,7 @@ def test_register_provider_invalid_category_fails_fast(isolated_registry):
 
 def test_register_table_dispersed_attrs_and_find_tables(isolated_registry):
     """验证 @register_table 分散维度参数组装为 TableSpec.attrs，并支持 find_tables / resolve_table_id。"""
-    @register_provider("usmock", name="US Mock")
+    @register_provider("usmock", name="US Mock", timezone="America/New_York")
     @register_table(
         "us.kline.1m.raw",
         category="timeseries",

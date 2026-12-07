@@ -46,7 +46,8 @@ class MatrixData:
         """单字段返回 2D (T, N) 矩阵，多字段沿末轴堆叠为 3D (T, N, F) 张量。"""
         target_fields = fields if fields is not None else self.fields
         if not target_fields:
-            return np.empty((len(self.dates), len(self.symbols), 0), dtype=np.float64)
+            fallback_dtype = next(iter(self.arrays.values())).dtype if self.arrays else np.float64
+            return np.empty((len(self.dates), len(self.symbols), 0), dtype=fallback_dtype)
         if len(target_fields) == 1:
             return self.arrays[target_fields[0]]
         return np.stack([self.arrays[f] for f in target_fields], axis=-1)

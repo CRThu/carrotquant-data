@@ -259,6 +259,8 @@ def fetch_board_list(
     should_stop: Callable[[], bool] | None = None,
 ) -> dict[str, str]:
     """从 push2 接口拉取板块列表，返回 ``{board_code: board_name}``。"""
+    if should_stop is not None and should_stop():
+        raise InterruptedError(f"Aborted board_list fetch ({board_type}) due to stop signal")
     push2_fn = push2_fn or em_push2
     fs = board_fs(board_type)
     params = {
@@ -363,6 +365,8 @@ def fetch_all_board_cons_rows(
     on_progress: Callable[[int, int, str], None] | None = None,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """拉取全量板块成分股，返回 ``(columns, standardized_rows)``；停机信号触发时立即中断以防残缺写入。"""
+    if should_stop is not None and should_stop():
+        raise InterruptedError(f"Aborted board_cons fetch ({board_type}) due to stop signal")
     push2_fn = push2_fn or em_push2
     name_map = fetch_board_list(board_type, push2_fn=push2_fn, should_stop=should_stop)
     rows: list[dict[str, Any]] = []

@@ -1,5 +1,5 @@
 """
-tests/unit/test_data_adjuster.py
+tests/unit/test_adjuster.py
 
 单元测试：DataAdjuster 动态后复权引擎与七大核心边界防御测试。
 """
@@ -13,9 +13,9 @@ import polars as pl
 import pytest
 
 from cq.data.service.models import MatrixData
-from cq.data.service.data_adjuster import AdjustmentFactors, DataAdjuster
-from cq.data.service.data_reader import DataReader
-from cq.data.service.data_writer import DataWriter
+from cq.data.service.adjuster import AdjustmentFactors, DataAdjuster
+from cq.data.service.reader import DataReader
+from cq.data.service.writer import DataWriter
 from cq.data.service.metadata_manager import MetadataManager
 from cq.data.storage.storage_factory import StorageFactory
 from cq.data.utils.time_utils import parse_date_to_ts, ts_to_iso
@@ -318,8 +318,8 @@ class TestAdjustmentFactorsAndMatrixAdjuster:
 
     def test_adjustment_factors_apply_inplace_and_copy(self):
         """验证 inplace=False 保留原矩阵且非价格列零拷贝共享；inplace=True 原地修改。"""
-        d1 = parse_date_to_ts("2024-06-03")
-        d2 = parse_date_to_ts("2024-06-04")
+        d1 = parse_date_to_ts("2024-06-03", source_tz="Asia/Shanghai")
+        d2 = parse_date_to_ts("2024-06-04", source_tz="Asia/Shanghai")
         # 构造含 1m 日内多 Bar 的时间轴
         dates_1m = np.array(
             [
@@ -334,6 +334,7 @@ class TestAdjustmentFactorsAndMatrixAdjuster:
             daily_days=daily_days,
             symbols=["sh.600000", "sz.000001"],
             daily_factors=np.array([[1.5, 1.0], [2.0, 1.2]], dtype=np.float64),
+            tz="Asia/Shanghai",
         )
         assert factors.shape == (2, 2)
 
@@ -411,6 +412,7 @@ class TestAdjustmentFactorsAndMatrixAdjuster:
             category="events",
             formats=["parquet"],
             mode="overwrite",
+            tz="UTC",
         )
 
         dates_1m = np.array(
@@ -512,6 +514,7 @@ class TestAdjustmentFactorsAndMatrixAdjuster:
             formats=["parquet"],
             mode="overwrite",
             attrs={"market": "custom_mkt", "domain": "kline", "freq": "1d", "adj": "raw", "source": "mock"},
+            tz="UTC",
         )
         # 未注册但带 attrs 的表可通过 MetadataReader 识别并正常读取 raw；adj 模式缺失因子表时显式报错
         m_custom_raw = DataAdjuster.resolve_matrix(
@@ -609,6 +612,7 @@ class TestAdjustmentFactorsAndMatrixAdjuster:
             category="timeseries",
             formats=["parquet"],
             mode="overwrite",
+            tz="Asia/Shanghai",
         )
         mat = DataAdjuster.resolve_matrix(
             market="ashare",

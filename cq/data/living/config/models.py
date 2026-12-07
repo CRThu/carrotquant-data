@@ -8,6 +8,7 @@ Living 模块强类型配置模型体系 (Pydantic v2)。
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from cq.data.config.loader import load_yaml_with_env, rebase_path, unwrap_config_section
@@ -111,8 +112,22 @@ class CachedSourceConfig(BaseModel):
     file: str = Field(..., description="本地缓存文件路径")
     update_at: Optional[str] = Field(default="08:30", description="每日自动刷新时间 (HH:MM)；设为 null 关闭自动更新")
     retry_interval: str = Field(default="15m", description="拉取失败时的冷却重试间隔")
-    timezone: str = Field(default="Asia/Shanghai", description="所属市场 IANA 时区")
+    timezone: Optional[str] = Field(default=None, description="所属市场 IANA 时区")
     sources: List[SourceItemConfig] = Field(default_factory=list, description="顺位回退数据源列表")
+
+    @field_validator("timezone")
+    @classmethod
+    def validate_timezone(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        tz = value.strip()
+        if not tz:
+            raise ValueError("timezone 不能为空")
+        try:
+            ZoneInfo(tz)
+        except Exception as exc:
+            raise ValueError(f"无效的 IANA 时区: {tz!r}") from exc
+        return tz
 
     @field_validator("update_at")
     @classmethod
@@ -133,19 +148,17 @@ class CachedSourceConfig(BaseModel):
 class CalendarConfig(CachedSourceConfig):
     """
     市场交易日历配置。
-    统筹本地日历缓存、顺位回退数据源 (sources) 与日内开盘时段 (sessions)。
+    统筹本地日历缓存、顺位回退数据源 (sources) 与日内开盘时段 (sessions)，并作为市场时区的 SSOT。
     """
+    timezone: str = Field(..., description="所属市场 IANA 时区")
     file: str = Field(default="trade_calendar.json", description="本地日历持久化文件路径")
-    update_at: Optional[str] = Field(default="08:30", description="每日自动刷新时间 (HH:MM)；设为 null 关闭自动更新")
+    update_at: Optional[str] = Field(..., description="每日自动刷新时间 (HH:MM)；设为 null 关闭自动更新")
     sources: List[SourceItemConfig] = Field(
-        default_factory=lambda: [
-            SourceItemConfig(name="szse", priority=1),
-            SourceItemConfig(name="baostock", priority=2),
-        ],
+        ...,
         description="日历顺位回退数据源列表 (书写顺序即优先级，支持纯字符串与展开字典混写)"
     )
     sessions: List[str] = Field(
-        default_factory=lambda: ["09:30-11:30", "13:00-15:00"],
+        ...,
         description="开盘时段区间列表 (如 ['09:30-11:30', '13:00-15:00'])"
     )
 
@@ -158,11 +171,12 @@ class CalendarConfig(CachedSourceConfig):
 class SymbolsConfig(CachedSourceConfig):
     """
     标的代码池配置。
-    支持本地缓存与每日盘前顺位发现刷新 (sources)。
+    支持本地缓存与每日盘前顺位发现刷新 (sources)，通过 calendar 继承市场时区与交易日门控。
     """
-    kind: str = Field(default="ashare", description="标的类别标识 (如 ashare, aindex)")
+    kind: str = Field(..., description="标的类别标识 (如 ashare, aindex)")
+    calendar: str = Field(..., description="显式关联的市场日历标识 (对应顶层 calendars 中的定义)")
     file: str = Field(default="symbols.json", description="本地标的池持久化文件路径")
-    update_at: Optional[str] = Field(default="09:15", description="每日自动刷新时间 (HH:MM)；设为 null 关闭自动更新")
+    update_at: Optional[str] = Field(..., description="每日自动刷新时间 (HH:MM)；设为 null 关闭自动更新")
     sources: List[SourceItemConfig] = Field(default_factory=list, description="标的池顺位发现数据源列表")
 
 
@@ -195,7 +209,7 @@ class ProviderConfig(BaseModel):
 class FlushConfig(BaseModel):
     """存储分级落盘周期配置"""
     chunk: str = Field(default="10m", description="盘中微批分块暂存周期")
-    archive: str = Field(default="15:05", description="盘后原子合并归档触发时间 (HH:MM)")
+    archive: str = Field(..., description="盘后原子合并归档触发时间 (HH:MM)")
 
     @field_validator("archive")
     @classmethod
@@ -223,12 +237,12 @@ class StreamConfig(BaseModel):
     物理对应单一目标数据表，显式关联市场交易日历与驱动顺位回退链。
     """
     table: str = Field(..., description="目标物理存储表标识 (如 ashare.snapshot, aindex.snapshot)")
-    calendar: str = Field(default="cn_stock", description="显式关联的市场日历标识 (对应顶层 calendars 中的定义)")
+    calendar: str = Field(..., description="显式关联的市场日历标识 (对应顶层 calendars 中的定义)")
     symbols: Optional[str] = Field(default=None, description="显式关联的标的代码池标识 (对应顶层 symbols 中的定义)")
     name: Optional[str] = Field(default=None, description="流通道别名 (默认等于 table)")
     sources: List[ProviderConfig] = Field(default_factory=list, description="驱动源顺位列表")
     interval: str = Field(default="3s", description="轮询采样周期")
-    flush: FlushConfig = Field(default_factory=FlushConfig, description="分级落盘配置")
+    flush: FlushConfig = Field(..., description="分级落盘配置")
     fallback: FallbackConfig = Field(default_factory=FallbackConfig, description="顺位回退配置")
     attrs: Dict[str, Any] = Field(default_factory=dict, description="表级结构化属性字典 (写入 metadata.json['attrs'])")
 
@@ -269,9 +283,9 @@ class _ScheduledTableConfig(BaseModel):
     """events、fields 与 timeseries 的公共定时配置基类。"""
     table: str = Field(..., description="目标表标识 (如 ashare.dragon_tiger, ashare.concept)")
     name: Optional[str] = Field(default=None, description="通道别名 (默认等于 table)")
-    calendar: str = Field(default="cn_stock", description="显式关联的市场日历标识")
+    calendar: str = Field(..., description="显式关联的市场日历标识")
     symbols: Optional[str] = Field(default=None, description="可选关联的标的代码池标识 (对应顶层 symbols 中的定义)")
-    update_at: str = Field(default="17:30", description="每日定时刷新时间 (HH:MM)")
+    update_at: str = Field(..., description="每日定时刷新时间 (HH:MM)")
     retry_interval: str = Field(default="15m", description="拉取失败或未出数据时的冷却重试间隔")
     sources: List[SourceItemConfig] = Field(default_factory=list, description="顺位回退数据源列表")
     attrs: Dict[str, Any] = Field(default_factory=dict, description="表级结构化属性字典 (写入 metadata.json['attrs'])")
@@ -301,18 +315,15 @@ class _ScheduledTableConfig(BaseModel):
 
 class EventConfig(_ScheduledTableConfig):
     """强时效当日事件表配置 (如龙虎榜、机构买卖；跨交易日自动清空失效)。"""
-    update_at: str = Field(default="17:30", description="每日盘后定时拉取时间 (HH:MM)")
 
 
 class FieldConfig(_ScheduledTableConfig):
     """缓变维度映射表配置 (如概念板块、行业板块；跨日沿用旧值至刷新覆盖)。"""
-    update_at: str = Field(default="15:30", description="每日定时刷新时间 (HH:MM)")
     max_stale_days: Optional[int] = Field(default=7, ge=0, description="缓存最大允许陈旧天数 (None 表示永不过期)")
 
 
 class TimeseriesConfig(_ScheduledTableConfig):
     """盘后定时时序表配置 (如日线 1d；跨交易日清空当日缓存，按 symbol+timestamp 归档)。"""
-    update_at: str = Field(default="15:05", description="每日盘后定时拉取时间 (HH:MM)")
 
 
 class StorageConfig(BaseModel):
@@ -422,7 +433,7 @@ class LivingConfig(BaseModel):
     logs: LogsConfig = Field(default_factory=LogsConfig, description="统一日志落盘配置")
     storage: StorageConfig = Field(default_factory=StorageConfig, description="数据持久化落盘配置")
     calendars: Dict[str, CalendarConfig] = Field(
-        default_factory=lambda: {"cn_stock": CalendarConfig()},
+        default_factory=dict,
         description="市场交易日历定义库 (供 streams 显式复用)"
     )
     symbols: Dict[str, SymbolsConfig] = Field(
@@ -470,6 +481,14 @@ class LivingConfig(BaseModel):
                     raise ValueError(
                         f"{section} 表 '{item.table}' 引用了未定义的 symbols '{item.symbols}'"
                     )
+
+        for pool_name, sym in self.symbols.items():
+            if sym.calendar not in self.calendars:
+                raise ValueError(
+                    f"symbols '{pool_name}' 引用了未定义的 calendar '{sym.calendar}'"
+                )
+            if sym.timezone is None:
+                sym.timezone = self.calendars[sym.calendar].timezone
 
         if self.root != ".":
             self.apply_root(self.root)

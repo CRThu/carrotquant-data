@@ -61,6 +61,8 @@ def test_living_config_defaults_and_expansion():
         server=ServerConfig(ws="ws://127.0.0.1:9000/custom-ws", token="secret-tok"),
         calendars={
             "cn_stock": CalendarConfig(
+                update_at=None,
+                timezone="Asia/Shanghai",
                 file="data/living/cache/trade_calendar.json",
                 sources=[
                     "szse",
@@ -71,6 +73,7 @@ def test_living_config_defaults_and_expansion():
         },
         streams=[
             StreamConfig(
+                flush=FlushConfig(archive="15:05"),
                 table="test.snapshot",
                 calendar="cn_stock",
                 sources=[
@@ -194,8 +197,6 @@ def test_ashare_snapshot_frame_to_dict():
         symbol="sh.600000",
         timestamp=1764034260000,
         datetime="2026-11-24 09:31:00",
-        date="2026-11-24",
-        time="09:31:00",
         price=10.69,
         open=10.62,
         high=10.75,
@@ -213,7 +214,7 @@ def test_ashare_snapshot_frame_to_dict():
     assert d["bid1"] == 10.68
     assert d["bid_vol1"] == 500.0
     assert d["bid3"] == 0.0
-    assert len(d) == 33
+    assert len(d) == 31
 
 
 def test_aindex_snapshot_frame_to_dict():
@@ -222,8 +223,6 @@ def test_aindex_snapshot_frame_to_dict():
         symbol="sh.000001",
         timestamp=1764034260000,
         datetime="2026-11-24 09:31:00",
-        date="2026-11-24",
-        time="09:31:00",
         price=3380.50,
         open=3375.20,
         high=3385.10,
@@ -337,6 +336,9 @@ living:
     dir: "data/living"
   calendars:
     cn_stock:
+      timezone: "Asia/Shanghai"
+      update_at: null
+      sources: [szse]
       file: "{abs_cal.as_posix()}"
       sessions: ["09:30-11:30"]
 """,
@@ -377,6 +379,7 @@ def test_living_config_validates_refs_session_hours_jitter_and_flush():
         LivingConfig(
             streams=[
                 StreamConfig(
+                    flush=FlushConfig(archive="15:05"),
                     table="ashare.snapshot",
                     calendar="no_such_cal",
                     sources=[ProviderConfig(name="sina")],
@@ -386,8 +389,10 @@ def test_living_config_validates_refs_session_hours_jitter_and_flush():
 
     with pytest.raises(ValueError, match="未定义的 symbols"):
         LivingConfig(
+            calendars={"cn_stock": CalendarConfig(update_at=None, sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai")},
             streams=[
                 StreamConfig(
+                    flush=FlushConfig(archive="15:05"),
                     table="ashare.snapshot",
                     calendar="cn_stock",
                     symbols="no_such_pool",
@@ -396,8 +401,8 @@ def test_living_config_validates_refs_session_hours_jitter_and_flush():
             ]
         )
 
-    cal_cfg = CalendarConfig(retry_interval="2m")
-    sym_cfg = SymbolsConfig(retry_interval="90s")
+    cal_cfg = CalendarConfig(update_at=None, sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", retry_interval="2m")
+    sym_cfg = SymbolsConfig(kind="ashare", calendar="cn_stock", update_at=None, timezone="Asia/Shanghai", retry_interval="90s")
     assert cal_cfg.retry_interval_seconds == 120.0
     assert sym_cfg.retry_interval_seconds == 90.0
 
@@ -415,6 +420,36 @@ def test_living_config_validates_refs_session_hours_jitter_and_flush():
         FlushConfig(archive="")
     with pytest.raises(ValidationError):
         FlushConfig(archive="25:99")
+
+    with pytest.raises(ValidationError):
+        CalendarConfig(update_at=None, sources=[], sessions=["09:30-11:30", "13:00-15:00"], file="cal.json")
+    with pytest.raises(ValidationError):
+        CalendarConfig(timezone="Asia/Shanghai", file="cal.json")
+    with pytest.raises(ValidationError):
+        CalendarConfig(update_at=None, sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Invalid/Zone", file="cal.json")
+    with pytest.raises(ValidationError):
+        SymbolsConfig(calendar="cn_stock", update_at=None, file="sym.json")
+    with pytest.raises(ValidationError):
+        FlushConfig()
+    with pytest.raises(ValidationError):
+        StreamConfig(table="ashare.snapshot")
+
+    from cq.data.living.symbols.service import SymbolPoolService
+    with pytest.raises(ValueError, match="timezone"):
+        SymbolPoolService(SymbolsConfig(kind="ashare", calendar="cn_stock", update_at=None, file="sym.json"))
+
+    # SymbolsConfig 在 LivingConfig 内自动继承所挂载 calendar 的 timezone，且校验未定义 calendar
+    inherited_cfg = LivingConfig(
+        calendars={"us_stock": CalendarConfig(update_at=None, sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="America/New_York")},
+        symbols={"us_eq": SymbolsConfig(update_at=None, kind="us", calendar="us_stock")},
+    )
+    assert inherited_cfg.symbols["us_eq"].timezone == "America/New_York"
+
+    with pytest.raises(ValueError, match="未定义的 calendar"):
+        LivingConfig(
+            calendars={"cn_stock": CalendarConfig(update_at=None, sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai")},
+            symbols={"us_eq": SymbolsConfig(update_at=None, kind="us", calendar="us_stock")},
+        )
 
 
 def test_living_registries_expose_explicit_table_attrs():
@@ -490,13 +525,16 @@ def test_living_runtime_wires_registered_attrs_and_yaml_overrides(tmp_path):
     cfg = LivingConfig(
         root=str(tmp_path),
         storage=StorageConfig(enabled=True, dir="data/living"),
+        calendars={"cn_stock": CalendarConfig(update_at=None, sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai")},
         streams=[
             StreamConfig(
+                flush=FlushConfig(archive="15:05"),
                 table="ashare.snapshot",
                 calendar="cn_stock",
                 sources=[ProviderConfig(name="sina")],
             ),
             StreamConfig(
+                flush=FlushConfig(archive="15:05"),
                 table="aindex.snapshot",
                 calendar="cn_stock",
                 sources=[ProviderConfig(name="sina")],

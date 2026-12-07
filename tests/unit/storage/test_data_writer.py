@@ -1,5 +1,5 @@
 """
-tests/unit/test_data_writer.py
+tests/unit/test_writer.py
 
 DataWriter 单元测试：
 覆盖时序表写入、事件表写入、平铺表写入、自动类型推断、多格式落盘、增量合并与元数据生成。
@@ -8,9 +8,9 @@ DataWriter 单元测试：
 import pytest
 import polars as pl
 from pathlib import Path
-from cq.data.service.data_writer import DataWriter, write
+from cq.data.service.writer import DataWriter, write
 from cq.data.service.metadata_manager import MetadataManager
-from cq.data.service.data_reader import DataReader
+from cq.data.service.reader import DataReader
 
 
 def test_writer_timeseries_parquet_and_csv(tmp_path):
@@ -28,7 +28,8 @@ def test_writer_timeseries_parquet_and_csv(tmp_path):
         table_id="custom.kline.test",
         df=df,
         formats=["parquet", "csv"],
-        mode="append"
+        mode="append",
+        tz="UTC",
     )
     
     assert res["status"] == "success"
@@ -59,7 +60,8 @@ def test_writer_date_column_auto_standardization(tmp_path):
     res = write(
         table_id="custom.factor.alpha",
         df=df,
-        data_dir=tmp_path
+        data_dir=tmp_path,
+        tz="UTC",
     )
     
     assert res["category"] == "timeseries"
@@ -114,7 +116,7 @@ def test_writer_append_and_overwrite(tmp_path):
         "timestamp": [1704067200000],
         "val": [100]
     })
-    writer.write("custom.test_mode", df1, mode="append")
+    writer.write("custom.test_mode", df1, mode="append", tz="UTC")
     
     # 增量追加新数据及重复数据
     df2 = pl.DataFrame({
@@ -147,18 +149,18 @@ def test_writer_input_validation(tmp_path):
     
     # 非 DataFrame 抛出 TypeError
     with pytest.raises(TypeError):
-        writer.write("test_invalid", "not_a_df")
-        
+        writer.write("test_invalid", "not_a_df", tz="UTC")
+
     # 非法 category 抛出 ValueError
     with pytest.raises(ValueError):
-        writer.write("test_invalid", pl.DataFrame({"a": [1]}), category="invalid_cat")
-        
+        writer.write("test_invalid", pl.DataFrame({"a": [1]}), category="invalid_cat", tz="UTC")
+
     # 缺少 symbol 的 timeseries 抛出 ValueError
     with pytest.raises(ValueError):
-        writer.write("test_invalid", pl.DataFrame({"timestamp": [1000]}), category="timeseries")
-        
+        writer.write("test_invalid", pl.DataFrame({"timestamp": [1000]}), category="timeseries", tz="UTC")
+
     # 空 DataFrame 静默跳过
-    res = writer.write("test_empty", pl.DataFrame())
+    res = writer.write("test_empty", pl.DataFrame(), tz="UTC")
     assert res["status"] == "empty_skipped"
 
 
@@ -172,7 +174,7 @@ def test_writer_alias_normalization_and_metadata_inheritance(tmp_path):
         "trade_date": ["2024-01-02", "2024-01-02"],
         "factor_val": [1.2, 3.4]
     })
-    res = writer.write("custom.alias.table", df_alias)
+    res = writer.write("custom.alias.table", df_alias, tz="UTC")
     assert res["category"] == "timeseries"
     assert res["rows_written"] == 2
 
@@ -204,15 +206,15 @@ def test_writer_validation_and_defense_paths(tmp_path):
 
     # 2. 不支持的 format
     with pytest.raises(ValueError, match="Unsupported format"):
-        writer.write("test.table", pl.DataFrame({"symbol": ["000001"], "timestamp": [1000]}), formats="json")
+        writer.write("test.table", pl.DataFrame({"symbol": ["000001"], "timestamp": [1000]}), formats="json", tz="UTC")
 
     # 3. 不支持的 mode
     with pytest.raises(ValueError, match="Invalid mode"):
-        writer.write("test.table", pl.DataFrame({"symbol": ["000001"], "timestamp": [1000]}), mode="upsert")
+        writer.write("test.table", pl.DataFrame({"symbol": ["000001"], "timestamp": [1000]}), mode="upsert", tz="UTC")
 
     # 4. 时序表缺少时间列
     with pytest.raises(ValueError, match="TimeSeries table requires a time column"):
-        writer.write("test.table", pl.DataFrame({"symbol": ["000001"], "val": [10]}), category="timeseries")
+        writer.write("test.table", pl.DataFrame({"symbol": ["000001"], "val": [10]}), category="timeseries", tz="UTC")
 
     # 5. ticker 别名与 time 别名转换
     df_ticker = pl.DataFrame({
@@ -220,7 +222,7 @@ def test_writer_validation_and_defense_paths(tmp_path):
         "time": ["2024-01-01 15:00:00"],
         "val": [100.0]
     })
-    res = writer.write("test.ticker_alias", df_ticker)
+    res = writer.write("test.ticker_alias", df_ticker, tz="UTC")
     assert res["rows_written"] == 1
     reader = DataReader(data_dir=tmp_path)
     df_read = reader.read_series("test.ticker_alias")

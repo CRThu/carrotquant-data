@@ -1,12 +1,19 @@
 import inspect
+from dataclasses import replace
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Type, Union
+from zoneinfo import ZoneInfo
 
 from cq.data.config import settings
 from cq.data.provider.base import BaseProvider, SourceSpec, TableSpec, VALID_CATEGORIES
-from cq.data.storage.metadata import build_table_attrs as _build_table_attrs
+from cq.data.storage.metadata import build_table_attrs as _build_table_attrs, resolve_write_timezone
+from cq.data.utils.time_utils import DEFAULT_TIMEZONE
 
 
-def _normalize_table_spec(source: str, entry: Union[TableSpec, Dict[str, Any], str]) -> TableSpec:
+def _normalize_table_spec(
+    source: str,
+    entry: Union[TableSpec, Dict[str, Any], str],
+    default_timezone: Optional[str] = None,
+) -> TableSpec:
     """将装饰器传入的多种表定义格式统一归一化为 TableSpec（若未带 .{source} 后缀则自动补全）。"""
     if isinstance(entry, TableSpec):
         raw_id = entry.table_id.strip()
@@ -18,6 +25,12 @@ def _normalize_table_spec(source: str, entry: Union[TableSpec, Dict[str, Any], s
             category=entry.category,
             source=source,
             sort_keys=entry.sort_keys,
+            timezone=resolve_write_timezone(
+                table_id,
+                entry.category,
+                explicit_tz=entry.timezone,
+                spec_timezone=default_timezone,
+            ),
             name=entry.name,
             description=entry.description,
             attrs=dict(entry.attrs),
@@ -33,6 +46,7 @@ def _normalize_table_spec(source: str, entry: Union[TableSpec, Dict[str, Any], s
             category="timeseries",
             source=source,
             sort_keys=("timestamp",),
+            timezone=resolve_write_timezone(table_id, "timeseries", spec_timezone=default_timezone),
         )
 
     if isinstance(entry, dict):
@@ -64,6 +78,12 @@ def _normalize_table_spec(source: str, entry: Union[TableSpec, Dict[str, Any], s
             category=category,
             source=source,
             sort_keys=sort_keys,
+            timezone=resolve_write_timezone(
+                table_id,
+                category,
+                explicit_tz=entry.get("timezone"),
+                spec_timezone=default_timezone,
+            ),
             name=str(entry.get("name", "")),
             description=description,
             attrs=spec_attrs,
@@ -77,6 +97,7 @@ def register_table(
     *,
     category: str = "timeseries",
     sort_keys: Optional[Iterable[str]] = None,
+    timezone: Optional[str] = None,
     name: str = "",
     description: str = "",
     desc: str = "",
@@ -113,6 +134,7 @@ def register_table(
                 "table": table,
                 "category": category,
                 "sort_keys": list(sort_keys) if sort_keys is not None else None,
+                "timezone": timezone,
                 "name": name,
                 "description": resolved_desc,
                 "attrs": resolved_attrs,
@@ -148,6 +170,7 @@ class ProviderManager:
         name: str = "",
         description: str = "",
         desc: str = "",
+        timezone: Optional[str] = None,
         tables: Optional[Iterable[Union[TableSpec, Dict[str, Any], str]]] = None,
     ) -> Union[Any, Callable]:
         """
@@ -188,7 +211,7 @@ class ProviderManager:
             if pending_entries:
                 spec_map: Dict[str, TableSpec] = {}
                 for item in pending_entries:
-                    spec = _normalize_table_spec(source, item)
+                    spec = _normalize_table_spec(source, item, default_timezone=timezone)
                     existing_spec = cls._table_specs.get(spec.table_id)
                     if existing_spec is not None and existing_spec.source != source:
                         raise ValueError(
@@ -202,6 +225,7 @@ class ProviderManager:
             else:
                 existing_tables = getattr(target, "_REGISTERED_TABLES", None)
                 if isinstance(existing_tables, dict) and existing_tables:
+                    updated_map: Dict[str, TableSpec] = {}
                     for tid, spec in existing_tables.items():
                         existing_spec = cls._table_specs.get(tid)
                         if existing_spec is not None and existing_spec.source != source:
@@ -209,7 +233,14 @@ class ProviderManager:
                                 f"Table '{tid}' is already registered by source '{existing_spec.source}', "
                                 f"cannot register for '{source}'."
                             )
-                        cls._table_specs[tid] = spec
+                        resolved_spec = (
+                            replace(spec, timezone=timezone)
+                            if timezone and spec.timezone == DEFAULT_TIMEZONE
+                            else spec
+                        )
+                        updated_map[tid] = resolved_spec
+                        cls._table_specs[tid] = resolved_spec
+                    target._REGISTERED_TABLES = updated_map
             return target
 
         if provider is None:

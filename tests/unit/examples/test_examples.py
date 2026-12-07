@@ -54,6 +54,7 @@ def test_example_scripts_import_and_execution(example_name, temp_data_dir, examp
         patch("cq.data.timeseries.read", return_value=mock_df),
         patch("cq.data.timeseries.scan", return_value=mock_df.lazy()),
         patch("cq.data.timeseries.matrix", return_value=mock_mat),
+        patch("cq.data.timeseries.iter_matrix", side_effect=lambda *a, **kw: iter([mock_mat])),
         patch("cq.data.events.read", return_value=mock_df),
         patch("cq.data.events.scan", return_value=mock_df.lazy()),
         patch("cq.data.events.matrix", return_value=mock_mat),

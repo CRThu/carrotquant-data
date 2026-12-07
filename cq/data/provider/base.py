@@ -1,8 +1,12 @@
 import abc
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Tuple
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 import polars as pl
+
+from cq.data.utils.time_utils import DEFAULT_TIMEZONE, ts_to_str
 
 VALID_CATEGORIES = frozenset({"timeseries", "events", "fields"})
 
@@ -24,6 +28,7 @@ class TableSpec:
     category: str
     source: str
     sort_keys: Tuple[str, ...] = ("timestamp", "symbol")
+    timezone: Optional[str] = None
     name: str = ""
     description: str = ""
     attrs: Dict[str, Any] = field(default_factory=dict)
@@ -90,3 +95,34 @@ class BaseProvider(abc.ABC):
         if spec is None:
             raise ValueError(f"Table '{table_id}' is not supported by {type(self).__name__}.")
         return list(spec.sort_keys)
+
+    def get_table_timezone(self, table_id: str) -> str:
+        """返回指定 table_id 的市场挂钟时区。"""
+        spec = self._REGISTERED_TABLES.get(table_id)
+        if spec is not None and spec.timezone:
+            return spec.timezone
+        return DEFAULT_TIMEZONE
+
+    def _normalize_fetch_dates(
+        self,
+        table_id: str,
+        start_date: Any,
+        end_date: Any,
+        *,
+        default_start: str = "1970-01-01",
+    ) -> Tuple[str, str]:
+        """按表级市场时区将 fetch 起止时间参数标准化为 YYYY-MM-DD 字符串。"""
+        table_tz = self.get_table_timezone(table_id)
+        if isinstance(start_date, int):
+            start_str = ts_to_str(start_date, display_tz=table_tz)
+        else:
+            start_str = str(start_date) if start_date else default_start
+
+        if isinstance(end_date, int):
+            end_str = ts_to_str(end_date, display_tz=table_tz)
+        elif end_date:
+            end_str = str(end_date)
+        else:
+            end_str = datetime.now(ZoneInfo(table_tz)).strftime("%Y-%m-%d")
+
+        return start_str, end_str

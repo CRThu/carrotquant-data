@@ -32,7 +32,7 @@ from cq.data.living.timeseries import (
     TimeseriesSourceRegistry,
 )
 from cq.data.living.timeseries._utils import frames_to_daily_result
-from cq.data.service.data_reader import DataReader
+from cq.data.service.reader import DataReader
 from cq.data.storage.parquet_storage import ParquetStorage
 
 TZ_SH = ZoneInfo("Asia/Shanghai")
@@ -42,9 +42,19 @@ def test_living_config_timeseries_validation_and_root(tmp_path: Path) -> None:
     cfg = LivingConfig.model_validate(
         {
             "root": str(tmp_path),
+            "calendars": {
+                "cn_stock": {
+                    "timezone": "Asia/Shanghai",
+                    "update_at": None,
+                    "sources": ["szse"],
+                    "sessions": ["09:30-11:30", "13:00-15:00"],
+                    "file": "trade_calendar.json",
+                }
+            },
             "timeseries": [
                 {
                     "table": "ashare.kline.1d",
+                    "calendar": "cn_stock",
                     "update_at": "15:05",
                     "sources": ["eastmoney"],
                 }
@@ -57,8 +67,17 @@ def test_living_config_timeseries_validation_and_root(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="重复的数据表定义"):
         LivingConfig.model_validate(
             {
-                "streams": [{"table": "ashare.kline.1d"}],
-                "timeseries": [{"table": "ashare.kline.1d", "sources": ["eastmoney"]}],
+                "calendars": {
+                    "cn_stock": {
+                        "timezone": "Asia/Shanghai",
+                        "update_at": None,
+                        "sources": ["szse"],
+                        "sessions": ["09:30-11:30", "13:00-15:00"],
+                        "file": "trade_calendar.json",
+                    }
+                },
+                "streams": [{"table": "ashare.kline.1d", "calendar": "cn_stock", "flush": {"archive": "15:05"}}],
+                "timeseries": [{"table": "ashare.kline.1d", "calendar": "cn_stock", "update_at": "15:05", "sources": ["eastmoney"]}],
             }
         )
 
@@ -76,8 +95,6 @@ async def test_daily_kline_source_and_timeseries_storage_read_matrix(tmp_path: P
             symbol="sh.600519",
             timestamp=1796108400000,
             datetime="2026-12-01 15:00:00",
-            date="2026-12-01",
-            time="15:00:00",
             price=1500.0,
             open=1490.0,
             high=1510.0,
@@ -91,8 +108,6 @@ async def test_daily_kline_source_and_timeseries_storage_read_matrix(tmp_path: P
             symbol="sz.000001",
             timestamp=1796108400000,
             datetime="2026-12-01 15:00:00",
-            date="2026-12-01",
-            time="15:00:00",
             price=0.0,
             open=0.0,
             high=0.0,
@@ -112,7 +127,7 @@ async def test_daily_kline_source_and_timeseries_storage_read_matrix(tmp_path: P
     assert res.rows[0]["pre_close"] == pytest.approx(1495.0)
 
     storage = ScheduledStorage(tmp_path)
-    written = await storage.save_result("ashare.kline.1d", res, kind="timeseries")
+    written = await storage.save_result("ashare.kline.1d", res, kind="timeseries", tz_name="Asia/Shanghai")
     assert written == 1
 
     pq_file = tmp_path / "ashare.kline.1d" / "year=2026" / "data.parquet"
@@ -137,9 +152,18 @@ async def test_runtime_wires_timeseries_runner() -> None:
     cfg = LivingConfig.model_validate(
         {
             "storage": {"enabled": False},
+            "calendars": {
+                "cn_stock": {
+                    "timezone": "Asia/Shanghai",
+                    "update_at": None,
+                    "sources": ["szse"],
+                    "sessions": ["09:30-11:30", "13:00-15:00"],
+                }
+            },
             "timeseries": [
                 {
                     "table": "ashare.kline.1d",
+                    "calendar": "cn_stock",
                     "update_at": "15:05",
                     "sources": ["eastmoney"],
                 }
@@ -175,7 +199,7 @@ async def test_sina_daily_kline_source_and_living_yaml_valid(tmp_path: Path) -> 
         json.dumps({"symbols": ["sh.600000"], "updated_at": "2026-12-01T09:15:00+08:00"}),
         encoding="utf-8",
     )
-    pool = SymbolPoolService(config=SymbolsConfig(file=str(sym_file), update_at=None))
+    pool = SymbolPoolService(config=SymbolsConfig(kind="ashare", calendar="cn_stock", timezone="Asia/Shanghai", file=str(sym_file), update_at=None))
     pool.ensure_ready = AsyncMock(return_value=True)
     pool._symbols = ["sh.600000"]
 
@@ -184,8 +208,6 @@ async def test_sina_daily_kline_source_and_living_yaml_valid(tmp_path: Path) -> 
         symbol="sh.600000",
         timestamp=1796108400000,
         datetime="2026-12-01 15:00:00",
-        date="2026-12-01",
-        time="15:00:00",
         price=10.5,
         open=10.2,
         high=10.6,
@@ -218,8 +240,20 @@ async def test_sina_daily_kline_source_and_living_yaml_valid(tmp_path: Path) -> 
             "root": str(tmp_path),
             "storage": {"dir": "custom_living"},
             "calendars": {
-                "cn_stock": {"file": "trade_calendar.json", "update_at": None},
-                "custom_sub": {"file": "nested/cal.json", "update_at": None},
+                "cn_stock": {
+                    "timezone": "Asia/Shanghai",
+                    "file": "trade_calendar.json",
+                    "update_at": None,
+                    "sources": ["szse"],
+                    "sessions": ["09:30-11:30", "13:00-15:00"],
+                },
+                "custom_sub": {
+                    "timezone": "Asia/Shanghai",
+                    "file": "nested/cal.json",
+                    "update_at": None,
+                    "sources": ["szse"],
+                    "sessions": ["09:30-11:30", "13:00-15:00"],
+                },
             },
         }
     )
@@ -230,13 +264,15 @@ async def test_sina_daily_kline_source_and_living_yaml_valid(tmp_path: Path) -> 
 
 @pytest.mark.asyncio
 async def test_frames_to_daily_result_filters_invalid_and_stale_frames() -> None:
+    from cq.data.living.utils import trade_date_close_ts
+
+    ts_dec01 = trade_date_close_ts("2026-12-01", "Asia/Shanghai")
+    ts_nov30 = trade_date_close_ts("2026-11-30", "Asia/Shanghai")
     frames = [
         AShareSnapshotFrame(
             symbol="sh.600000",
-            timestamp=1,
-            datetime="2026-12-01 15:00:00",
-            date="2026-12-01",
-            time="15:00:00",
+            timestamp=ts_dec01,
+            datetime="2026-12-01T15:00:00.000+08:00",
             price=10.5,
             open=10.2,
             high=10.6,
@@ -249,10 +285,8 @@ async def test_frames_to_daily_result_filters_invalid_and_stale_frames() -> None
         # close <= 0 应被过滤（即使 pre_close > 0）
         AShareSnapshotFrame(
             symbol="sz.000001",
-            timestamp=1,
-            datetime="2026-12-01 15:00:00",
-            date="2026-12-01",
-            time="15:00:00",
+            timestamp=ts_dec01,
+            datetime="2026-12-01T15:00:00.000+08:00",
             price=0.0,
             open=0.0,
             high=0.0,
@@ -262,13 +296,11 @@ async def test_frames_to_daily_result_filters_invalid_and_stale_frames() -> None
             volume=0.0,
             amount=0.0,
         ),
-        # 跨日旧快照应被过滤
+        # 跨日旧快照应被过滤（即使 datetime 误填，也严格按 timestamp 过滤）
         AShareSnapshotFrame(
             symbol="sz.300750",
-            timestamp=1,
-            datetime="2026-11-30 15:00:00",
-            date="2026-11-30",
-            time="15:00:00",
+            timestamp=ts_nov30,
+            datetime="2026-12-01T15:00:00.000+08:00",
             price=200.0,
             open=198.0,
             high=201.0,
@@ -279,7 +311,7 @@ async def test_frames_to_daily_result_filters_invalid_and_stale_frames() -> None
             amount=20000.0,
         ),
     ]
-    res = frames_to_daily_result(frames, source="sina", trade_date="2026-12-01")
+    res = frames_to_daily_result(frames, source="sina", trade_date="2026-12-01", tz_name="Asia/Shanghai")
     assert [r["symbol"] for r in res.rows] == ["sh.600000"]
 
 
@@ -315,7 +347,6 @@ async def test_scheduled_storage_timeseries_heal_pending(tmp_path: Path) -> None
         data_dir=str(tmp_path),
         category="timeseries",
         partition="year",
-        tz="Asia/Shanghai",
         format_suffix=False,
     )
     ts1 = int(datetime(2026, 5, 15, 15, 0, tzinfo=TZ_SH).timestamp() * 1000)
@@ -360,8 +391,6 @@ async def test_eastmoney_daily_kline_source_fetch_end_to_end():
         symbol="sh.600519",
         timestamp=1796108400000,
         datetime="2026-12-01 15:00:00",
-        date="2026-12-01",
-        time="15:00:00",
         price=1500.0,
         open=1490.0,
         high=1510.0,

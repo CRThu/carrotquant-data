@@ -21,7 +21,8 @@ from cq.data.entrypoints.api.common import (
     parse_filter_params,
     slice_and_paginate_df,
 )
-from cq.data.service import modality
+from cq.data.service import query
+from cq.data.service.metadata_reader import MetadataReader
 
 router = APIRouter(prefix="/api/v1", tags=["query"])
 
@@ -55,7 +56,7 @@ def api_get_timeseries(
         parsed_filters = parse_filter_params(filter)
         need_full_cols = bool(parsed_filters and parsed_columns and any(c not in parsed_columns for c in parsed_filters))
 
-        resolved_tid, df = modality.read_timeseries(
+        resolved_tid, df = query.read_timeseries(
             table_id=table_id,
             market=market,
             domain=domain,
@@ -88,6 +89,7 @@ def api_get_timeseries(
             page=page,
             page_size=page_size,
             total_pages=total_pages,
+            timezone=MetadataReader().get_optional_timezone(resolved_tid, format=format),
         )
     except Exception as e:
         handle_endpoint_exception(e, "GET timeseries")
@@ -116,7 +118,7 @@ def api_get_events(
         parsed_filters = parse_filter_params(filter)
         need_full_cols = bool(parsed_filters and parsed_columns and any(c not in parsed_columns for c in parsed_filters))
 
-        resolved_tid, df = modality.read_events(
+        resolved_tid, df = query.read_events(
             table_id=table_id,
             market=market,
             domain=domain,
@@ -144,6 +146,7 @@ def api_get_events(
             page=page,
             page_size=page_size,
             total_pages=total_pages,
+            timezone=MetadataReader().get_optional_timezone(resolved_tid, format=format),
         )
     except Exception as e:
         handle_endpoint_exception(e, "GET events")
@@ -169,7 +172,7 @@ def api_get_fields(
         parsed_filters = parse_filter_params(filter)
         need_full_cols = bool(parsed_filters and parsed_columns and any(c not in parsed_columns for c in parsed_filters))
 
-        resolved_tid, df = modality.read_fields(
+        resolved_tid, df = query.read_fields(
             table_id=table_id,
             market=market,
             domain=domain,

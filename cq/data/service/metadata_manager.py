@@ -12,9 +12,11 @@ from cq.data.storage.metadata import (
     load_metadata,
     refresh_metadata_from_storage,
     resolve_data_files,
+    resolve_write_timezone,
     save_metadata,
 )
 from cq.data.storage.storage_factory import StorageFactory
+from cq.data.utils.time_utils import DEFAULT_TIMEZONE
 
 
 def generate_metadata(
@@ -24,6 +26,7 @@ def generate_metadata(
     table_id: Optional[str] = None,
     provider: Optional[str] = None,
     attrs: Optional[Dict[str, Any]] = None,
+    timezone: Optional[str] = None,
 ) -> Dict[str, Any]:
     """为外部或本地已落盘的数据表目录显式生成 metadata.json。"""
     resolved_category = category.strip().lower()
@@ -78,12 +81,21 @@ def generate_metadata(
         format_suffix=has_suffix,
     )
     resolved_attrs: Any = _UNSET
+    spec = ProviderManager.get_table_spec(resolved_tid)
     if attrs is not None:
         resolved_attrs = dict(attrs) if attrs else None
     else:
-        spec = ProviderManager.get_table_spec(resolved_tid)
         if spec is not None and spec.attrs:
             resolved_attrs = dict(spec.attrs)
+
+    existing_meta = load_metadata(target_dir.parent, resolved_tid, fmt, format_suffix=has_suffix)
+    resolved_tz = resolve_write_timezone(
+        resolved_tid,
+        resolved_category,
+        explicit_tz=timezone,
+        existing_metadata=existing_meta,
+        spec_timezone=spec.timezone if spec is not None else None,
+    )
 
     meta = refresh_metadata_from_storage(
         target_dir.parent,
@@ -91,6 +103,7 @@ def generate_metadata(
         fmt,
         storage,
         category=resolved_category,
+        tz_name=resolved_tz,
         format_suffix=has_suffix,
         provider=resolved_provider,
         attrs=resolved_attrs,
@@ -127,6 +140,7 @@ class MetadataManager:
         table_id: Optional[str] = None,
         provider: Optional[str] = None,
         attrs: Optional[Dict[str, Any]] = None,
+        timezone: Optional[str] = None,
     ) -> Dict[str, Any]:
         """为指定表目录显式生成 metadata.json。"""
         return generate_metadata(
@@ -135,4 +149,5 @@ class MetadataManager:
             table_id=table_id,
             provider=provider,
             attrs=attrs,
+            timezone=timezone,
         )

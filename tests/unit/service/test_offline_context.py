@@ -110,7 +110,7 @@ def test_offline_context_constructors_and_read_routing(tmp_path):
             "close": [10.5],
         }
     )
-    ctx.writer.write("custom.series.test", df_series, category="timeseries", formats=["parquet"])
+    ctx.writer.write("custom.series.test", df_series, category="timeseries", formats=["parquet"], tz="UTC")
     assert ctx.read("custom.series.test").height == 1
 
     df_events = pl.DataFrame(
@@ -121,7 +121,7 @@ def test_offline_context_constructors_and_read_routing(tmp_path):
             "factor": [1.2],
         }
     )
-    ctx.writer.write("custom.events.test", df_events, category="events", formats=["parquet"])
+    ctx.writer.write("custom.events.test", df_events, category="events", formats=["parquet"], tz="UTC")
     assert ctx.read("custom.events.test").height == 1
 
 

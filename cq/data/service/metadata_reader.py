@@ -1,5 +1,5 @@
 """
-cqdata/service/metadata_reader.py
+cq/data/service/metadata_reader.py
 
 元数据探查与资源发现服务模块。
 提供开箱即用的本地已持久化数据表、格式、股票代码列表、时间范围与 Schema 查询功能。
@@ -15,6 +15,7 @@ from cq.data.storage.metadata import (
     detect_mounted_table_format,
     load_metadata,
     resolve_table_root,
+    resolve_table_timezone,
     scan_mounted_tables,
 )
 from cq.data.storage.storage_factory import StorageFactory
@@ -176,7 +177,22 @@ class MetadataReader:
         min_ts, max_ts = storage.get_global_time_range(table_id)
         if min_ts == 0 and max_ts == 0:
             return ("", "")
-        return (ts_to_iso(min_ts), ts_to_iso(max_ts))
+        table_tz = resolve_table_timezone(meta, table_id=table_id)
+        return (ts_to_iso(min_ts, display_tz=table_tz), ts_to_iso(max_ts, display_tz=table_tz))
+
+    def get_timezone(self, table_id: str, format: str = "auto") -> str:
+        """获取指定表在 metadata.json 中记录的市场时区（缺失时严格抛错）。"""
+        fmt = self._determine_format(table_id, format)
+        root_dir = self._resolve_root(table_id, fmt)
+        meta = load_metadata(root_dir, table_id, fmt)
+        return resolve_table_timezone(meta, table_id=table_id)
+
+    def get_optional_timezone(self, table_id: str, format: str = "auto") -> Optional[str]:
+        """表存在于存储时严格解析其 metadata['timezone']（缺失仍抛 ValueError），表未落盘时返回 None。"""
+        try:
+            return self.get_timezone(table_id, format=format)
+        except FileNotFoundError:
+            return None
 
     def get_schema(self, table_id: str, format: str = "auto") -> Dict[str, str]:
         """

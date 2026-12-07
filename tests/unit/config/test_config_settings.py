@@ -5,7 +5,7 @@ import pytest
 import cq.data
 from cq.data.config.settings import Settings
 from cq.data.provider.provider_manager import ProviderManager
-from cq.data.service.data_reader import DataReader
+from cq.data.service.reader import DataReader
 from cq.data.service.metadata_reader import MetadataReader
 from cq.data.service.sync_manager import SyncManager
 
@@ -143,6 +143,7 @@ def test_mounts_readonly_and_provider_null_sync_guard(tmp_path, monkeypatch):
         pl.DataFrame({"symbol": ["sh.600000"], "timestamp": [1704096000000], "score": [0.95]}),
         category="timeseries",
         data_dir=mount_dir,
+        tz="Asia/Shanghai",
     )
     # 2. 在挂载目录放置一个没有 metadata.json 的杂项目录，应被静默跳过
     unmanaged = mount_dir / "raw_unmanaged"
@@ -173,7 +174,7 @@ def test_mounts_readonly_and_provider_null_sync_guard(tmp_path, monkeypatch):
     pl.DataFrame({"symbol": ["sh.600000"], "timestamp": [1704096000000], "v": [1.0]}).write_parquet(
         unknown_dir / "data.parquet"
     )
-    MetadataManager.generate(unknown_dir, category="timeseries", table_id="unknown.table", provider="unknown_src_xyz")
+    MetadataManager.generate(unknown_dir, category="timeseries", table_id="unknown.table", provider="unknown_src_xyz", timezone="UTC")
     SyncManager(data_dir=str(tmp_path / "other")).sync("unknown.table", formats=["parquet"])
 
     mismatch_dir = tmp_path / "other" / "custom.mismatch.parquet"
@@ -181,7 +182,7 @@ def test_mounts_readonly_and_provider_null_sync_guard(tmp_path, monkeypatch):
     pl.DataFrame({"symbol": ["sh.600000"], "timestamp": [1704096000000], "v": [1.0]}).write_parquet(
         mismatch_dir / "data.parquet"
     )
-    MetadataManager.generate(mismatch_dir, category="timeseries", table_id="custom.mismatch", provider="baostock")
+    MetadataManager.generate(mismatch_dir, category="timeseries", table_id="custom.mismatch", provider="baostock", timezone="UTC")
     SyncManager(data_dir=str(tmp_path / "other")).sync("custom.mismatch", formats=["parquet"])
 
     # 5. 验证 mounts 按书写顺序优先采用靠前的目录
@@ -190,6 +191,7 @@ def test_mounts_readonly_and_provider_null_sync_guard(tmp_path, monkeypatch):
         pl.DataFrame({"symbol": ["sh.600000"], "timestamp": [1704096000000], "score": [0.12]}),
         category="timeseries",
         data_dir=primary_dir,
+        tz="Asia/Shanghai",
     )
     monkeypatch.setattr(cq.data.settings, "mounts", [str(primary_dir), str(mount_dir)])
     df_primary = DataReader().read_series("external.alpha.factor")

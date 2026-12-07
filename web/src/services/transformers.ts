@@ -3,7 +3,11 @@ import type { OHLCBar, HistogramBar, QueryMatrixResponse } from '../types/api';
 /**
  * 将后端 /api/v1/query 返回的 2D 矩阵转换为 TradingView Lightweight Charts 适配格式
  */
-export const matrixToOHLC = (matrix: QueryMatrixResponse, maxBars?: number): OHLCBar[] => {
+export const matrixToOHLC = (
+  matrix: QueryMatrixResponse,
+  maxBars?: number,
+  timezone?: string,
+): OHLCBar[] => {
   if (!matrix || !matrix.columns || !matrix.data || matrix.data.length === 0) {
     return [];
   }
@@ -24,6 +28,7 @@ export const matrixToOHLC = (matrix: QueryMatrixResponse, maxBars?: number): OHL
     return [];
   }
 
+  const resolvedTz = timezone || matrix.timezone;
   const bars: OHLCBar[] = [];
 
   for (const row of matrix.data) {
@@ -35,26 +40,38 @@ export const matrixToOHLC = (matrix: QueryMatrixResponse, maxBars?: number): OHL
       if (rawDt.includes('T') && rawDt.length >= 16) {
         const datePart = rawDt.substring(0, 10);
         const timePart = rawDt.substring(11, 16);
+        const isDailyTable = matrix.table_id?.includes('.1d.');
         const isIntraday =
-          matrix.table_id?.includes('.5m.') ||
-          matrix.table_id?.includes('.1m.') ||
-          (timePart !== '15:00' && timePart !== '00:00');
+          !isDailyTable &&
+          (matrix.table_id?.includes('.5m.') ||
+            matrix.table_id?.includes('.1m.') ||
+            (timePart !== '15:00' && timePart !== '00:00'));
         dateStr = isIntraday ? `${datePart} ${timePart}` : datePart;
       } else {
         dateStr = rawDt.substring(0, 10);
       }
     } else if (idxTimestamp !== -1 && row[idxTimestamp]) {
-      // 毫秒时间戳转换为 ISO/UTC 时间
+      // 优先按表级市场时区格式化毫秒时间戳，未指定时回退 UTC
       const ts = Number(row[idxTimestamp]);
       const d = new Date(ts);
       if (!isNaN(d.getTime())) {
-        const yyyy = d.getUTCFullYear();
-        const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
-        const dd = String(d.getUTCDate()).padStart(2, '0');
         const isIntraday = matrix.table_id?.includes('.5m.') || matrix.table_id?.includes('.1m.');
+        const parts = new Intl.DateTimeFormat('en-CA', {
+          timeZone: resolvedTz || 'UTC',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }).formatToParts(d);
+        const getPart = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+        const yyyy = getPart('year');
+        const mm = getPart('month');
+        const dd = getPart('day');
         if (isIntraday) {
-          const hh = String(d.getUTCHours()).padStart(2, '0');
-          const min = String(d.getUTCMinutes()).padStart(2, '0');
+          const hh = getPart('hour') === '24' ? '00' : getPart('hour');
+          const min = getPart('minute');
           dateStr = `${yyyy}-${mm}-${dd} ${hh}:${min}`;
         } else {
           dateStr = `${yyyy}-${mm}-${dd}`;

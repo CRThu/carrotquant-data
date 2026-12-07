@@ -185,9 +185,11 @@ export const TableManagementGrid: React.FC<TableManagementGridProps> = ({
 
   const formatUpdatedAt = (isoStr?: string | null) => {
     if (!isoStr) return null;
-    const datePart = isoStr.split('T')[0];
-    const timePart = isoStr.split('T')[1]?.substring(0, 5);
-    return timePart ? `${datePart} ${timePart}` : datePart;
+    const [datePart, rawTime] = isoStr.split('T');
+    if (!rawTime) return datePart;
+    const hhmm = rawTime.substring(0, 5);
+    const offsetMatch = rawTime.match(/([+-]\d{2}:\d{2}|Z)$/);
+    return offsetMatch ? `${datePart} ${hhmm} (${offsetMatch[1]})` : `${datePart} ${hhmm}`;
   };
 
   const isCurrentFilterAllSelected =

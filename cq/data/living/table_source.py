@@ -15,6 +15,7 @@ from cq.data.living.cache import SnapshotCache
 from cq.data.living.config.models import SourceItemConfig
 from cq.data.living.limiter import RateLimiterRegistry
 from cq.data.living.model import TableFetchResult
+from cq.data.utils.time_utils import DEFAULT_TIMEZONE
 
 if TYPE_CHECKING:
     from cq.data.living.context import LivingContext
@@ -37,6 +38,7 @@ class BaseTableSource(ABC):
     """定时表（events / fields / timeseries）采集数据源基类。"""
 
     name: str = ""
+    default_timezone: Optional[str] = None
 
     def __init__(
         self,
@@ -48,8 +50,19 @@ class BaseTableSource(ABC):
         self.config = config
         self._context: Optional["LivingContext"] = context
         self._symbol_pool: Optional[Any] = symbol_pool
+        self._timezone: Optional[str] = None
         self._progress: Optional[Dict[str, Any]] = None
         self._last_progress_log_mono: float = 0.0
+
+    @property
+    def timezone(self) -> str:
+        """返回关联市场日历或数据源声明的 IANA 时区。"""
+        return self._timezone or self.default_timezone or DEFAULT_TIMEZONE
+
+    def set_timezone(self, tz_name: str) -> None:
+        """由调度器注入所属市场日历的 IANA 时区。"""
+        if tz_name:
+            self._timezone = tz_name
 
     @property
     def cache(self) -> Optional[SnapshotCache]:

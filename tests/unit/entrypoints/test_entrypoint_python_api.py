@@ -21,7 +21,7 @@ def test_read_unified_polars(monkeypatch, tmp_path):
         "symbol": ["sh.600000"],
         "close": [10.5]
     })
-    with patch("cq.data.service.data_reader.read_series", return_value=mock_pl_df):
+    with patch("cq.data.service.reader.read_series", return_value=mock_pl_df):
         res_pl = python_api.read("ashare.kline.1d.raw.baostock", symbols="sh.600000")
         assert isinstance(res_pl, pl.DataFrame)
         assert res_pl.height == 1
@@ -30,7 +30,7 @@ def test_read_unified_polars(monkeypatch, tmp_path):
         "symbol": ["sh.600000"],
         "board_name": ["银行"]
     })
-    with patch("cq.data.service.data_reader.read_fields", return_value=mock_fields_df):
+    with patch("cq.data.service.reader.read_fields", return_value=mock_fields_df):
         res_fields = python_api.read("ashare.concept.eastmoney")
         assert isinstance(res_fields, pl.DataFrame)
         assert res_fields.height == 1
@@ -48,7 +48,7 @@ def test_read_invalid_table_id_raises_error():
 def test_write_and_register_provider_delegation():
     """测试 write 和 register_provider 快捷函数正确委托 (包含 partition 透传)"""
     mock_df = pl.DataFrame({"symbol": ["test"], "timestamp": [1000], "val": [1]})
-    with patch("cq.data.service.data_writer.DataWriter.write", return_value={"status": "success"}) as mock_write:
+    with patch("cq.data.service.writer.DataWriter.write", return_value={"status": "success"}) as mock_write:
         res = python_api.write("custom_table", mock_df, partition="month")
         assert res["status"] == "success"
         assert mock_write.called
@@ -64,6 +64,7 @@ def test_write_and_register_provider_delegation():
             description="",
             desc="",
             tables=None,
+            timezone=None,
         )
 
     with patch("cq.data.provider.provider_manager.ProviderManager.register_provider", return_value=lambda cls: cls) as mock_reg_decor:
@@ -75,6 +76,7 @@ def test_write_and_register_provider_delegation():
             description="",
             desc="",
             tables=["t1"],
+            timezone=None,
         )
         assert callable(decorator)
 
@@ -148,7 +150,7 @@ def test_top_level_scan_and_modality_sdk_exports(monkeypatch, tmp_path):
     assert not hasattr(cq.data, "read_events_as_matrix")
 
     mock_lf = pl.DataFrame({"timestamp": [1704067200000], "symbol": ["sh.600000"], "close": [10.5]}).lazy()
-    with patch("cq.data.service.data_reader.scan_series", return_value=mock_lf):
+    with patch("cq.data.service.reader.scan_series", return_value=mock_lf):
         res_lf = cq.data.scan("ashare.kline.1d.raw.baostock", symbols="sh.600000")
         assert isinstance(res_lf, pl.LazyFrame)
         assert res_lf.collect().height == 1
@@ -158,12 +160,12 @@ def test_top_level_scan_and_modality_sdk_exports(monkeypatch, tmp_path):
         symbols=["sh.600000"],
         arrays={"close": np.array([[10.5]])},
     )
-    with patch("cq.data.service.modality.matrix_timeseries", return_value=mock_matrix):
+    with patch("cq.data.service.query.matrix_timeseries", return_value=mock_matrix):
         res_mat = cq.data.timeseries.matrix(fields="close", table_id="ashare.kline.1d.raw.baostock")
         assert isinstance(res_mat, cq.data.MatrixData)
         assert res_mat.shape == (1, 1)
 
-    with patch("cq.data.service.modality.matrix_events", return_value=mock_matrix):
+    with patch("cq.data.service.query.matrix_events", return_value=mock_matrix):
         res_ev = cq.data.events.matrix(
             "back_adj_factor",
             dates=np.array([1704067200000], dtype=np.int64),
@@ -201,6 +203,7 @@ def test_configure_supports_kwargs_yaml_override_and_empty_guard(tmp_path):
             pl.DataFrame({"symbol": ["sh.600000"], "timestamp": [1704067200000], "val": [1.5]}),
             category="timeseries",
             data_dir=mount_dir,
+            tz="Asia/Shanghai",
         )
         res = python_api.configure(
             root=tmp_path,

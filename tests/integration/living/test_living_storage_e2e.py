@@ -47,7 +47,7 @@ from cq.data.living.model import TableFetchResult
 from cq.data.living.table_source import BaseTableSource
 from cq.data.living.server import LivingWSServer
 from cq.data.provider.em_primitives import LHB_SCHEMA
-from cq.data.service.data_reader import DataReader
+from cq.data.service.reader import DataReader
 
 
 @dataclass
@@ -93,8 +93,6 @@ class _LocalAShareProvider(BaseQuoteProvider):
                 symbol="sh.600000",
                 timestamp=ts_cur,
                 datetime=dt_cur.isoformat(timespec="milliseconds"),
-                date=dt_cur.strftime("%Y-%m-%d"),
-                time=dt_cur.strftime("%H:%M:%S"),
                 price=10.0 + self._step * 0.1,
                 open=9.9,
                 high=10.5,
@@ -110,8 +108,6 @@ class _LocalAShareProvider(BaseQuoteProvider):
                 symbol="sz.000001",
                 timestamp=self._ts_suspended,
                 datetime=dt_susp.isoformat(timespec="milliseconds"),
-                date=dt_susp.strftime("%Y-%m-%d"),
-                time=dt_susp.strftime("%H:%M:%S"),
                 price=11.5,
                 open=11.5,
                 high=11.5,
@@ -156,7 +152,7 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
     cfg = LivingConfig(
         server=ServerConfig(ws="ws://127.0.0.1:0/ws", token="e2e-token"),
         storage=StorageConfig(enabled=True, dir=str(tmp_path)),
-        calendars={"cn_stock": CalendarConfig(update_at=None, sessions=["09:30-11:30", "13:00-15:00"])},
+        calendars={"cn_stock": CalendarConfig(sources=[], timezone="Asia/Shanghai", update_at=None, sessions=["09:30-11:30", "13:00-15:00"])},
         streams=[
             StreamConfig(
                 table="ashare.snapshot",
@@ -330,8 +326,6 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         .with_columns(
             pl.lit(ts_crash, dtype=pl.Int64).alias("timestamp"),
             pl.lit("2026-11-26T14:58:00.000+08:00").alias("datetime"),
-            pl.lit("2026-11-26").alias("date"),
-            pl.lit("14:58:00").alias("time"),
         )
         .write_parquet(orphan_stream_stage / "part_crash.parquet")
     )

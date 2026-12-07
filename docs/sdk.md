@@ -30,6 +30,7 @@ import cq.data
 | **时序模态 (`timeseries`)** | `cq.data.timeseries.read()` | 读取时序 `DataFrame`（支持 `freq`、`adj="raw"\|"adj"`、`factor_table_id`、`factor_source`、`adj_columns`） |
 | | `cq.data.timeseries.scan()` | 惰性扫描时序 `LazyFrame`（支持动态后复权） |
 | | `cq.data.timeseries.matrix()` | 提取时间×标的对齐的 `MatrixData` 2D 矩阵（支持 `float32`/`float64`、`C`/`F` 连续与动态复权） |
+| | `cq.data.timeseries.iter_matrix()` | 流式分批提取 `MatrixData` 生成器（支持 `by="symbols"\|"dates"`、`batch_size`、`step` 滑动窗口） |
 | **事件模态 (`events`)** | `cq.data.events.read()` | 读取离散事件流 `DataFrame`（`adj_factor`、`dragon_tiger`、`inst_trade` 等，无 `adj` 参数） |
 | | `cq.data.events.scan()` | 惰性扫描离散事件流 `LazyFrame` |
 | | `cq.data.events.matrix()` | 将稀疏事件表对齐投影到目标 `(dates, symbols)` 网格，支持按日与 `ffill` |
@@ -88,9 +89,10 @@ df = cq.data.timeseries.read(
     columns=None,
     source=None,
     format="auto",
+    sort=True,                  # 默认按 (symbol, timestamp) 排序；大规模全量聚合可设为 False 跳过全局排序
 )
 
-# 2. 惰性扫描 LazyFrame（支持链式过滤下推）
+# 2. 惰性扫描 LazyFrame（支持链式过滤下推与真惰性动态复权）
 lf = cq.data.timeseries.scan(
     market="ashare",
     domain="kline",
@@ -98,6 +100,7 @@ lf = cq.data.timeseries.scan(
     adj="adj",
     source="tdx",
     symbols="sh.600000",
+    sort=True,
 )
 
 # 3. 提取时间×标的对齐 2D 矩阵 (MatrixData)
@@ -110,10 +113,41 @@ mat = cq.data.timeseries.matrix(
     symbols=["sh.600000", "sz.000001"],
     start_date="2024-01-01",
     end_date="2024-06-30",
+    dtype="float32",            # 可传 np.float32 减半内存（默认 np.float64）
+    fill_value=float("nan"),    # 停牌/缺失位置填充值
+    order="F",                  # "C" 行优先（截面连续） | "F" 列优先（单标的时序递推连续）
 )
+
+# 4. 流式分批提取 2D 矩阵生成器（适用于 1m 全市场等超大体量恒定内存计算）
+for batch_mat in cq.data.timeseries.iter_matrix(
+    fields=["open", "high", "low", "close", "volume"],
+    market="ashare",
+    domain="kline",
+    freq="1m",
+    by="symbols",               # "symbols"（默认 batch_size=512，对齐同一时间轴） | "dates"（默认 batch_size=4096）
+    batch_size=512,
+    step=None,                  # None=不重叠；by="dates" 时传 step < batch_size 可实现滑动重叠窗口
+    dtype="float32",
+    order="F",
+):
+    pass
 ```
 
 > **约束**：对无复权因子的市场（如 `aindex`）显式传入 `adj="adj"` 时会直接抛出 `ValueError`，拒绝静默降级为 `raw`。
+>
+> **大规模数据防 OOM 提示**：全市场全历史（尤其是高频长表）直接全量 `read()` 或 `matrix()` 可能超出物理内存导致 **OOM**。大规模计算建议：
+> 1. 优先使用 `scan(..., sort=False, columns=[...])` 配合 Polars 流式聚合，跳过跨分区全局排序并仅读取必要列；
+> 2. 需转矩阵时，优先使用 `iter_matrix(..., by="symbols"|"dates", dtype=np.float32)` 分批消费并在循环内及时释放，避免单次在内存中持有过大的全历史稠密矩阵。
+
+##### 输出形态与性能选型指南（长表 `read`/`scan` vs 宽矩阵 `matrix`）
+
+| 维度 | `read()` / `scan()`（长表 `DataFrame` / `LazyFrame`） | `matrix()`（宽矩阵 `MatrixData`） |
+| :--- | :--- | :--- |
+| **物理结构** | 长表：每行一条 `(symbol, timestamp, ...)` 记录，停牌不占行，支持混合列类型（字符串/日期/数值）。 | 按字段拆分的二维对齐网格：每个字段一张独立的 `(T_dates, N_symbols)` 纯数值 NumPy 数组（如 `mat["close"]`），停牌填 `fill_value`。 |
+| **典型下游** | SQL 过滤、窗口聚合、降维特征表、**LightGBM / XGBoost 样本表**。 | **三维卡尔曼滤波**、协方差/PCA、NumPy/Numba 矩阵算子、向量化回测引擎。 |
+| **`float32` 省内存** | 需在 `scan()` 链式尾端显式 `.with_columns(pl.col(pl.Float64).cast(pl.Float32))`（避免误转 `timestamp`）。 | 原生支持 `dtype=np.float32`，预分配与复权因子均直接按单精度分配。 |
+| **内存布局 (`order`)** | 列式 Arrow/Polars 内存。 | `order="C"`（行优先，默认）：同时间截面连续，适合横截面排序；`order="F"`（列优先）：单只股票时间序列连续，适合卡尔曼滤波/EMA 递推。 |
+| **动态后复权 (`adj="adj"`) 开销** | 需额外扫描因子表并执行 `join_asof` 时序对齐与重排，高频大图下开销明显。 | 日频因子按整数日期索引**原地乘法（`inplace=True`）**折算，无 `join_asof` 与长表重排开销。 |
 
 ---
 
@@ -175,8 +209,8 @@ df = cq.data.read(
 - **参数说明 (Args)**:
   - `table_id` (`str`, 必填): 完整数据表 ID (如 `"ashare.kline.1d.raw.baostock"`)。
   - `symbols` (`str` 或 `List[str]`, 可选): 股票/指数代码清单。
-  - `start_date` (`str`, 可选): 起始日期 `"YYYY-MM-DD"`。
-  - `end_date` (`str`, 可选): 结束日期 `"YYYY-MM-DD"`。
+  - `start_date` (`str`, 可选): 起始日期 `"YYYY-MM-DD"` 或带偏移 ISO8601 字符串（纯日期按表 `metadata.json["timezone"]` 挂钟 `00:00:00.000` 解析；如需显式覆盖 `tz=` 请使用底层 `DataReader`）。
+  - `end_date` (`str`, 可选): 结束日期 `"YYYY-MM-DD"` 或带偏移 ISO8601 字符串（纯日期按表 `metadata.json["timezone"]` 挂钟 `23:59:59.999` 解析；如需显式覆盖 `tz=` 请使用底层 `DataReader`）。
   - `columns` (`List[str]`, 可选): 选挑字段列表。
   - `format` (`str`, 可选): 指定存储格式，默认 `"auto"` (自动优先选择 Parquet)。若本地未找到元数据则抛出 `FileNotFoundError`。
 - **返回值 (Returns)**:
@@ -188,8 +222,8 @@ df = cq.data.read(
 
 面向向量化计算、因子研究与回测引擎的高性能惰性扫描与对齐矩阵引擎（底层契约定义见 `cq.data.service.protocols` 与 `cq.data.service.models`）：
 
-1. **`cq.data.scan(table_id, symbols=None, start_date=None, end_date=None, columns=None, format="auto")`**
-   - 按物理 `table_id` 返回未物化的 `pl.LazyFrame`，可继续拼接 `.filter()` / `.with_columns()` 后流式 `.collect()`，实现零冗余内存占用的谓词下推。
+1. **`cq.data.scan(table_id, symbols=None, start_date=None, end_date=None, columns=None, format="auto", sort=True)`**
+   - 按物理 `table_id` 返回未物化的 `pl.LazyFrame`，可继续拼接 `.filter()` / `.with_columns()` 后流式 `.collect()`，实现零冗余内存占用的谓词下推；若无需严格 `(symbol, timestamp)` 有序，传 `sort=False` 可跳过全局排序。
 2. **`cq.data.DataAdjuster` 与 `cq.data.AdjustmentFactors`**
    - `DataAdjuster.adjust(df_kline, df_factor, price_columns=...)`：对 Polars DataFrame 执行后复权折算。
    - `DataAdjuster.load_factors(dates, symbols, factor_table_id, field="back_adj_factor", dtype=np.float64, order="C", format="auto")`：加载并压缩为日频 `AdjustmentFactors`（自动清洗 `<=0` 异常因子并保底 `1.0`；因子表缺失或为 0 行时显式抛出 `FileNotFoundError` / `ValueError`）。
@@ -243,7 +277,8 @@ result = cq.data.write(
     sort_keys=None,
     partition=None,
     data_dir=None,
-    attrs=None
+    attrs=None,
+    tz=None
 )
 ```
 
@@ -257,6 +292,7 @@ result = cq.data.write(
   - `partition` (`str`, 可选): Parquet 分区策略 (`"year"`, `"month"`, `"auto"`)。
   - `data_dir` (`str` 或 `Path`, 可选): 自定义存储根目录（默认使用 `settings.data_dir`）。
   - `attrs` (`Dict[str, Any]`, 可选): 结构化数据集属性字典（如 `{"market": "us", "domain": "kline", "freq": "1d", "adj": "raw"}`），将持久化写入 `metadata.json["attrs"]`。若未指定且 `table_id` 已在 `ProviderManager` 注册，则自动继承其 `TableSpec.attrs`。
+  - `tz` (`str`, 可选): 表级市场 IANA 时区（如 `"Asia/Shanghai"`、`"America/New_York"`、`"UTC"`）。**新建未注册的 `timeseries` / `events` 表必须显式传入 `tz`（缺失时严格抛 `ValueError`，禁止隐式回退 `"UTC"`）**；已有表追加或已注册表自动继承已有时区，`fields` 静态表默认 `"UTC"`。
 
 - **返回值 (Returns)**:
   - `Dict[str, Any]`: 包含 `table_id`, `category`, `formats`, `rows_written`, `status` 等信息的执行结果字典。
@@ -273,7 +309,7 @@ result = cq.data.write(
 import cq.data
 from cq.data.provider.base import BaseProvider
 
-@cq.data.register_provider("my_source", name="我的数据源", description="自定义行情与板块数据源")
+@cq.data.register_provider("my_source", name="我的数据源", description="自定义行情与板块数据源", timezone="Asia/Shanghai")
 @cq.data.register_table("custom.kline.1d", category="timeseries", market="custom", domain="kline", freq="1d", adj="raw", name="自定义日线")
 @cq.data.register_table("custom.board", category="fields", sort_keys=["board_code", "symbol"], market="custom", domain="board", name="自定义板块")
 class MyCustomProvider(BaseProvider):
@@ -304,10 +340,12 @@ cq.data.register_provider("my_source", MyCustomProvider(api_key="xxx"))
     - `source` (`str`, 必填): 数据源标识符（对应 `table_id` 的末段标识，如 `'my_source'`）。
     - `provider` (`BaseProvider` 或 `Type[BaseProvider]`, 可选): 继承自 `BaseProvider` 的驱动类或实例。若不传（为 `None`），则返回类装饰器闭包。
     - `name` / `description` (`str`, 可选): 数据源展示名称与描述。
+    - `timezone` (`str`, 可选): 该数据源下所有表的默认市场 IANA 时区（如 `'Asia/Shanghai'`、`'America/New_York'`、`'UTC'`）。
   - `register_table`:
     - `table` (`str`, 必填): 表前缀或完整表名（若未以 `.{source}` 结尾将自动补全）。
     - `category` (`str`, 可选): `"timeseries"`、`"events"` 或 `"fields"`，默认 `"timeseries"`。
     - `sort_keys` (`Sequence[str]`, 可选): 排序主键列（默认 `("timestamp", "symbol")`）。
+    - `timezone` (`str`, 可选): 单表市场 IANA 时区；**`timeseries` / `events` 表若未在表级或数据源级显式指定 `timezone`，注册时将严格抛 `ValueError`（禁止隐式回退 `"UTC"`）**。
     - `market` / `domain` / `freq` / `adj` (`str`, 可选): 结构化数据集维度属性，用于 `ProviderManager.find_tables()`、`resolve_table_id()` 与 OOP 访问器零硬编码路由。
     - `attrs` / `**extra_attrs`: 额外结构化属性（`None` 值自动剔除）。
 
@@ -481,8 +519,8 @@ cq.data.sync(
 - **参数说明 (Args)**:
   - `table_ids` (`str` 或 `List[str]`, 必填): 单个表 ID 或表 ID 列表。
   - `formats` (`str` 或 `List[str]`, 可选): 落地格式 (`"parquet"`, `"csv"`, 或两者列表)。
-  - `start_date` (`str`, 可选): 起始日期 `"YYYY-MM-DD"`。
-  - `end_date` (`str`, 可选): 结束日期 `"YYYY-MM-DD"`。
+  - `start_date` (`str`, 可选): 起始日期 `"YYYY-MM-DD"`（按目标表 `metadata.json["timezone"]` 或 Provider 声明的市场时区解析，未声明默认 `"UTC"`）。
+  - `end_date` (`str`, 可选): 结束日期 `"YYYY-MM-DD"`（按目标表 `metadata.json["timezone"]` 或 Provider 声明的市场时区解析，未声明默认 `"UTC"`）。
   - `force_refresh` (`bool`, 可选): 是否强制全量覆盖刷新水位线，默认 `False`。
   - `batch_size` (`int`, 可选): 批处理聚合长度，默认 `None`（由引擎默认设为 `100`）。
   - `symbol_limit` (`int`, 可选): 限制抓取证券数量 (常用于冒烟测试)。
@@ -615,6 +653,6 @@ print(type(df_pandas))  # <class 'pandas.core.frame.DataFrame'>
 
 SDK 中的读取、探查与配置操作均遵循标准的 Python 异常体系：
 
-- **`ValueError`**: 输入了非法的参数组合、模态不匹配（如用 `fields` 读取 `timeseries` 表）或对无复权因子市场（如 `aindex`）显式传入 `adj="adj"`。
+- **`ValueError`**: 输入了非法的参数组合、模态不匹配（如用 `fields` 读取 `timeseries` 表）、对无复权因子市场（如 `aindex`）显式传入 `adj="adj"`、新建未注册时序/事件表或注册时序/事件表缺失 `tz`/`timezone`、目标表 `metadata.json` 缺失 `timezone` 字段且未显式传 `tz`，或 `adj="adj"` 动态复权时 K 线表与因子表 `timezone` 不一致。
 - **`FileNotFoundError`**: 指定的数据表在本地物理存储中不存在，或调用的 `cq.data.configure("not_exist.yaml")` 路径无效。
 - **数据源退市股票特性**: 通达信 `tdx` 驱动的 `online` (TCP 在线) 模式因云端 API 限制仅覆盖在交易股票；若需拉取或研究已退市股票历史数据，建议使用 Baostock 驱动（`source="baostock"`）或通达信 `local` 离线模式（`mode="local"`）。

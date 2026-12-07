@@ -35,6 +35,7 @@ living:
   # 交易日历（顺序即主备优先级）
   calendars:
     cn_stock:
+      timezone: "Asia/Shanghai"
       file: "trade_calendar.json"
       update_at: "08:30"
       sources:
@@ -48,6 +49,7 @@ living:
   symbols:
     cn_ashare:
       kind: "ashare"
+      calendar: cn_stock
       file: "symbols_ashare.json"
       update_at: "09:15"
       sources:
@@ -56,6 +58,7 @@ living:
 
     cn_aindex:
       kind: "aindex"
+      calendar: cn_stock
       file: "symbols_aindex.json"
       update_at: "09:15"
       sources:
@@ -75,6 +78,9 @@ living:
     - table: ashare.snapshot
       calendar: cn_stock
       symbols: cn_ashare
+      flush:
+        chunk: "10m"
+        archive: "15:05"
       sources:
         - sina
         - tencent
@@ -87,6 +93,9 @@ living:
     - table: aindex.snapshot
       calendar: cn_stock
       symbols: cn_aindex
+      flush:
+        chunk: "10m"
+        archive: "15:05"
       sources:
         - sina
         - tencent

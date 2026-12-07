@@ -1,5 +1,5 @@
 """
-tests/unit/test_metadata_reader.py
+tests/unit/service/test_metadata_reader.py
 
 元数据探查服务 (MetadataReader) 单元测试
 """
@@ -7,7 +7,7 @@ tests/unit/test_metadata_reader.py
 import json
 import pytest
 import polars as pl
-from cq.data.service.data_writer import DataWriter
+from cq.data.service.writer import DataWriter
 from cq.data.service.metadata_reader import (
     MetadataReader,
     list_series_tables,
@@ -140,8 +140,8 @@ def test_get_row_count(mock_storage_env, temp_data_dir):
 
 def test_dual_format_coexistence_with_suffix_isolation(temp_data_dir):
     """验证同表名在 {table_id}.parquet 与 {table_id}.csv 目录下平铺共存且互不覆盖。"""
-    from cq.data.service.data_reader import DataReader
-    from cq.data.service.data_writer import DataWriter
+    from cq.data.service.reader import DataReader
+    from cq.data.service.writer import DataWriter
 
     table_id = "ashare.kline.1d.raw.dual"
     ts1 = parse_date_to_ts("2024-01-02")
@@ -153,7 +153,7 @@ def test_dual_format_coexistence_with_suffix_isolation(temp_data_dir):
     })
 
     writer = DataWriter(data_dir=temp_data_dir)
-    writer.write(table_id, df, formats=["parquet", "csv"])
+    writer.write(table_id, df, formats=["parquet", "csv"], tz="Asia/Shanghai")
 
     assert (temp_data_dir / f"{table_id}.parquet" / "metadata.json").is_file()
     assert (temp_data_dir / f"{table_id}.csv" / "metadata.json").is_file()
@@ -173,8 +173,8 @@ def test_dual_format_coexistence_with_suffix_isolation(temp_data_dir):
 
 def test_decoupled_dir_name_and_duplicate_table_fail(temp_data_dir):
     """验证外层目录名与内部 table_id 解耦识别，且重复表直接抛错提醒（点号开头备份目录跳过）。"""
-    from cq.data.service.data_reader import DataReader
-    from cq.data.service.data_writer import DataWriter
+    from cq.data.service.reader import DataReader
+    from cq.data.service.writer import DataWriter
 
     table_id = "ashare.kline.1d.raw.aliased"
     ts1 = parse_date_to_ts("2024-01-03")
@@ -186,7 +186,7 @@ def test_decoupled_dir_name_and_duplicate_table_fail(temp_data_dir):
     })
 
     writer = DataWriter(data_dir=temp_data_dir)
-    writer.write(table_id, df, formats=["parquet"])
+    writer.write(table_id, df, formats=["parquet"], tz="Asia/Shanghai")
 
     # 将外层目录重命名为完全无关的别名目录
     orig_dir = temp_data_dir / f"{table_id}.parquet"
@@ -233,6 +233,7 @@ def test_metadata_attrs_persistence_and_find_tables(temp_data_dir):
         category="timeseries",
         formats=["parquet"],
         attrs={"market": "us", "domain": "kline", "freq": "1d", "adj": "raw"},
+        tz="America/New_York",
     )
     writer.write(
         "us.adj_factor.custom",
@@ -240,6 +241,7 @@ def test_metadata_attrs_persistence_and_find_tables(temp_data_dir):
         category="events",
         formats=["parquet"],
         attrs={"market": "us", "domain": "adj_factor"},
+        tz="America/New_York",
     )
     # 已在 ProviderManager 注册的表未显式传 attrs 时自动继承 TableSpec.attrs
     writer.write(
@@ -270,6 +272,7 @@ def test_metadata_attrs_persistence_and_find_tables(temp_data_dir):
         df_kline,
         category="timeseries",
         formats=["csv"],
+        tz="UTC",
     )
     assert mr.get_attrs("legacy.no_attrs.custom", format="csv") == {}
     assert "legacy.no_attrs.custom" in mr.find_tables(format="csv")

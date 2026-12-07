@@ -26,7 +26,7 @@ class EastMoneyDailyKlineSource(BaseTableSource):
 
     async def fetch(self, table: str, trade_date: str) -> TableFetchResult:
         frames = await self._provider.fetch_quotes(symbols=None)
-        return frames_to_daily_result(frames, source=self.name, trade_date=trade_date)
+        return frames_to_daily_result(frames, source=self.name, trade_date=trade_date, tz_name=self.timezone)
 
     async def close(self) -> None:
         await self._provider.close()

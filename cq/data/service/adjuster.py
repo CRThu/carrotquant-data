@@ -1,5 +1,5 @@
 """
-cq/data/service/data_adjuster.py
+cq/data/service/adjuster.py
 
 数据复权计算服务模块。
 提供基于 Polars 向量化计算的动态后复权算法 (DataFrame 路径) 与
@@ -15,12 +15,9 @@ import polars as pl
 from cq.data.service.models import MatrixData
 from cq.data.service.protocols import DataReaderProtocol, MetadataReaderProtocol
 from cq.data.provider.provider_manager import ProviderManager
-from cq.data.service.data_reader import DataReader, get_data_reader
+from cq.data.service.reader import DataReader, get_data_reader, ts_array_to_day_keys, ts_to_local_date_expr
 from cq.data.service.metadata_reader import MetadataReader
-
-_TZ_OFFSET_MS = 8 * 3600 * 1000
-_DAY_MS = 86400 * 1000
-_CLOSE_OFFSET_MS = 15 * 3600 * 1000
+from cq.data.utils.time_utils import DEFAULT_TIMEZONE
 
 
 @dataclass(slots=True)
@@ -33,6 +30,7 @@ class AdjustmentFactors:
     daily_days: np.ndarray
     symbols: List[str]
     daily_factors: np.ndarray
+    tz: str = DEFAULT_TIMEZONE
 
     @property
     def shape(self) -> tuple[int, int]:
@@ -50,7 +48,7 @@ class AdjustmentFactors:
         if len(self.daily_days) == 0:
             raise ValueError("AdjustmentFactors has no daily_days to map target dates.")
 
-        target_days = (target_dates + _TZ_OFFSET_MS) // _DAY_MS
+        target_days = ts_array_to_day_keys(target_dates, self.tz)
         idx = np.searchsorted(self.daily_days, target_days, side="left")
         clamped = np.minimum(idx, len(self.daily_days) - 1)
         if not np.all((idx < len(self.daily_days)) & (self.daily_days[clamped] == target_days)):
@@ -71,6 +69,71 @@ class AdjustmentFactors:
             return self.daily_factors
         return self.daily_factors[idx]
 
+    def slice(
+        self,
+        *,
+        dates: Optional[np.ndarray] = None,
+        symbols: Optional[Sequence[str]] = None,
+    ) -> "AdjustmentFactors":
+        """按目标时间轴与标的列表切出子集因子载体，供分批迭代 O(1) 复用。"""
+        sub_days = self.daily_days
+        sub_factors = self.daily_factors
+        if dates is not None:
+            target_dates = np.asarray(dates, dtype=np.int64)
+            if len(target_dates) == 0:
+                sub_days = np.empty(0, dtype=np.int64)
+                sub_factors = sub_factors[:0]
+            else:
+                target_days = np.unique(ts_array_to_day_keys(target_dates, self.tz))
+                day_idx = np.searchsorted(self.daily_days, target_days, side="left")
+                clamped = np.minimum(day_idx, max(len(self.daily_days) - 1, 0))
+                if len(self.daily_days) == 0 or not np.all(
+                    (day_idx < len(self.daily_days)) & (self.daily_days[clamped] == target_days)
+                ):
+                    raise ValueError("Target dates contain trading days not covered by AdjustmentFactors.")
+                sub_days = target_days
+                sub_factors = sub_factors[day_idx]
+
+        sub_syms = self.symbols
+        if symbols is not None:
+            sym_list = list(symbols)
+            if sym_list != self.symbols:
+                sym_map = {s: idx for idx, s in enumerate(self.symbols)}
+                col_idx = [sym_map[s] for s in sym_list]
+                sub_syms = sym_list
+                sub_factors = sub_factors[:, col_idx]
+
+        return AdjustmentFactors(
+            daily_days=sub_days,
+            symbols=sub_syms,
+            daily_factors=sub_factors,
+            tz=self.tz,
+        )
+
+    def _multiply_by_day_idx(self, arr: np.ndarray, idx: np.ndarray, out: np.ndarray) -> None:
+        """按连续交易日切片广播乘入因子，避免分配完整 (T, N) 临时因子矩阵。"""
+        t_len = len(idx)
+        if t_len == 0:
+            return
+        boundaries = np.flatnonzero(idx[1:] != idx[:-1]) + 1
+        # 正常时间轴按日连续，分段数约为交易日数；零拷贝 1D 切片广播乘即可
+        if len(boundaries) <= max(len(self.daily_days) * 2, 64):
+            starts = np.empty(len(boundaries) + 1, dtype=np.int64)
+            ends = np.empty(len(boundaries) + 1, dtype=np.int64)
+            starts[0] = 0
+            starts[1:] = boundaries
+            ends[:-1] = boundaries
+            ends[-1] = t_len
+            for s, e in zip(starts.tolist(), ends.tolist()):
+                np.multiply(arr[s:e], self.daily_factors[int(idx[s])], out=out[s:e])
+            return
+
+        # 非单调乱序 dates 兜底：固定小块切片，防止峰值内存膨胀
+        chunk_size = 2048
+        for s in range(0, t_len, chunk_size):
+            e = min(s + chunk_size, t_len)
+            np.multiply(arr[s:e], self.daily_factors[idx[s:e]], out=out[s:e])
+
     def apply_array(
         self,
         arr: np.ndarray,
@@ -88,14 +151,16 @@ class AdjustmentFactors:
         if len(dates) == 0 or len(self.symbols) == 0:
             return out if out is not None else (arr if inplace else arr.copy())
 
-        factors = self.for_dates(dates)
+        idx = self.step_indices(dates)
         if out is not None:
-            np.multiply(arr, factors, out=out)
+            self._multiply_by_day_idx(arr, idx, out)
             return out
         if inplace:
-            np.multiply(arr, factors, out=arr)
+            self._multiply_by_day_idx(arr, idx, arr)
             return arr
-        return np.multiply(arr, factors)
+        dst = np.empty_like(arr)
+        self._multiply_by_day_idx(arr, idx, dst)
+        return dst
 
     def apply(
         self,
@@ -125,16 +190,19 @@ class AdjustmentFactors:
                 arrays=dict(matrix.arrays),
             )
 
-        factors = self.for_dates(matrix.dates)
+        idx = self.step_indices(matrix.dates)
         if inplace:
             for col in price_cols:
-                np.multiply(matrix.arrays[col], factors, out=matrix.arrays[col])
+                arr = matrix.arrays[col]
+                self._multiply_by_day_idx(arr, idx, arr)
             return matrix
 
         new_arrays = {}
         for col, arr in matrix.arrays.items():
             if col in price_cols:
-                new_arrays[col] = np.multiply(arr, factors)
+                dst = np.empty_like(arr)
+                self._multiply_by_day_idx(arr, idx, dst)
+                new_arrays[col] = dst
             else:
                 new_arrays[col] = arr
         return MatrixData(
@@ -153,104 +221,120 @@ class DataAdjuster:
     PRICE_COLUMNS: Sequence[str] = ("open", "high", "low", "close", "preclose")
 
     @classmethod
-    def adjust(
+    def adjust_lazy(
         cls,
-        df_kline: pl.DataFrame,
-        df_factor: Optional[pl.DataFrame] = None,
+        lf_kline: pl.LazyFrame,
+        lf_factor: Optional[pl.LazyFrame] = None,
         *,
         price_columns: Optional[Sequence[str]] = None,
-    ) -> pl.DataFrame:
+        preserve_order: bool = False,
+        sort: bool = True,
+        tz: str = DEFAULT_TIMEZONE,
+    ) -> pl.LazyFrame:
         """
-        利用 Polars 向量化，将 df_kline 与 df_factor 关联并完成价格列的后复权折算。
-        具备自动 backward asof join、forward_fill、fill_null(1.0)、停牌与多标的分组安全隔离。
-
-        Args:
-            df_kline: 原始 K 线 DataFrame (需包含 symbol、datetime/timestamp 及 open/high/low/close 等)
-            df_factor: 复权因子 DataFrame (包含 symbol、datetime/timestamp、back_adj_factor)
-            price_columns: 可选的待复权列名序列；未指定时使用 cls.PRICE_COLUMNS
-
-        Returns:
-            pl.DataFrame: 后复权折算后的 K 线 DataFrame
+        基于 Polars LazyFrame 的惰性后复权折算引擎。
+        优先使用 Int64 交易日键做 join_asof，避免额外字符串分配与重复全表排序。
         """
-        if df_kline.is_empty():
-            return df_kline
+        kline_names = set(lf_kline.collect_schema().names())
+        if not kline_names:
+            return lf_kline
 
-        # 检查是否有需要复权的价格列
         target_cols = price_columns if price_columns is not None else cls.PRICE_COLUMNS
-        price_cols = [c for c in target_cols if c in df_kline.columns]
-        if not price_cols:
-            return df_kline
+        price_cols = [c for c in target_cols if c in kline_names]
+        if not price_cols or lf_factor is None:
+            return lf_kline
 
-        # 如果因子表为空或不存在，默认全量因子为 1.0 (价格保持不变)
-        if df_factor is None or df_factor.is_empty() or "back_adj_factor" not in df_factor.columns:
-            return df_kline
+        factor_names = set(lf_factor.collect_schema().names())
+        if "back_adj_factor" not in factor_names or "symbol" not in factor_names:
+            return lf_kline
 
-        # 提取 K 线的日期匹配键 (_date_key)
-        if "datetime" in df_kline.columns:
-            kline_date_expr = pl.col("datetime").str.slice(0, 10)
-        elif "date" in df_kline.columns:
-            kline_date_expr = pl.col("date").str.slice(0, 10)
-        elif "timestamp" in df_kline.columns:
-            kline_date_expr = pl.from_epoch(pl.col("timestamp"), time_unit="ms").dt.strftime("%Y-%m-%d")
+        if "timestamp" in kline_names and "timestamp" in factor_names:
+            date_expr = ts_to_local_date_expr("timestamp", tz, dtype=pl.Int32)
+            kline_date_expr = date_expr
+            factor_date_expr = date_expr
         else:
-            return df_kline
+            def _fallback_date_expr(col_names: Sequence[str]) -> Optional[pl.Expr]:
+                for str_col in ("datetime", "date"):
+                    if str_col in col_names:
+                        return pl.col(str_col).str.slice(0, 10).str.to_date("%Y-%m-%d").cast(pl.Int32)
+                if "timestamp" in col_names:
+                    return ts_to_local_date_expr("timestamp", tz, dtype=pl.Int32)
+                return None
 
-        # 提取 因子表的日期匹配键 (_date_key)
-        if "datetime" in df_factor.columns:
-            factor_date_expr = pl.col("datetime").str.slice(0, 10)
-        elif "date" in df_factor.columns:
-            factor_date_expr = pl.col("date").str.slice(0, 10)
-        elif "timestamp" in df_factor.columns:
-            factor_date_expr = pl.from_epoch(pl.col("timestamp"), time_unit="ms").dt.strftime("%Y-%m-%d")
-        else:
-            return df_kline
+            kline_date_expr = _fallback_date_expr(kline_names)
+            factor_date_expr = _fallback_date_expr(factor_names)
+            if kline_date_expr is None or factor_date_expr is None:
+                return lf_kline
 
-        # 准备带日期键与原始索引的 K 线
-        df_k = df_kline.with_columns(
-            kline_date_expr.alias("_date_key")
-        ).with_row_index("_orig_idx").sort("_date_key")
+        lf_k = lf_kline.with_columns(kline_date_expr.alias("_date_key"))
+        if preserve_order:
+            lf_k = lf_k.with_row_index("_orig_idx")
+        lf_k = lf_k.sort("_date_key")
 
-        # 准备因子表，按 symbol 和 _date_key 去重并排序 (保留当日最新因子)
-        df_f = (
-            df_factor.with_columns(factor_date_expr.alias("_date_key"))
+        lf_f = (
+            lf_factor.with_columns(factor_date_expr.alias("_date_key"))
             .select(["symbol", "_date_key", "back_adj_factor"])
             .filter(pl.col("back_adj_factor").is_not_null())
             .unique(subset=["symbol", "_date_key"], keep="last")
             .sort("_date_key")
         )
 
-        # 执行 Asof Join (向后追溯最近的历史已知有效因子)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            df_joined = (
-                df_k.join_asof(
-                    df_f,
-                    on="_date_key",
-                    by="symbol",
-                    strategy="backward"
-                )
-                .sort("_orig_idx")
-                .drop(["_orig_idx", "_date_key"])
-            )
+        lf_joined = lf_k.join_asof(
+            lf_f,
+            on="_date_key",
+            by="symbol",
+            strategy="backward",
+            check_sortedness=False,
+        ).drop("_date_key")
 
-        # 补全缺失因子为 1.0 (次新股或无因子记录标的保底)
-        df_joined = df_joined.with_columns(
-            pl.col("back_adj_factor").fill_null(1.0)
-        )
+        lf_joined = lf_joined.with_columns(pl.col("back_adj_factor").fill_null(1.0))
 
-        # 对价格列执行向量化乘法折算
         adjust_exprs = [
             (pl.col(c) * pl.col("back_adj_factor")).alias(c)
             for c in price_cols
         ]
-
-        # 如果存在 adjust_flag 列，更新其标识为 'adj'
-        if "adjust_flag" in df_joined.columns:
+        if "adjust_flag" in kline_names:
             adjust_exprs.append(pl.lit("adj").alias("adjust_flag"))
 
-        df_result = df_joined.with_columns(adjust_exprs).drop("back_adj_factor")
+        lf_result = lf_joined.with_columns(adjust_exprs).drop("back_adj_factor")
 
-        return df_result
+        if preserve_order:
+            lf_result = lf_result.sort("_orig_idx").drop("_orig_idx")
+        elif sort:
+            if "symbol" in kline_names and "timestamp" in kline_names:
+                lf_result = lf_result.sort(["symbol", "timestamp"])
+            elif "timestamp" in kline_names:
+                lf_result = lf_result.sort("timestamp")
+
+        return lf_result
+
+    @classmethod
+    def adjust(
+        cls,
+        df_kline: pl.DataFrame,
+        df_factor: Optional[pl.DataFrame] = None,
+        *,
+        price_columns: Optional[Sequence[str]] = None,
+        tz: str = DEFAULT_TIMEZONE,
+    ) -> pl.DataFrame:
+        """
+        利用 Polars 向量化，将 df_kline 与 df_factor 关联并完成价格列的后复权折算。
+        具备自动 backward asof join、forward_fill、fill_null(1.0)、停牌与多标的分组安全隔离。
+        """
+        if df_kline.is_empty():
+            return df_kline
+
+        if df_factor is None or df_factor.is_empty() or "back_adj_factor" not in df_factor.columns:
+            return df_kline
+
+        return cls.adjust_lazy(
+            df_kline.lazy(),
+            df_factor.lazy(),
+            price_columns=price_columns,
+            preserve_order=True,
+            sort=False,
+            tz=tz,
+        ).collect()
 
     @classmethod
     def load_factors(
@@ -265,6 +349,7 @@ class DataAdjuster:
         format: str = "auto",
         reader: Optional[DataReaderProtocol] = None,
         metadata_reader: Optional[MetadataReaderProtocol] = None,
+        tz: Optional[str] = None,
     ) -> AdjustmentFactors:
         """
         加载并构建日频后复权因子载体 (AdjustmentFactors)。
@@ -277,11 +362,8 @@ class DataAdjuster:
                 daily_days=np.empty(0, dtype=np.int64),
                 symbols=target_symbols,
                 daily_factors=np.empty((0, len(target_symbols)), dtype=dtype, order=order),
+                tz=tz or DEFAULT_TIMEZONE,
             )
-
-        target_days = (target_dates + _TZ_OFFSET_MS) // _DAY_MS
-        daily_days = np.unique(target_days)
-        daily_ts = daily_days * _DAY_MS - _TZ_OFFSET_MS + _CLOSE_OFFSET_MS
 
         active_reader = reader if reader is not None else get_data_reader()
         active_meta = metadata_reader
@@ -304,6 +386,20 @@ class DataAdjuster:
                     f"Adjustment factor table '{factor_table_id}' (format={format!r}) contains 0 rows."
                 )
 
+        if tz is not None:
+            factor_tz = tz
+        elif active_meta is not None and hasattr(active_meta, "get_timezone"):
+            factor_tz = active_meta.get_timezone(factor_table_id, format=format)
+        else:
+            raise ValueError(
+                f"Cannot resolve timezone for adjustment factor table '{factor_table_id}': "
+                "pass explicit 'tz' or provide 'metadata_reader'."
+            )
+
+        target_days = ts_array_to_day_keys(target_dates, factor_tz)
+        daily_days, first_idx = np.unique(target_days, return_index=True)
+        daily_ts = target_dates[first_idx]
+
         factor_mat = active_reader.read_events_as_matrix(
             table_id=factor_table_id,
             fields=field,
@@ -315,6 +411,7 @@ class DataAdjuster:
             dtype=dtype,
             order=order,
             format=format,
+            tz=factor_tz,
         )
         mat = factor_mat[field]
 
@@ -328,6 +425,7 @@ class DataAdjuster:
             daily_days=daily_days,
             symbols=target_symbols,
             daily_factors=mat,
+            tz=factor_tz,
         )
 
     @classmethod
@@ -457,7 +555,7 @@ class DataAdjuster:
                 format=format,
             )
 
-        # 1. 第一优先级：尝试直读已存在的静态 adj 表
+        # 1. 第一优先级：仅当静态 adj 表在本地物理存在时直读，避免吞异常掩盖真实磁盘损坏
         adj_table_id = cls._resolve_kline_table_id(
             market=market,
             kline_source=kline_source,
@@ -467,25 +565,22 @@ class DataAdjuster:
             format=format,
             metadata_reader=active_meta,
         )
-        if adj_table_id:
-            try:
-                if validate_table_id is not None:
-                    validate_table_id(adj_table_id)
-                m_static = active_reader.read_matrix(
-                    table_id=adj_table_id,
-                    fields=field_list,
-                    symbols=symbols,
-                    start_date=start_date,
-                    end_date=end_date,
-                    dtype=dtype,
-                    fill_value=fill_value,
-                    order=order,
-                    format=format,
-                )
-                if m_static.shape[0] > 0:
-                    return m_static
-            except (ValueError, FileNotFoundError):
-                pass
+        if adj_table_id and active_meta.list_formats(adj_table_id):
+            if validate_table_id is not None:
+                validate_table_id(adj_table_id)
+            m_static = active_reader.read_matrix(
+                table_id=adj_table_id,
+                fields=field_list,
+                symbols=symbols,
+                start_date=start_date,
+                end_date=end_date,
+                dtype=dtype,
+                fill_value=fill_value,
+                order=order,
+                format=format,
+            )
+            if m_static.shape[0] > 0:
+                return m_static
 
         # 2. 第二优先级：raw 矩阵 + 日频因子载体动态折算
         raw_table_id = cls._resolve_kline_table_id(
@@ -539,6 +634,17 @@ class DataAdjuster:
         if validate_table_id is not None:
             validate_table_id(resolved_factor_id)
 
+        resolved_tz: Optional[str] = None
+        if hasattr(active_meta, "get_timezone"):
+            raw_tz = active_meta.get_timezone(raw_table_id, format=format)
+            factor_tz = active_meta.get_timezone(resolved_factor_id, format=format)
+            if raw_tz != factor_tz:
+                raise ValueError(
+                    f"Timezone mismatch between kline table '{raw_table_id}' ({raw_tz!r}) "
+                    f"and factor table '{resolved_factor_id}' ({factor_tz!r})."
+                )
+            resolved_tz = raw_tz
+
         factors = cls.load_factors(
             dates=m_raw.dates,
             symbols=m_raw.symbols,
@@ -547,5 +653,7 @@ class DataAdjuster:
             order=order,
             format=format,
             reader=active_reader,
+            metadata_reader=active_meta,
+            tz=resolved_tz,
         )
         return factors.apply(m_raw, inplace=True)

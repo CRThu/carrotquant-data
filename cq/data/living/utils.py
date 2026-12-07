@@ -132,7 +132,7 @@ def parse_update_at(value: Optional[str]) -> Optional[str]:
 def should_refresh_daily_cache(
     updated_at: Optional[str],
     update_at: Optional[str],
-    timezone: str = "Asia/Shanghai",
+    timezone: str,
     *,
     now: Optional[datetime] = None,
     require_cutoff_when_empty: bool = False,
@@ -181,7 +181,7 @@ def should_refresh_daily_cache(
 def is_cache_expired(
     updated_at: Optional[str],
     max_stale_days: Optional[int],
-    timezone: str = "Asia/Shanghai",
+    timezone: str,
     *,
     now: Optional[datetime] = None,
 ) -> bool:
@@ -211,7 +211,7 @@ def is_cache_expired(
     return (now_local - updated_dt) > timedelta(days=max_stale_days)
 
 
-def trade_date_close_ts(trade_date: str, tz_name: str = "Asia/Shanghai") -> int:
+def trade_date_close_ts(trade_date: str, tz_name: str) -> int:
     """将 YYYY-MM-DD 交易日对齐至市场收盘时间 (15:00:00) 的 UTC 毫秒时间戳。"""
     dt = datetime.strptime(trade_date[:10], "%Y-%m-%d").replace(
         hour=15, minute=0, second=0, microsecond=0, tzinfo=ZoneInfo(tz_name)

@@ -267,6 +267,7 @@ def test_metadata_generate_cmd_success_and_validation(tmp_path):
         table_id="custom.kline.1d.raw",
         provider=None,
         attrs={"market": "ashare", "domain": "kline", "freq": "1d", "adj": "raw", "vendor": "local"},
+        timezone=None,
     )
     assert "rows=42" in ok_res.output
 

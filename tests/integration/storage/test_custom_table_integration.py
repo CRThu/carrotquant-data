@@ -28,6 +28,7 @@ def test_rest_api_custom_table_write_and_query(temp_data_dir):
         "table_id": "custom.factors.alpha_mom",
         "category": "timeseries",
         "formats": ["parquet", "csv"],
+        "tz": "Asia/Shanghai",
         "data": [
             {
                 "symbol": "sh.600000",
@@ -104,6 +105,7 @@ def test_cli_metadata_generate_and_query(temp_data_dir):
         str(table_dir),
         "--category", "timeseries",
         "--table-id", "custom.sentiment.news",
+        "--tz", "Asia/Shanghai",
     ])
     assert result.exit_code == 0
     assert "已生成 metadata.json" in result.output

@@ -37,6 +37,7 @@ def mock_sdk_env(temp_data_dir):
     meta_mgr = MetadataManager(str(temp_data_dir))
     meta_mgr.save(ts_table, "parquet", {
         "category": "timeseries",
+        "timezone": "UTC",
         "schema": {
             "symbol": "String",
             "timestamp": "Int64",
@@ -92,3 +93,9 @@ def test_sdk_full_flow(mock_sdk_env, temp_data_dir):
     assert len(df) == 1
     assert df.columns == ["timestamp", "close"]
     assert df["close"][0] == 10.5
+
+    # 4. 流式分批矩阵迭代
+    batches = list(cq.data.timeseries.iter_matrix(fields="close", table_id=ts_table, by="symbols", batch_size=1))
+    assert len(batches) == 2
+    assert [b.symbols for b in batches] == [["sh.600000"], ["sz.000001"]]
+    assert batches[0].shape == (2, 1)

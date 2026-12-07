@@ -327,7 +327,7 @@ def test_log_broadcaster_and_stream(tmp_path, monkeypatch):
         assert "Unit test broadcast message" in response.text
 
 
-    from cq.data.service.data_writer import DataWriter
+    from cq.data.service.writer import DataWriter
 
     monkeypatch.setattr("cq.data.config.settings.mounts", [str(tmp_path)])
     writer = DataWriter(data_dir=tmp_path)
@@ -373,7 +373,7 @@ def test_list_sources():
 
 def test_timeseries_kline_with_dynamic_adj(tmp_path, monkeypatch):
     """测试 GET /api/v1/timeseries 语义寻址、动态后复权、factor_table_id 与 adj_columns"""
-    from cq.data.service.data_writer import DataWriter
+    from cq.data.service.writer import DataWriter
 
     monkeypatch.setattr("cq.data.config.settings.data_dir", str(tmp_path))
     monkeypatch.setattr("cq.data.config.settings.mounts", [str(tmp_path)])
@@ -440,7 +440,7 @@ def test_timeseries_kline_with_dynamic_adj(tmp_path, monkeypatch):
 
 def test_fields_concept_with_filter_and_column_projection(tmp_path, monkeypatch):
     """测试 GET /api/v1/fields 语义寻址、通用 filter (单值/多值/分号/多条件) 与列投影"""
-    from cq.data.service.data_writer import DataWriter
+    from cq.data.service.writer import DataWriter
 
     monkeypatch.setattr("cq.data.config.settings.data_dir", str(tmp_path))
     monkeypatch.setattr("cq.data.config.settings.mounts", [str(tmp_path)])
@@ -493,7 +493,7 @@ def test_fields_concept_with_filter_and_column_projection(tmp_path, monkeypatch)
 
 def test_timeseries_custom_imported_table(tmp_path, monkeypatch):
     """测试 GET /api/v1/timeseries 基于 metadata attrs 匹配外部导入表"""
-    from cq.data.service.data_writer import DataWriter
+    from cq.data.service.writer import DataWriter
 
     monkeypatch.setattr("cq.data.config.settings.data_dir", str(tmp_path))
     monkeypatch.setattr("cq.data.config.settings.mounts", [str(tmp_path)])
@@ -509,6 +509,7 @@ def test_timeseries_custom_imported_table(tmp_path, monkeypatch):
         formats=["parquet"],
         mode="overwrite",
         attrs={"market": "crypto", "domain": "kline", "source": "binance", "freq": "1d", "adj": "raw"},
+        tz="UTC",
     )
 
     response = client.get(
@@ -525,7 +526,7 @@ def test_timeseries_custom_imported_table(tmp_path, monkeypatch):
 
 def test_modality_endpoints_error_and_mismatch_branches(tmp_path, monkeypatch):
     """测试三模态端点 404、缺少参数 400、模态不匹配 400 与 aindex adj=adj 拒绝"""
-    from cq.data.service.data_writer import DataWriter
+    from cq.data.service.writer import DataWriter
 
     monkeypatch.setattr("cq.data.config.settings.data_dir", str(tmp_path))
     monkeypatch.setattr("cq.data.config.settings.mounts", [str(tmp_path)])
@@ -691,7 +692,7 @@ def test_system_filesystem_tdx_logs_and_spa_edge_cases(tmp_path):
 def test_api_parameter_and_filter_edge_branches(tmp_path, monkeypatch):
     """补全 filter 浮点/布尔/空段、/timeseries source/freq 404、factor_source、缺失 market、空 df 复权及延迟列裁剪分支。"""
     from cq.data.entrypoints.api.common import apply_column_projection
-    from cq.data.service.data_writer import DataWriter
+    from cq.data.service.writer import DataWriter
 
     monkeypatch.setattr("cq.data.config.settings.data_dir", str(tmp_path))
     monkeypatch.setattr("cq.data.config.settings.mounts", [str(tmp_path)])
@@ -770,6 +771,7 @@ def test_api_parameter_and_filter_edge_branches(tmp_path, monkeypatch):
         category="timeseries",
         formats=["parquet"],
         mode="overwrite",
+        tz="Asia/Shanghai",
     )
 
     assert client.get("/api/v1/timeseries", params={"market": "ashare", "domain": "kline", "source": "no_such_src"}).status_code == 404

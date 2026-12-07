@@ -24,7 +24,7 @@ from cq.data.living.symbols.sources.sina import (
     SinaIndexSymbolSource,
 )
 
-pytestmark = pytest.mark.network
+pytestmark = [pytest.mark.network, pytest.mark.xdist_group("living_network")]
 
 _PUBLIC_SOURCES = ("tencent", "sina", "wallstreetcn", "xueqiu", "eastmoney")
 _STOCK_SYMBOLS = ("sh.600000", "sh.688001", "sz.000001")
@@ -99,7 +99,7 @@ async def test_live_full_batch_capacity_and_cross_source_index_consistency():
     # 构造 1200 个沪深代码以跨越多批次切分 (覆盖 400 / 800 批上限)
     batch_syms = [f"sh.{600000 + i}" for i in range(600)] + [f"sz.{1 + i:06d}" for i in range(600)]
     for source in ("tencent", "sina", "wallstreetcn", "xueqiu"):
-        cfg = ProviderConfig(name=source)
+        cfg = ProviderConfig(name=source, interval=0.3)
         p = LivingProviderRegistry.create(cfg, table="ashare.snapshot")
         async with p:
             frames = await p.fetch_quotes(batch_syms)
@@ -108,7 +108,7 @@ async def test_live_full_batch_capacity_and_cross_source_index_consistency():
     # 验证 sz.399001 深证成指成交量在各源均为手数，不发生 100 倍偏差
     vols: dict[str, float] = {}
     for source in _PUBLIC_SOURCES:
-        cfg = ProviderConfig(name=source, interval=0.0)
+        cfg = ProviderConfig(name=source, interval=0.3)
         p = LivingProviderRegistry.create(cfg, table="aindex.snapshot")
         async with p:
             frames = await p.fetch_quotes(["sh.000001", "sz.399001"])
@@ -142,7 +142,7 @@ async def test_live_sina_today_symbol_discovery():
 @pytest.mark.asyncio
 async def test_live_trade_calendar_priority_fallback(tmp_path):
     """验证交易日历严格按配置顺位执行：szse 主力源直接命中 (<1s)，不冗余阻塞请求 baostock"""
-    cfg = CalendarConfig(file=str(tmp_path / "trade_calendar.json"))
+    cfg = CalendarConfig(update_at=None, sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(tmp_path / "trade_calendar.json"))
     svc = TradeCalendarService(config=cfg)
     payload = await svc.sync("2026-11-01", "2026-11-30", save=True)
 

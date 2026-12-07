@@ -150,6 +150,7 @@ def build_data_response(
     page_size: int,
     total_pages: int,
     category: Optional[str] = None,
+    timezone: Optional[str] = None,
 ) -> Dict[str, Any]:
     """构建统一的二维矩阵查询响应体。"""
     payload: Dict[str, Any] = {
@@ -164,6 +165,8 @@ def build_data_response(
     }
     if category is not None:
         payload["category"] = category
+    if timezone is not None:
+        payload["timezone"] = timezone
     return payload
 
 
@@ -187,6 +190,7 @@ class TableWriteRequest(BaseModel):
     mode: str = "append"
     sort_keys: Optional[List[str]] = None
     attrs: Optional[Dict[str, Any]] = None
+    tz: Optional[str] = None
 
 
 class TdxDownloadRequest(BaseModel):

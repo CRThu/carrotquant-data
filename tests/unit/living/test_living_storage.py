@@ -35,7 +35,7 @@ from cq.data.living.storage import ScheduledStorage, StreamStorage
 from cq.data.living.provider.base import BaseQuoteProvider, ProbeResult
 from cq.data.living.runtime import LivingRuntime
 from cq.data.living.table_source import BaseTableSource
-from cq.data.service.data_reader import DataReader
+from cq.data.service.reader import DataReader
 from cq.data.service.metadata_reader import MetadataReader
 
 
@@ -45,8 +45,6 @@ def _make_stock_frame(symbol: str, price: float, ts: int, volume: float = 1000.0
         symbol=symbol,
         timestamp=ts,
         datetime=dt.isoformat(timespec="milliseconds"),
-        date=dt.strftime("%Y-%m-%d"),
-        time=dt.strftime("%H:%M:%S"),
         price=price,
         open=price - 0.1,
         high=price + 0.2,
@@ -66,8 +64,6 @@ def _make_index_frame(symbol: str, price: float, ts: int) -> AIndexSnapshotFrame
         symbol=symbol,
         timestamp=ts,
         datetime=dt.isoformat(timespec="milliseconds"),
-        date=dt.strftime("%Y-%m-%d"),
-        time=dt.strftime("%H:%M:%S"),
         price=price,
         open=price - 5.0,
         high=price + 10.0,
@@ -187,7 +183,7 @@ async def test_stream_storage_dedup_staging_archive_and_read(tmp_path):
 @pytest.mark.asyncio
 async def test_stream_storage_rollback_on_write_error(tmp_path, monkeypatch):
     """验证微批刷盘失败时缓冲区无损回退，且恢复后可重新成功落盘。"""
-    persister = StreamStorage("aindex.snapshot", tmp_path)
+    persister = StreamStorage("aindex.snapshot", tmp_path, timezone="Asia/Shanghai")
     ts1 = int(datetime(2026, 11, 27, 9, 31, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
     persister.append([_make_index_frame("sh.000001", 3300.0, ts1)])
     assert persister.pending_count() == 1
@@ -217,7 +213,7 @@ async def test_stream_storage_rollback_on_write_error(tmp_path, monkeypatch):
 async def test_stream_storage_heal_pending_on_startup(tmp_path):
     """验证进程异常退出遗留 .staging 分片时，新实例启动 heal_pending 可自动归档自愈并补全元数据。"""
     ts_old = int(datetime(2026, 11, 26, 14, 50, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
-    p1 = StreamStorage("aindex.snapshot", tmp_path)
+    p1 = StreamStorage("aindex.snapshot", tmp_path, timezone="Asia/Shanghai")
     p1.append([_make_index_frame("sh.000001", 3290.0, ts_old)])
     await p1.flush_chunk()
 
@@ -225,7 +221,7 @@ async def test_stream_storage_heal_pending_on_startup(tmp_path):
     assert stage_dir.is_dir()
 
     # 模拟重启后的新实例执行自愈（此时 _schema_dict 为空，需自动推断补写 metadata.json）
-    p2 = StreamStorage("aindex.snapshot", tmp_path)
+    p2 = StreamStorage("aindex.snapshot", tmp_path, timezone="Asia/Shanghai")
     healed = await p2.heal_pending()
     assert healed is True
     assert not stage_dir.exists()
@@ -304,9 +300,9 @@ async def test_scheduled_storage_fields_flat_and_events_monthly_parquet(tmp_path
     # _resolve_sort_keys 边界分支
     assert persister._resolve_sort_keys(["board_code", "symbol"], "fields") == ["board_code", "symbol"]
     assert persister._resolve_sort_keys(["board_code", "board_name"], "fields") == ["board_code"]
-    assert persister._resolve_sort_keys(["trade_date", "symbol"], "fields") == ["symbol"]
-    assert persister._resolve_sort_keys(["trade_date", "symbol"], "events") == ["trade_date", "symbol"]
-    assert persister._resolve_sort_keys(["trade_date"], "fields") == ["trade_date"]
+    assert persister._resolve_sort_keys(["timestamp", "symbol"], "fields") == ["symbol"]
+    assert persister._resolve_sort_keys(["timestamp", "symbol"], "events") == ["timestamp", "symbol"]
+    assert persister._resolve_sort_keys(["timestamp"], "events") == ["timestamp"]
     assert persister._resolve_sort_keys(["val"], "fields") is None
 
     # 1. fields (ashare.concept, kind="fields"): 平铺覆盖写入 data.parquet
@@ -386,11 +382,16 @@ async def test_scheduled_storage_fields_flat_and_events_monthly_parquet(tmp_path
     assert await persister.save_result("ashare.dragon_tiger", ev_d1_retry, kind="events") == 1
 
     assert (tmp_path / "ashare.dragon_tiger" / "year=2026" / "month=11" / "data.parquet").is_file()
+    from cq.data.living.utils import trade_date_close_ts
+
     ev_all = reader.read_events("ashare.dragon_tiger")
     assert len(ev_all) == 2
-    assert ev_all.filter(pl.col("trade_date") == "2026-11-26")["symbol"].to_list() == ["sh.600000"]
-    assert ev_all.filter(pl.col("trade_date") == "2026-11-26")["net_buy"].to_list() == [999.0]
-    assert ev_all.filter(pl.col("trade_date") == "2026-11-27")["net_buy"].to_list() == [12345.0]
+    assert "trade_date" not in ev_all.columns
+    ts_26 = trade_date_close_ts("2026-11-26", "Asia/Shanghai")
+    ts_27 = trade_date_close_ts("2026-11-27", "Asia/Shanghai")
+    assert ev_all.filter(pl.col("timestamp") == ts_26)["symbol"].to_list() == ["sh.600000"]
+    assert ev_all.filter(pl.col("timestamp") == ts_26)["net_buy"].to_list() == [999.0]
+    assert ev_all.filter(pl.col("timestamp") == ts_27)["net_buy"].to_list() == [12345.0]
     ev_meta = MetadataReader(data_dir=tmp_path).meta_mgr.load("ashare.dragon_tiger", "parquet")
     assert ev_meta["layout"] == "hive"
     assert ev_meta["partition"] == "month"
@@ -564,7 +565,10 @@ async def test_scheduled_storage_t0_null_schema_cross_month_and_heal_pending(tmp
         ),
         kind="events",
     ) == 1
-    assert DataReader(data_dir=tmp_path).read_events("null.td.event")["trade_date"][0] != "None"
+    df_null_td = DataReader(data_dir=tmp_path).read_events("null.td.event")
+    assert "trade_date" not in df_null_td.columns
+    assert df_null_td["timestamp"][0] > 0
+    assert df_null_td["datetime"][0] != "None"
 
     # 空根目录 .staging 不应误导 Hive 月度 events heal_pending；平铺 events .staging 正常自愈
     empty_root_staging = tmp_path / "orphan.event" / ".staging"
@@ -589,7 +593,7 @@ async def test_runtime_persistence_lifecycle_and_disabled_flag(tmp_path):
     ts_close = int(datetime(2026, 11, 27, 14, 59, 57, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
     cfg = LivingConfig(
         storage=StorageConfig(enabled=True, dir=str(tmp_path)),
-        calendars={"cn_stock": CalendarConfig(update_at=None, sessions=["09:30-11:30", "13:00-15:00"])},
+        calendars={"cn_stock": CalendarConfig(sources=[], timezone="Asia/Shanghai", update_at=None, sessions=["09:30-11:30", "13:00-15:00"])},
         streams=[
             StreamConfig(
                 table="aindex.snapshot",
@@ -722,7 +726,7 @@ async def test_stream_runner_run_loop_chunk_session_exit_archive_and_graceful_st
     cal = _StubCalendar(trading_day=True, in_session=True)
     cfg = LivingConfig(
         storage=StorageConfig(enabled=True, dir=str(tmp_path)),
-        calendars={"cn_stock": CalendarConfig(update_at=None, sessions=["09:30-11:30", "13:00-15:00"])},
+        calendars={"cn_stock": CalendarConfig(sources=[], timezone="Asia/Shanghai", update_at=None, sessions=["09:30-11:30", "13:00-15:00"])},
         streams=[
             StreamConfig(
                 table="ashare.snapshot",
@@ -797,7 +801,7 @@ async def test_scheduled_table_runner_retry_on_persist_failure(tmp_path):
     """验证定时表 Parquet 落盘失败后，保留待补偿结果并在下轮自动重试写入而不重打外部数据源。"""
     cfg = LivingConfig(
         storage=StorageConfig(enabled=True, dir=str(tmp_path)),
-        calendars={"cn_stock": CalendarConfig(update_at=None, sessions=["09:30-11:30"])},
+        calendars={"cn_stock": CalendarConfig(sources=[], timezone="Asia/Shanghai", update_at=None, sessions=["09:30-11:30"])},
         events=[
             EventConfig(
                 table="ashare.dragon_tiger",
@@ -864,7 +868,7 @@ async def test_scheduled_runner_pending_save_does_not_starve_new_fetch(tmp_path)
     """验证 _pending_save 重试失败不会阻塞新一轮独立节流的 fetch()（如 field 新快照）。"""
     cfg = LivingConfig(
         storage=StorageConfig(enabled=True, dir=str(tmp_path)),
-        calendars={"cn_stock": CalendarConfig(update_at=None, sessions=["09:30-11:30"])},
+        calendars={"cn_stock": CalendarConfig(sources=[], timezone="Asia/Shanghai", update_at=None, sessions=["09:30-11:30"])},
         fields=[
             FieldConfig(
                 table="ashare.concept",
@@ -956,3 +960,66 @@ async def test_living_storage_persists_attrs_and_supports_find_tables(tmp_path):
     assert reader.find_tables(market="ashare", domain="concept") == ["ashare.concept"]
     assert reader.meta_mgr.load("ashare.snapshot", "parquet")["provider"] == "living"
     assert reader.meta_mgr.load("ashare.concept", "parquet")["provider"] == "living"
+
+
+@pytest.mark.asyncio
+async def test_stream_storage_cross_utc_midnight_archive_and_read(tmp_path):
+    """验证美股等跨 UTC 00:00 午夜市场：同一本地交易日跨越 2 个 UTC 物理目录时的暂存探测、定向归档与读取。"""
+    persister = StreamStorage("us.snapshot", tmp_path, timezone="America/New_York")
+    # 2024-06-05 美东 EDT (UTC-4) 盘中 10:00 (= UTC 2024-06-05 14:00) 与 21:00 (= UTC 2024-06-06 01:00)
+    ts_day1 = int(datetime(2024, 6, 5, 10, 0, 0, tzinfo=ZoneInfo("America/New_York")).timestamp() * 1000)
+    ts_day2 = int(datetime(2024, 6, 5, 21, 0, 0, tzinfo=ZoneInfo("America/New_York")).timestamp() * 1000)
+    # 下一本地交易日 2024-06-06 美东 21:00 (= UTC 2024-06-07 01:00)，归档 06-05 时不应误收
+    ts_next_day = int(datetime(2024, 6, 6, 21, 0, 0, tzinfo=ZoneInfo("America/New_York")).timestamp() * 1000)
+
+    persister.append([
+        _make_stock_frame("AAPL", 190.0, ts_day1),
+        _make_stock_frame("AAPL", 191.5, ts_day2),
+        _make_stock_frame("AAPL", 195.0, ts_next_day),
+    ])
+    assert await persister.flush_chunk() == 3
+
+    utc_d1_stage = tmp_path / "us.snapshot" / "year=2024" / "month=06" / "day=05" / ".staging"
+    utc_d2_stage = tmp_path / "us.snapshot" / "year=2024" / "month=06" / "day=06" / ".staging"
+    utc_d3_stage = tmp_path / "us.snapshot" / "year=2024" / "month=06" / "day=07" / ".staging"
+    assert utc_d1_stage.is_dir() and utc_d2_stage.is_dir() and utc_d3_stage.is_dir()
+
+    assert persister.has_staged_data("2024-06-05") is True
+    assert await persister.archive("2024-06-05") is True
+    assert not utc_d1_stage.exists()
+    assert not utc_d2_stage.exists()
+    # 次日 .staging 保持未归档
+    assert utc_d3_stage.is_dir()
+
+    meta = MetadataReader(data_dir=tmp_path).meta_mgr.load("us.snapshot", "parquet")
+    assert meta["timezone"] == "America/New_York"
+
+    df = DataReader(data_dir=tmp_path).read_series("us.snapshot", start_date="2024-06-05", end_date="2024-06-05")
+    assert df["price"].to_list() == [190.0, 191.5]
+
+
+@pytest.mark.asyncio
+async def test_scheduled_storage_has_events_trade_date_cross_utc_month(tmp_path: Path):
+    """验证非 UTC 时区跨月零点收盘的事件，has_events_trade_date 能通过 UTC 月度投影正确命中。"""
+    from cq.data.storage.metadata import load_metadata, save_metadata
+
+    # America/Los_Angeles (UTC-8): 2026-11-30 16:30 -> UTC 2026-12-01 00:30 (落入 year=2026/month=12)
+    tz_la = "America/Los_Angeles"
+    ts_cross = int(datetime(2026, 11, 30, 16, 30, 0, tzinfo=ZoneInfo(tz_la)).timestamp() * 1000)
+    persister = ScheduledStorage(tmp_path, timezone=tz_la)
+    res = TableFetchResult(
+        columns=["symbol", "timestamp", "val"],
+        rows=[{"symbol": "AAPL", "timestamp": ts_cross, "val": 1.0}],
+        source="stub",
+        trade_date="2026-11-30",
+    )
+    assert await persister.save_result("us.events", res, kind="events") == 1
+    assert (tmp_path / "us.events" / "year=2026" / "month=12" / "data.parquet").is_file()
+
+    # 清空 synced_trade_date 强制走 Parquet 回退扫描，仍能跨月命中 2026-11-30
+    meta = load_metadata(tmp_path, "us.events", "parquet", format_suffix=False)
+    meta["statistics"].pop("synced_trade_date", None)
+    save_metadata(tmp_path, "us.events", "parquet", meta, format_suffix=False)
+
+    assert persister.has_events_trade_date("us.events", "2026-11-30") is True
+    assert persister.has_events_trade_date("us.events", "2026-12-01") is False

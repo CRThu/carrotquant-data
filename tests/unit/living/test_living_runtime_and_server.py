@@ -21,6 +21,7 @@ from cq.data.entrypoints.cli import app
 from cq.data.living.config.models import (
     CalendarConfig,
     FallbackConfig,
+    FlushConfig,
     LimiterConfig,
     LivingConfig,
     ProviderConfig,
@@ -44,8 +45,6 @@ def _make_stock_frame(symbol: str, price: float, ts: int = 1764034260000) -> ASh
         symbol=symbol,
         timestamp=ts,
         datetime="2026-11-24T09:31:00.000+08:00",
-        date="2026-11-24",
-        time="09:31:00",
         price=price,
         open=price - 0.1,
         high=price + 0.1,
@@ -64,8 +63,6 @@ def _make_index_frame(symbol: str, price: float, ts: int = 1764034260000) -> AIn
         symbol=symbol,
         timestamp=ts,
         datetime="2026-11-24T09:31:00.000+08:00",
-        date="2026-11-24",
-        time="09:31:00",
         price=price,
         open=price - 5.0,
         high=price + 10.0,
@@ -186,6 +183,7 @@ def _build_test_config(
 ) -> LivingConfig:
     streams = [
         StreamConfig(
+            flush=FlushConfig(archive="15:05"),
             table="ashare.snapshot",
             calendar="cn_stock",
             symbols="cn_ashare",
@@ -201,6 +199,7 @@ def _build_test_config(
     if include_index:
         streams.append(
             StreamConfig(
+                flush=FlushConfig(archive="15:05"),
                 table="aindex.snapshot",
                 calendar="cn_stock",
                 symbols="cn_aindex",
@@ -215,10 +214,10 @@ def _build_test_config(
     return LivingConfig(
         server=ServerConfig(ws=f"ws://127.0.0.1:{port if port is not None else 8765}/ws", token=token),
         storage=StorageConfig(enabled=False),
-        calendars={"cn_stock": CalendarConfig(update_at=None, sessions=["09:30-11:30", "13:00-15:00"])},
+        calendars={"cn_stock": CalendarConfig(sources=[], timezone="Asia/Shanghai", update_at=None, sessions=["09:30-11:30", "13:00-15:00"])},
         symbols={
-            "cn_ashare": SymbolsConfig(kind="ashare", update_at=None, sources=["eastmoney"]),
-            "cn_aindex": SymbolsConfig(kind="aindex", update_at=None, sources=["sina"]),
+            "cn_ashare": SymbolsConfig(calendar="cn_stock", timezone="Asia/Shanghai", kind="ashare", update_at=None, sources=["eastmoney"]),
+            "cn_aindex": SymbolsConfig(calendar="cn_stock", timezone="Asia/Shanghai", kind="aindex", update_at=None, sources=["sina"]),
         },
         streams=streams,
     )
@@ -256,9 +255,9 @@ def test_snapshot_store_payload_and_empty_defaults():
     assert compact["type"] == "snapshot"
     assert compact["source"] == "tencent"
     assert compact["count"] == 1
-    assert len(compact["columns"]) == 33
+    assert len(compact["columns"]) == 31
     assert compact["data"][0][0] == "sz.000001"
-    assert compact["data"][0][5] == 11.20
+    assert compact["data"][0][3] == 11.20
 
     multi = store.format_multi_snapshot_payload(["ashare.snapshot", "aindex.snapshot"])
     assert set(multi["results"].keys()) == {"ashare.snapshot", "aindex.snapshot"}
@@ -461,7 +460,7 @@ async def test_ws_server_auth_queries_subscriptions_and_status_push():
             assert health["ws_clients"] == 1
             assert "ashare.snapshot" in health["streams"]
 
-            # 单表点查 (compact 33列)
+            # 单表点查 (compact 31列)
             await ws.send(
                 json.dumps(
                     {
@@ -476,7 +475,7 @@ async def test_ws_server_auth_queries_subscriptions_and_status_push():
             assert snap_single["type"] == "snapshot"
             assert snap_single["req_id"] == "s-1"
             assert snap_single["count"] == 1
-            assert len(snap_single["columns"]) == 33
+            assert len(snap_single["columns"]) == 31
             assert snap_single["data"][0][0] == "sz.000001"
 
             # 多表点查
@@ -640,6 +639,8 @@ async def test_symbol_pool_service_sync_cache_and_daily_refresh(tmp_path):
 
     cache_file = tmp_path / "symbols_ashare.json"
     pool_cfg = SymbolsConfig(
+        calendar="cn_stock",
+        timezone="Asia/Shanghai",
         kind="ashare",
         file=str(cache_file),
         update_at="09:15",
@@ -668,7 +669,8 @@ async def test_symbol_pool_service_sync_cache_and_daily_refresh(tmp_path):
 
     payload = await svc.sync(save=True)
     assert payload["source"] == "sina"
-    assert payload["symbols"] == ["sh.600000", "sz.300750"]
+    assert "symbols" not in payload
+    assert payload["names"] == {"sh.600000": "浦发银行", "sz.300750": "宁德时代"}
     assert cache_file.is_file()
 
     # 重新实例化并从本地 JSON 载入
@@ -770,10 +772,10 @@ def test_runtime_health_includes_calendars_and_symbols(tmp_path):
 
     cfg = _build_test_config(include_index=False)
     cfg.calendars = {
-        "cn_stock": CalendarConfig(file=str(tmp_path / "cal.json")),
+        "cn_stock": CalendarConfig(update_at=None, sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(tmp_path / "cal.json")),
     }
     cfg.symbols = {
-        "cn_ashare": SymbolsConfig(kind="ashare", file=str(tmp_path / "sym.json")),
+        "cn_ashare": SymbolsConfig(calendar="cn_stock", update_at="09:15", timezone="Asia/Shanghai", kind="ashare", file=str(tmp_path / "sym.json")),
     }
     cfg.streams[0].symbols = "cn_ashare"
 
@@ -849,9 +851,11 @@ async def test_runtime_end_to_end_limiter_wiring_across_stream_symbols_and_times
 
     cfg = LivingConfig(
         storage=StorageConfig(enabled=False, dir=str(tmp_path)),
-        calendars={"cn_stock": CalendarConfig(file=str(cal_file), update_at=None)},
+        calendars={"cn_stock": CalendarConfig(sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(cal_file), update_at=None)},
         symbols={
             "cn_ashare": SymbolsConfig(
+                calendar="cn_stock",
+                timezone="Asia/Shanghai",
                 kind="ashare",
                 file=str(sym_file),
                 update_at=None,
@@ -861,6 +865,7 @@ async def test_runtime_end_to_end_limiter_wiring_across_stream_symbols_and_times
         limiters={"eastmoney": LimiterConfig(concurrency=1, min_interval=2.5, rpm=12)},
         streams=[
             StreamConfig(
+                flush=FlushConfig(archive="15:05"),
                 table="ashare.snapshot",
                 calendar="cn_stock",
                 symbols="cn_ashare",
@@ -869,6 +874,7 @@ async def test_runtime_end_to_end_limiter_wiring_across_stream_symbols_and_times
         ],
         timeseries=[
             TimeseriesConfig(
+                update_at="15:05",
                 table="ashare.kline.1d",
                 calendar="cn_stock",
                 sources=[SourceItemConfig(name="eastmoney")],
@@ -918,8 +924,9 @@ async def test_stream_runner_priority_symbol_isolation_and_cooldown_skip(tmp_pat
         async def fetch_quotes(self, symbols=None):
             return []
 
-    cal = TradeCalendarService(CalendarConfig(file=str(tmp_path / "cal.json")))
+    cal = TradeCalendarService(CalendarConfig(update_at=None, sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(tmp_path / "cal.json")))
     cfg = StreamConfig(
+        flush=FlushConfig(archive="15:05"),
         table="ashare.snapshot",
         calendar="cn_stock",
         fallback=FallbackConfig(max_failures=1, health_check="30s"),
@@ -945,7 +952,7 @@ async def test_stream_runner_priority_symbol_isolation_and_cooldown_skip(tmp_pat
     em = EastMoneyAShareProvider(ProviderConfig(name="eastmoney"), interval="60s")
     em._last_poll_completed_at = 10**12
     runner_em = StreamRunner(
-        StreamConfig(table="ashare.snapshot", calendar="cn_stock", sources=[ProviderConfig(name="eastmoney")]),
+        StreamConfig(flush=FlushConfig(archive="15:05"), table="ashare.snapshot", calendar="cn_stock", sources=[ProviderConfig(name="eastmoney")]),
         cal,
         LivingContext(LivingConfig()).cache,
         provider_factory=lambda _, __: em,
@@ -989,10 +996,10 @@ async def test_runtime_start_rollback_and_server_serve_forever_cleanup(tmp_path)
     cfg = LivingConfig(
         storage=StorageConfig(enabled=False),
         server=ServerConfig(ws="ws://127.0.0.1:0/ws"),
-        calendars={"cn_stock": CalendarConfig(file=str(cal_file), update_at=None)},
+        calendars={"cn_stock": CalendarConfig(sources=[SourceItemConfig(name="szse")], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(cal_file), update_at=None)},
         streams=[
-            StreamConfig(table="s1.snapshot", calendar="cn_stock", sources=[ProviderConfig(name="p1")]),
-            StreamConfig(table="s2.snapshot", calendar="cn_stock", sources=[ProviderConfig(name="p2")]),
+            StreamConfig(flush=FlushConfig(archive="15:05"), table="s1.snapshot", calendar="cn_stock", sources=[ProviderConfig(name="p1")]),
+            StreamConfig(flush=FlushConfig(archive="15:05"), table="s2.snapshot", calendar="cn_stock", sources=[ProviderConfig(name="p2")]),
         ],
     )
     rt = LivingRuntime(
@@ -1006,7 +1013,7 @@ async def test_runtime_start_rollback_and_server_serve_forever_cleanup(tmp_path)
     cfg_ok = LivingConfig(
         storage=StorageConfig(enabled=False),
         server=ServerConfig(ws="ws://127.0.0.1:0/ws"),
-        calendars={"cn_stock": CalendarConfig(file=str(cal_file), update_at=None)},
+        calendars={"cn_stock": CalendarConfig(sources=[SourceItemConfig(name="szse")], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(cal_file), update_at=None)},
     )
     rt_ok = LivingRuntime(cfg_ok)
     server = LivingWSServer(rt_ok, cfg_ok.server, manage_runtime=True)
@@ -1042,12 +1049,12 @@ async def test_runtime_health_prepare_order_force_stop_and_ws_bool_interval(tmp_
     cfg = LivingConfig(
         storage=StorageConfig(enabled=True, dir=str(tmp_path)),
         server=ServerConfig(ws="ws://127.0.0.1:0/ws"),
-        calendars={"cn_stock": CalendarConfig(file=str(cal_file), update_at=None)},
+        calendars={"cn_stock": CalendarConfig(sources=[SourceItemConfig(name="szse")], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(cal_file), update_at=None)},
         limiters={"em_custom": LimiterConfig(concurrency=1, min_interval=0.0, rpm=7)},
-        streams=[StreamConfig(table="aindex.snapshot", calendar="cn_stock", sources=[ProviderConfig(name="sina")])],
-        events=[EventConfig(table="ashare.dragon_tiger", calendar="cn_stock", sources=[SourceItemConfig(name="eastmoney")])],
-        fields=[FieldConfig(table="ashare.concept", calendar="cn_stock", sources=[SourceItemConfig(name="eastmoney", limiter="em_custom")])],
-        timeseries=[TimeseriesConfig(table="ashare.kline.1d", calendar="cn_stock", sources=[SourceItemConfig(name="sina")])],
+        streams=[StreamConfig(flush=FlushConfig(archive="15:05"), table="aindex.snapshot", calendar="cn_stock", sources=[ProviderConfig(name="sina")])],
+        events=[EventConfig(update_at="17:30", table="ashare.dragon_tiger", calendar="cn_stock", sources=[SourceItemConfig(name="eastmoney")])],
+        fields=[FieldConfig(update_at="15:30", table="ashare.concept", calendar="cn_stock", sources=[SourceItemConfig(name="eastmoney", limiter="em_custom")])],
+        timeseries=[TimeseriesConfig(update_at="15:05", table="ashare.kline.1d", calendar="cn_stock", sources=[SourceItemConfig(name="sina")])],
     )
 
     class _DummyFieldSource(EastMoneyScheduledBase):
@@ -1075,8 +1082,6 @@ async def test_runtime_health_prepare_order_force_stop_and_ws_bool_interval(tmp_
                     symbol="sh.000001",
                     timestamp=1795762800000,
                     datetime="2026-11-27 14:59:00",
-                    date="2026-11-27",
-                    time="14:59:00",
                     price=3000.0,
                     open=3000.0,
                     high=3010.0,
@@ -1163,7 +1168,7 @@ async def test_runtime_health_prepare_order_force_stop_and_ws_bool_interval(tmp_
     cal = rt.context.calendars["cn_stock"]
     ctx = LivingContext(cfg)
     ev_runner = ScheduledTableRunner(
-        EventConfig(table="ashare.dragon_tiger", update_at="17:30", sources=[SourceItemConfig(name="eastmoney")]),
+        EventConfig(calendar="cn_stock", table="ashare.dragon_tiger", update_at="17:30", sources=[SourceItemConfig(name="eastmoney")]),
         kind="events",
         calendar=cal,
         cache=ctx.cache,

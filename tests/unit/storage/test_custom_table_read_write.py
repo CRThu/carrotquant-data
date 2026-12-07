@@ -39,7 +39,8 @@ def test_custom_table_full_sdk_lifecycle(tmp_path):
         write(
             table_id="crypto.kline.1d.binance",
             df=df_kline,
-            formats=["parquet", "csv"]
+            formats=["parquet", "csv"],
+            tz="UTC",
         )
         
         # 2. 写入自定义事件表
@@ -51,7 +52,8 @@ def test_custom_table_full_sdk_lifecycle(tmp_path):
         write(
             table_id="crypto.funding_rate.binance",
             df=df_event,
-            category="events"
+            category="events",
+            tz="UTC",
         )
         
         # 3. 探查表清单
