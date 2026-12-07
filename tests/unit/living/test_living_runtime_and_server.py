@@ -40,6 +40,24 @@ from cq.data.living.symbols import SymbolPoolService
 from cq.data.living.utils import should_refresh_daily_cache
 
 
+def _write_valid_calendar_cache(path, trading_days: Optional[List[str]] = None) -> None:
+    """写入覆盖当前年份的本地交易日历缓存，确保离线单测不触发外网日历拉取。"""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    now_sh = datetime.now(ZoneInfo("Asia/Shanghai"))
+    year = now_sh.year
+    days = trading_days if trading_days is not None else [now_sh.strftime("%Y-%m-%d")]
+    payload = {
+        "timezone": "Asia/Shanghai",
+        "start_date": f"{year:04d}-01-01",
+        "end_date": f"{year:04d}-12-31",
+        "updated_at": now_sh.isoformat(),
+        "trading_days": days,
+    }
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
 def _make_stock_frame(symbol: str, price: float, ts: int = 1764034260000) -> AShareSnapshotFrame:
     return AShareSnapshotFrame(
         symbol=symbol,
@@ -846,7 +864,7 @@ async def test_runtime_end_to_end_limiter_wiring_across_stream_symbols_and_times
 
     RateLimiterRegistry.clear()
     cal_file = tmp_path / "cal.json"
-    cal_file.write_text('{"trading_days": ["2026-11-27"]}', encoding="utf-8")
+    _write_valid_calendar_cache(cal_file, ["2026-11-27"])
     sym_file = tmp_path / "sym.json"
 
     cfg = LivingConfig(
@@ -992,11 +1010,11 @@ async def test_runtime_start_rollback_and_server_serve_forever_cleanup(tmp_path)
             return []
 
     cal_file = tmp_path / "cal.json"
-    cal_file.write_text('{"trading_days": ["2026-11-27"]}', encoding="utf-8")
+    _write_valid_calendar_cache(cal_file, ["2026-11-27"])
     cfg = LivingConfig(
         storage=StorageConfig(enabled=False),
         server=ServerConfig(ws="ws://127.0.0.1:0/ws"),
-        calendars={"cn_stock": CalendarConfig(sources=[SourceItemConfig(name="szse")], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(cal_file), update_at=None)},
+        calendars={"cn_stock": CalendarConfig(sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(cal_file), update_at=None)},
         streams=[
             StreamConfig(flush=FlushConfig(archive="15:05"), table="s1.snapshot", calendar="cn_stock", sources=[ProviderConfig(name="p1")]),
             StreamConfig(flush=FlushConfig(archive="15:05"), table="s2.snapshot", calendar="cn_stock", sources=[ProviderConfig(name="p2")]),
@@ -1013,7 +1031,7 @@ async def test_runtime_start_rollback_and_server_serve_forever_cleanup(tmp_path)
     cfg_ok = LivingConfig(
         storage=StorageConfig(enabled=False),
         server=ServerConfig(ws="ws://127.0.0.1:0/ws"),
-        calendars={"cn_stock": CalendarConfig(sources=[SourceItemConfig(name="szse")], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(cal_file), update_at=None)},
+        calendars={"cn_stock": CalendarConfig(sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(cal_file), update_at=None)},
     )
     rt_ok = LivingRuntime(cfg_ok)
     server = LivingWSServer(rt_ok, cfg_ok.server, manage_runtime=True)
@@ -1044,7 +1062,7 @@ async def test_runtime_health_prepare_order_force_stop_and_ws_bool_interval(tmp_
 
     tz_sh = ZoneInfo("Asia/Shanghai")
     cal_file = tmp_path / "cal.json"
-    cal_file.write_text('{"trading_days": ["2026-11-26", "2026-11-27"]}', encoding="utf-8")
+    _write_valid_calendar_cache(cal_file, ["2026-11-26", "2026-11-27"])
 
     cfg = LivingConfig(
         storage=StorageConfig(enabled=True, dir=str(tmp_path)),
@@ -1274,3 +1292,87 @@ async def test_living_ws_server_logs_query_and_subscription():
             await ws.send(json.dumps({"op": "unsubscribe_logs", "req_id": "u1"}))
             unsub_ack = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
             assert unsub_ack["type"] == "ack" and unsub_ack["op"] == "unsubscribe_logs"
+
+
+@pytest.mark.asyncio
+async def test_runtime_start_calendar_sync_offline_mock(tmp_path, monkeypatch):
+    """验证 LivingRuntime.start 在无本地日历缓存时通过 Mock 日历源完成同步与失败隔离（全离线）。"""
+    from cq.data.living.calendar import CalendarSourceRegistry
+
+    class _MockCalendarSource:
+        def __init__(self, name: str, *, fail: bool = False) -> None:
+            self.name = name
+            self._fail = fail
+            self.closed = False
+
+        async def fetch_range(self, start_date: str, end_date: str) -> Dict[str, bool]:
+            if self._fail:
+                raise ConnectionError("mock network down")
+            return {start_date: True}
+
+        async def close(self) -> None:
+            self.closed = True
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb) -> None:
+            await self.close()
+
+    class _StubProvider(BaseQuoteProvider):
+        name = "p1"
+        table = "s1.snapshot"
+
+        async def open(self) -> None:
+            return None
+
+        async def close(self) -> None:
+            return None
+
+        async def probe(self) -> ProbeResult:
+            return ProbeResult(ok=True, latency_ms=1.0, provider="p1", table="s1.snapshot", sample_count=0)
+
+        async def fetch_quotes(self, symbols=None):
+            return []
+
+    cal_file = tmp_path / "missing_cal.json"
+    cfg = LivingConfig(
+        storage=StorageConfig(enabled=False),
+        server=ServerConfig(ws="ws://127.0.0.1:0/ws"),
+        calendars={
+            "cn_stock": CalendarConfig(
+                sources=[SourceItemConfig(name="szse")],
+                sessions=["09:30-11:30", "13:00-15:00"],
+                timezone="Asia/Shanghai",
+                file=str(cal_file),
+                update_at=None,
+            )
+        },
+        streams=[
+            StreamConfig(
+                flush=FlushConfig(archive="15:05"),
+                table="s1.snapshot",
+                calendar="cn_stock",
+                sources=[ProviderConfig(name="p1")],
+            )
+        ],
+    )
+
+    fail_src = _MockCalendarSource("szse", fail=True)
+    monkeypatch.setattr(CalendarSourceRegistry, "create", classmethod(lambda cls, src_cfg: fail_src))
+    rt_fail = LivingRuntime(cfg, provider_factory=lambda pcfg, _: _StubProvider(pcfg))
+    with pytest.raises(RuntimeError, match="mock network down"):
+        await rt_fail.start()
+    assert fail_src.closed is True
+    assert not rt_fail.scheduler.is_running
+
+    ok_src = _MockCalendarSource("szse", fail=False)
+    monkeypatch.setattr(CalendarSourceRegistry, "create", classmethod(lambda cls, src_cfg: ok_src))
+    rt_ok = LivingRuntime(cfg, provider_factory=lambda pcfg, _: _StubProvider(pcfg))
+    await rt_ok.start()
+    try:
+        assert ok_src.closed is True
+        assert cal_file.is_file()
+        assert rt_ok.scheduler.is_running
+    finally:
+        await rt_ok.stop()
