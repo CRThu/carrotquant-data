@@ -90,6 +90,7 @@ async def test_daily_kline_source_and_timeseries_storage_read_matrix(tmp_path: P
     )
 
     src = EastMoneyDailyKlineSource(config=SourceItemConfig(name="eastmoney"))
+    src.set_timezone("Asia/Shanghai")
     fake_frames = [
         AShareSnapshotFrame(
             symbol="sh.600519",
@@ -204,6 +205,7 @@ async def test_sina_daily_kline_source_and_living_yaml_valid(tmp_path: Path) -> 
     pool._symbols = ["sh.600000"]
 
     src = SinaDailyKlineSource(config=SourceItemConfig(name="sina"), symbol_pool=pool)
+    src.set_timezone("Asia/Shanghai")
     fake_frame = AShareSnapshotFrame(
         symbol="sh.600000",
         timestamp=1796108400000,
@@ -319,6 +321,7 @@ async def test_frames_to_daily_result_filters_invalid_and_stale_frames() -> None
 async def test_sina_daily_kline_symbol_fallbacks_and_close(tmp_path: Path) -> None:
     # 1. 显式 config["symbols"] 优先
     src_explicit = SinaDailyKlineSource(config=SourceItemConfig(name="sina", symbols=["sz.000001"]))
+    src_explicit.set_timezone("Asia/Shanghai")
     with patch.object(src_explicit._provider, "fetch_quotes", return_value=[]) as mock_fetch:
         await src_explicit.fetch("ashare.kline.1d", "2026-12-01")
         mock_fetch.assert_awaited_once_with(symbols=["sz.000001"])
@@ -332,6 +335,7 @@ async def test_sina_daily_kline_symbol_fallbacks_and_close(tmp_path: Path) -> No
 
     # 2. _symbol_pool 为 None 时回退 SinaAShareSymbolSource.fetch_symbols()
     src_fallback = SinaDailyKlineSource(config=SourceItemConfig(name="sina"))
+    src_fallback.set_timezone("Asia/Shanghai")
     with (
         patch.object(src_fallback._symbol_source, "fetch_symbols", return_value={"sh.600519": "贵州茅台"}),
         patch.object(src_fallback._provider, "fetch_quotes", return_value=[]) as mock_fetch,
@@ -385,6 +389,7 @@ async def test_eastmoney_daily_kline_source_fetch_end_to_end():
 
     ctx = LivingContext(LivingConfig(limiters={"eastmoney": LimiterConfig(concurrency=1, min_interval=0.0, rpm=60)}))
     src = EastMoneyDailyKlineSource(config=SourceItemConfig(name="eastmoney"), context=ctx)
+    src.set_timezone("Asia/Shanghai")
     assert src._provider._rate_limiter is ctx.limiters.get("eastmoney")
 
     fake_frame = AShareSnapshotFrame(
@@ -408,4 +413,13 @@ async def test_eastmoney_daily_kline_source_fetch_end_to_end():
     assert len(res.rows) == 1
     assert res.rows[0]["symbol"] == "sh.600519"
     assert res.rows[0]["close"] == pytest.approx(1500.0)
+    await src.close()
+
+
+@pytest.mark.asyncio
+async def test_table_source_missing_timezone_raises() -> None:
+    """未通过 set_timezone() 注入且未声明 default_timezone 时应显式报错，禁止回退 UTC。"""
+    src = EastMoneyDailyKlineSource(config=SourceItemConfig(name="eastmoney"))
+    with pytest.raises(ValueError, match="缺失 timezone"):
+        _ = src.timezone
     await src.close()

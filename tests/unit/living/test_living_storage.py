@@ -732,6 +732,7 @@ async def test_stream_runner_run_loop_chunk_session_exit_archive_and_graceful_st
                 table="ashare.snapshot",
                 calendar="cn_stock",
                 interval="30ms",
+                close_delay="0s",
                 flush=FlushConfig(chunk="150ms", archive="15:05"),
                 sources=[ProviderConfig(name="tencent")],
             )

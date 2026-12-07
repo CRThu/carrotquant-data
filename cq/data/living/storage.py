@@ -234,6 +234,26 @@ class ScheduledStorage:
         raw = self._table_attrs.get(table)
         return dict(raw) if raw else None
 
+    @staticmethod
+    def _extract_table_freq(table: str, attrs: Optional[Dict[str, Any]] = None) -> str:
+        """从表属性或表名契约提取频次标识（如 1d/1m/5m/tick）。"""
+        if attrs and attrs.get("freq"):
+            return str(attrs["freq"]).strip().lower()
+        parts = [p.strip().lower() for p in (table or "").split(".") if p.strip()]
+        for token in parts:
+            if token in ("1d", "1w", "1m", "5m", "15m", "30m", "60m", "tick"):
+                return token
+        return ""
+
+    def _resolve_partition(self, table: str, kind: str) -> str:
+        """按表类别与频次解析落盘分区粒度（对齐 offline：1m/5m/tick 用 month，1d 用 year）。"""
+        if kind == "fields":
+            return "none"
+        if kind == "timeseries":
+            freq = self._extract_table_freq(table, self._resolve_attrs(table))
+            return "month" if freq in ("1m", "5m", "tick") else "year"
+        return "month"
+
     def _get_storage(
         self,
         tz_name: str,
@@ -309,7 +329,7 @@ class ScheduledStorage:
     def _save_sync(self, table: str, result: TableFetchResult, *, kind: str, tz_name: str) -> int:
         schema_overrides = self._build_schema_overrides(result)
         df = pl.DataFrame(result.rows, schema_overrides=schema_overrides, infer_schema_length=None)
-        partition: Optional[str] = None
+        partition: Optional[str] = self._resolve_partition(table, kind)
         if kind == "fields":
             # fields 仅保留最新全量维度映射：剥离时间轴与 trade_date 列，启用平铺模式 overwrite 替换 data.parquet
             drop_cols = [c for c in ("timestamp", "datetime", "trade_date") if c in df.columns]
@@ -317,7 +337,6 @@ class ScheduledStorage:
                 df = df.drop(drop_cols)
             mode = "overwrite"
             dedup_keys: Optional[List[str]] = None
-            partition = "none"
         else:
             trade_date = (result.trade_date or "").strip()
             if not trade_date and "trade_date" in df.columns and not df.is_empty():
@@ -426,11 +445,13 @@ class ScheduledStorage:
             kind=kind,
             tz_name=target_tz,
         )
-        layout_desc = (
-            "平铺覆盖 Parquet"
-            if (kind == "fields" or result.overwrite)
-            else ("年度时序 Parquet" if kind == "timeseries" else "月度 Parquet")
-        )
+        resolved_part = "none" if (kind == "fields" or result.overwrite) else self._resolve_partition(table, kind)
+        if resolved_part == "none":
+            layout_desc = "平铺覆盖 Parquet"
+        elif kind == "timeseries":
+            layout_desc = "月度时序 Parquet" if resolved_part == "month" else "年度时序 Parquet"
+        else:
+            layout_desc = "月度 Parquet"
         logger.info(f"[Living:Storage:{table}] 已归档 {count} 行至{layout_desc}")
         return count
 
@@ -458,7 +479,7 @@ class ScheduledStorage:
         if not target_tz:
             raise ValueError("tz_name is required when ScheduledStorage has no default timezone")
         has_flat_staging = any((table_dir / ".staging").glob("*.parquet"))
-        partition = "none" if (kind == "fields" or has_flat_staging) else None
+        partition = "none" if (kind == "fields" or has_flat_staging) else self._resolve_partition(table, kind)
         storage = self._get_storage(target_tz, category=kind, partition=partition)
 
         def _finalize() -> None:

@@ -15,7 +15,6 @@ from cq.data.living.cache import SnapshotCache
 from cq.data.living.config.models import SourceItemConfig
 from cq.data.living.limiter import RateLimiterRegistry
 from cq.data.living.model import TableFetchResult
-from cq.data.utils.time_utils import DEFAULT_TIMEZONE
 
 if TYPE_CHECKING:
     from cq.data.living.context import LivingContext
@@ -56,8 +55,13 @@ class BaseTableSource(ABC):
 
     @property
     def timezone(self) -> str:
-        """返回关联市场日历或数据源声明的 IANA 时区。"""
-        return self._timezone or self.default_timezone or DEFAULT_TIMEZONE
+        """返回关联市场日历或数据源声明的 IANA 时区；缺失时显式抛错，禁止隐式回退 UTC。"""
+        tz = self._timezone or self.default_timezone
+        if not tz:
+            raise ValueError(
+                f"{type(self).__name__} 缺失 timezone：请通过 set_timezone() 注入日历时区或声明 default_timezone"
+            )
+        return tz
 
     def set_timezone(self, tz_name: str) -> None:
         """由调度器注入所属市场日历的 IANA 时区。"""

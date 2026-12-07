@@ -90,6 +90,7 @@ class StreamRunner:
         self._opened: bool = False
         self._last_in_session: Optional[bool] = None
         self._last_flush_mono: float = time.monotonic()
+        self._flush_task: Optional[asyncio.Task[int]] = None
 
         self.cache.register_table(self.table)
 
@@ -138,9 +139,37 @@ class StreamRunner:
         )
         self._opened = True
 
+    async def _await_pending_flush(self) -> None:
+        """等待当前后台微批刷盘任务完成；异常已在 _on_flush_done 统一记录。"""
+        task = self._flush_task
+        if task is None:
+            return
+        self._flush_task = None
+        if not task.done():
+            try:
+                await task
+            except Exception:
+                # _on_flush_done 回调会记录异常并推进冷却时间戳
+                pass
+
+    def _on_flush_done(self, task: asyncio.Task[int]) -> None:
+        if self._flush_task is task:
+            self._flush_task = None
+        # 无论成功或失败都推进刷盘时间戳，避免磁盘/I/O 异常时每轮 3s 高频重试
+        self._last_flush_mono = time.monotonic()
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            logger.error(f"[Living:{self.table}] 微批刷盘失败: {exc}")
+
     async def close(self) -> None:
         """优雅关闭所有驱动会话，并强制刷出内存残留微批缓冲。"""
         if self._storage is not None:
+            try:
+                await self._await_pending_flush()
+            except Exception as exc:
+                logger.error(f"[Living:{self.table}] 等待后台刷盘失败: {exc}")
             try:
                 await self._storage.flush_chunk()
             except Exception as exc:
@@ -238,17 +267,47 @@ class StreamRunner:
         return 0
 
     async def flush_chunk_if_due(self) -> None:
-        """按 flush.chunk 周期将内存缓冲微批刷入 .staging。"""
+        """按 flush.chunk 周期在后台异步将内存缓冲微批刷入 .staging，不阻塞主采集循环。"""
         if self._storage is None:
+            return
+        if self._flush_task is not None and not self._flush_task.done():
             return
         now_mono = time.monotonic()
         chunk_s = max(1.0, parse_duration(self.stream.flush.chunk))
         if self._storage.pending_count() > 0 and (now_mono - self._last_flush_mono) >= chunk_s:
+            task = asyncio.create_task(self._storage.flush_chunk())
+            self._flush_task = task
+            task.add_done_callback(self._on_flush_done)
+
+    async def _handle_session_close(self, stop_event: asyncio.Event) -> bool:
+        """
+        交易时段结束 (True -> False) 收尾处理：
+        1. 若配置 close_delay > 0，等待延迟后补采 1 次最后一帧（覆盖收盘集合竞价延迟推送）；
+        2. 等待后台刷盘完成并将残留缓冲刷入 .staging。
+        返回 True 表示收到 stop_event 需退出采集循环。
+        """
+        delay_s = self.stream.close_delay_seconds
+        if delay_s > 0:
             try:
-                await self._storage.flush_chunk()
-                self._last_flush_mono = now_mono
+                await asyncio.wait_for(stop_event.wait(), timeout=delay_s)
+                return True
+            except asyncio.TimeoutError:
+                pass
+            try:
+                await self.poll_once()
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
-                logger.error(f"[Living:{self.table}] 微批刷盘失败: {exc}")
+                logger.exception(f"[Living:{self.table}] 收盘补采最后一帧异常: {exc}")
+
+        if self._storage is not None:
+            try:
+                await self._await_pending_flush()
+                if await self._storage.flush_chunk() > 0:
+                    self._last_flush_mono = time.monotonic()
+            except Exception as exc:
+                logger.error(f"[Living:{self.table}] 休市刷盘失败: {exc}")
+        return False
 
     async def run(self, stop_event: asyncio.Event) -> None:
         """持续运行盘中采集循环直至收到 stop_event。"""
@@ -263,12 +322,11 @@ class StreamRunner:
                 self._last_in_session = in_session
                 state_desc = "进入交易时段，开始采集" if in_session else "非交易时段，进入休眠"
                 logger.info(f"[Living:{self.table}] {state_desc}")
-                if prev_session is True and not in_session and self._storage is not None:
-                    try:
-                        if await self._storage.flush_chunk() > 0:
-                            self._last_flush_mono = time.monotonic()
-                    except Exception as exc:
-                        logger.error(f"[Living:{self.table}] 休市刷盘失败: {exc}")
+                if prev_session is True and not in_session:
+                    if await self._handle_session_close(stop_event):
+                        break
+                    in_session = self.is_in_session()
+                    self._last_in_session = in_session
 
             if not in_session:
                 wait_s = self.calendar.seconds_until_next_session(

@@ -7,8 +7,8 @@ from typing import List
 from cq.data.living.config.models import ProviderConfig, SourceItemConfig
 from cq.data.living.model import TableFetchResult
 from cq.data.living.provider.sina import SinaAShareProvider
-from cq.data.living.table_source import BaseTableSource
 from cq.data.living.symbols.sources.sina import SinaAShareSymbolSource
+from cq.data.living.table_source import BaseTableSource
 from cq.data.living.timeseries._utils import frames_to_daily_result
 from cq.data.living.timeseries.registry import register_timeseries_source
 

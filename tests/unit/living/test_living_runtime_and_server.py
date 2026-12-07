@@ -1376,3 +1376,204 @@ async def test_runtime_start_calendar_sync_offline_mock(tmp_path, monkeypatch):
         assert rt_ok.scheduler.is_running
     finally:
         await rt_ok.stop()
+
+
+
+@pytest.mark.asyncio
+async def test_stream_runner_close_delay_captures_trailing_frame(tmp_path: Path) -> None:
+    """交易时段由 True -> False 时按 close_delay 等待并精确补采 1 帧再刷盘休眠；close_delay=0s 不补采。"""
+
+    class _SeqCalendar(_StubCalendar):
+        def __init__(self, states: list[bool]) -> None:
+            super().__init__(in_session=states[0])
+            self._states = list(states)
+            self._idx = 0
+
+        def is_in_session(self, dt=None) -> bool:
+            val = self._states[min(self._idx, len(self._states) - 1)]
+            self._idx += 1
+            return val
+
+    # 1. close_delay=0.05s: 2 次盘中采集后进入休眠，等待后补采 1 次（总计 3 次）
+    cal = _SeqCalendar([True, True, False, False, False])
+    p1 = _MockQuoteProvider("p1", "ashare.snapshot", requires_symbols=False, supports_full_market=True)
+    cache = SnapshotCache()
+    cfg = StreamConfig(
+        table="ashare.snapshot",
+        calendar="cn_stock",
+        interval="0.02s",
+        close_delay="0.05s",
+        flush=FlushConfig(chunk="10m", archive="15:05"),
+        sources=[ProviderConfig(name="p1")],
+    )
+    runner = StreamRunner(
+        cfg, cal, cache, provider_factory=lambda *_: p1, max_idle_sleep_seconds=0.05
+    )
+    stop_event = asyncio.Event()
+    task = asyncio.create_task(runner.run(stop_event))
+    await asyncio.sleep(0.18)
+    stop_event.set()
+    await asyncio.wait_for(task, timeout=2.0)
+    await runner.close()
+    assert p1.fetch_calls == 3
+
+    # 2. close_delay=0s: 仅盘中 2 次，不补采
+    cal2 = _SeqCalendar([True, True, False, False, False])
+    p2 = _MockQuoteProvider("p2", "ashare.snapshot", requires_symbols=False, supports_full_market=True)
+    cfg_zero = StreamConfig(
+        table="ashare.snapshot",
+        calendar="cn_stock",
+        interval="0.02s",
+        close_delay="0s",
+        flush=FlushConfig(chunk="10m", archive="15:05"),
+        sources=[ProviderConfig(name="p2")],
+    )
+    runner2 = StreamRunner(
+        cfg_zero, cal2, SnapshotCache(), provider_factory=lambda *_: p2, max_idle_sleep_seconds=0.05
+    )
+    stop2 = asyncio.Event()
+    task2 = asyncio.create_task(runner2.run(stop2))
+    await asyncio.sleep(0.12)
+    stop2.set()
+    await asyncio.wait_for(task2, timeout=2.0)
+    await runner2.close()
+    assert p2.fetch_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_stream_runner_close_delay_interrupted_by_stop_event() -> None:
+    """close_delay 等待期间收到 stop_event 应立即退出，不阻塞停机。"""
+
+    class _SeqCalendar(_StubCalendar):
+        def __init__(self) -> None:
+            super().__init__(in_session=True)
+            self._calls = 0
+
+        def is_in_session(self, dt=None) -> bool:
+            self._calls += 1
+            return self._calls == 1
+
+    p1 = _MockQuoteProvider("p1", "ashare.snapshot", requires_symbols=False, supports_full_market=True)
+    cfg = StreamConfig(
+        table="ashare.snapshot",
+        calendar="cn_stock",
+        interval="0.02s",
+        close_delay="5s",
+        flush=FlushConfig(chunk="10m", archive="15:05"),
+        sources=[ProviderConfig(name="p1")],
+    )
+    runner = StreamRunner(
+        cfg, _SeqCalendar(), SnapshotCache(), provider_factory=lambda *_: p1, max_idle_sleep_seconds=0.05
+    )
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+    task = asyncio.create_task(runner.run(stop_event))
+    await asyncio.sleep(0.06)
+    stop_event.set()
+    await asyncio.wait_for(task, timeout=1.0)
+    elapsed = loop.time() - t0
+    await runner.close()
+    assert elapsed < 1.0
+    assert p1.fetch_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_stream_runner_async_flush_chunk_non_blocking_and_no_overlap() -> None:
+    """后台异步 flush_chunk 不阻塞主轮询且在刷盘未完成期间不重复派发任务。"""
+
+    class _SlowStorage:
+        def __init__(self) -> None:
+            self.pending = 5
+            self.flush_calls = 0
+            self.in_flight = 0
+            self.max_in_flight = 0
+
+        def pending_count(self) -> int:
+            return self.pending
+
+        async def flush_chunk(self) -> int:
+            self.flush_calls += 1
+            self.in_flight += 1
+            self.max_in_flight = max(self.max_in_flight, self.in_flight)
+            await asyncio.sleep(0.12)
+            flushed = self.pending
+            self.pending = 0
+            self.in_flight -= 1
+            return flushed
+
+    slow_storage = _SlowStorage()
+    cfg = StreamConfig(
+        table="ashare.snapshot",
+        calendar="cn_stock",
+        interval="0.05s",
+        flush=FlushConfig(chunk="1s", archive="15:05"),
+        sources=[ProviderConfig(name="p1")],
+    )
+    p1 = _MockQuoteProvider("p1", "ashare.snapshot", requires_symbols=False, supports_full_market=True)
+    runner = StreamRunner(cfg, _StubCalendar(), SnapshotCache(), provider_factory=lambda *_: p1, storage=slow_storage)
+    # 强制触发已到期窗口
+    runner._last_flush_mono -= 5.0
+
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+    await runner.flush_chunk_if_due()
+    # 必须立即返回（远小于 flush_chunk 耗时 0.12s）
+    assert (loop.time() - t0) < 0.05
+    # 让出一次事件循环使后台 task 启动
+    await asyncio.sleep(0)
+
+    # 未完成期间再触发不得重叠派发
+    await runner.flush_chunk_if_due()
+    assert slow_storage.flush_calls == 1
+    assert slow_storage.max_in_flight == 1
+
+    await runner.close()
+    assert slow_storage.pending == 0
+
+
+@pytest.mark.asyncio
+async def test_stream_runner_flush_failure_updates_cooldown_and_close_still_flushes() -> None:
+    """后台刷盘异常时应推进冷却时间防止 3s 高频重试，且 close() 仍会执行最终兜底刷盘。"""
+
+    class _FlakyStorage:
+        def __init__(self) -> None:
+            self.pending = 3
+            self.calls = 0
+
+        def pending_count(self) -> int:
+            return self.pending
+
+        async def flush_chunk(self) -> int:
+            self.calls += 1
+            if self.calls == 1:
+                raise OSError("transient disk error")
+            flushed = self.pending
+            self.pending = 0
+            return flushed
+
+    flaky = _FlakyStorage()
+    cfg = StreamConfig(
+        table="ashare.snapshot",
+        calendar="cn_stock",
+        interval="0.05s",
+        flush=FlushConfig(chunk="1s", archive="15:05"),
+        sources=[ProviderConfig(name="p1")],
+    )
+    p1 = _MockQuoteProvider("p1", "ashare.snapshot", requires_symbols=False, supports_full_market=True)
+    runner = StreamRunner(cfg, _StubCalendar(), SnapshotCache(), provider_factory=lambda *_: p1, storage=flaky)
+    runner._last_flush_mono -= 5.0
+
+    await runner.flush_chunk_if_due()
+    await asyncio.sleep(0.02)
+    assert flaky.calls == 1
+
+    # 失败后 _last_flush_mono 已更新，紧接着再检查不应高频重试
+    await runner.flush_chunk_if_due()
+    await asyncio.sleep(0.02)
+    assert flaky.calls == 1
+
+    # close() 仍会独立执行最后一次兜底 flush_chunk
+    await runner.close()
+    assert flaky.calls == 2
+    assert flaky.pending == 0

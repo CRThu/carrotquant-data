@@ -73,7 +73,7 @@ living:
       jitter: [0.1, 0.5]
       rpm: 45
 
-  # 实时行情流（默认 interval: 3s, flush: 10m/15:05）
+  # 实时行情流（默认 interval: 3s, close_delay: 5s, flush: 10m/15:05）
   streams:
     - table: ashare.snapshot
       calendar: cn_stock
@@ -89,6 +89,7 @@ living:
         - name: eastmoney
           interval: 60s
       # interval: 3s
+      # close_delay: "5s"        # 交易时段结束后延迟补采 1 帧（覆盖收盘集合竞价）；设为 "0s" 关闭
 
     - table: aindex.snapshot
       calendar: cn_stock
@@ -104,6 +105,7 @@ living:
         - name: eastmoney
           interval: 60s
       # interval: 3s
+      # close_delay: "5s"        # 交易时段结束后延迟补采 1 帧；设为 "0s" 关闭
 
   # 每日强时效事件表（跨日清空）
   events:

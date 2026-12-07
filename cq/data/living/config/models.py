@@ -242,6 +242,10 @@ class StreamConfig(BaseModel):
     name: Optional[str] = Field(default=None, description="流通道别名 (默认等于 table)")
     sources: List[ProviderConfig] = Field(default_factory=list, description="驱动源顺位列表")
     interval: str = Field(default="3s", description="轮询采样周期")
+    close_delay: str = Field(
+        default="5s",
+        description="交易时段结束后延迟补采最后一帧的缓冲时长；设为 '0s' 关闭",
+    )
     flush: FlushConfig = Field(..., description="分级落盘配置")
     fallback: FallbackConfig = Field(default_factory=FallbackConfig, description="顺位回退配置")
     attrs: Dict[str, Any] = Field(default_factory=dict, description="表级结构化属性字典 (写入 metadata.json['attrs'])")
@@ -273,10 +277,22 @@ class StreamConfig(BaseModel):
                 data["name"] = data["table"]
         return data
 
+    @field_validator("close_delay")
+    @classmethod
+    def validate_close_delay(cls, value: str) -> str:
+        if parse_duration(value) < 0:
+            raise ValueError(f"close_delay 不能为负数: {value!r}")
+        return value
+
     @property
     def interval_seconds(self) -> float:
         """采样周期转换为秒数"""
         return parse_duration(self.interval)
+
+    @property
+    def close_delay_seconds(self) -> float:
+        """收盘补采延迟转换为秒数（>= 0.0）"""
+        return max(0.0, parse_duration(self.close_delay))
 
 
 class _ScheduledTableConfig(BaseModel):

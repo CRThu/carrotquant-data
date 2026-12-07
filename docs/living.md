@@ -245,7 +245,8 @@ living:
 | `streams[].symbols` | `string \| null` | `null` | 显式绑定的标的代码池标识（对应 `symbols` 中的键）。 |
 | `streams[].sources` | `list` | `[]` | 数据源顺位列表。支持字符串或展开字典混写，顺序即为优先级。 |
 | `streams[].interval` | `string` | `"3s"` | 轮询采样周期。支持人性化时间字符串（如 `3s`, `1s`）或浮点数。 |
-| `streams[].flush.chunk` | `string` | `"10m"` | 盘中微批写入 `.staging/` 的刷新周期（由 `StreamStorage` 执行）。 |
+| `streams[].close_delay` | `string` | `"5s"` | 交易时段结束（如 `11:30`/`15:00`）后延迟补采 1 帧收尾快照的缓冲时长；设为 `"0s"` 关闭。 |
+| `streams[].flush.chunk` | `string` | `"10m"` | 盘中微批后台异步写入 `.staging/` 的刷新周期（不阻塞主采样循环）。 |
 | `streams[].flush.archive` | `string` | `"15:05"` | 每日收盘后触发 `.staging` 原子合并归档为 `data.parquet` 的挂钟时间。 |
 | `streams[].fallback.max_failures` | `int` | `2` | 主力源连续请求失败触发顺位回退的容错阈值。 |
 | `streams[].fallback.health_check` | `string` | `"30s"` | 降级期间断路器心跳探测主力源是否恢复的间隔。 |
@@ -366,7 +367,7 @@ data/living/
 
 1. **盘中微批暂存 (Intraday Staging)**：
    * 入队前按 `(symbol, timestamp)` 轻量去重，过滤未更新重复帧；
-   * 每隔 `flush.chunk`（默认 10 分钟），以及午休/收盘切换至非交易时段或收到 `SIGINT` 正常退出时，将增量缓冲刷盘写入 `year=YYYY/month=MM/day=DD/.staging/`（物理分区目录统一按 UTC 0 `timestamp` 划分，`calendars.<key>.timezone` 仅用于交易时段门控与 `datetime` 展示）；
+   * 每隔 `flush.chunk`（默认 10 分钟）后台异步派发微批刷盘（不阻塞主采样轮询），并在午休/收盘切换至非交易时段（按 `close_delay` 补采最后一帧后）或收到 `SIGINT` 正常退出时等待刷盘落入 `year=YYYY/month=MM/day=DD/.staging/`（物理分区目录统一按 UTC 0 `timestamp` 划分，`calendars.<key>.timezone` 仅用于交易时段门控与 `datetime` 展示）；
 2. **盘后原子归档与启动自愈 (EOD Compaction & Auto-Heal)**：
    * 到达 `flush.archive`（默认 15:05，按所绑定 `calendar` 的 `timezone` 挂钟时间触发），后台复用 `ParquetStorage.finalize()` 按 100 标的流式分桶合并当日分块，以 `["symbol", "timestamp"]` 排序去重、ZSTD Level 7 原子替换生成 `data.parquet` 并更新 `metadata.json`（写入所属日历 `timezone`），校验后自动清除 `.staging/`；按本地 `target_date` 归档时，`StreamStorage` 会将其精确投影为对应的 UTC 0 日目录（`UTC` 时区为 1 个，非 `UTC` 时区为起止 2 个相邻 UTC 日目录）并合并归档；
    * 若盘中异常崩溃导致遗留未归档的 `.staging/`，下次 `cqdata living run` 启动准备阶段会自动扫描并合并归档，无需手工介入；
