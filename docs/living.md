@@ -140,7 +140,7 @@ living:
       #   archive: "15:05"            # 盘后终局原子合并归档触发时间，默认 15:05
       # fallback:
       #   max_failures: 2             # 连续失败切换顺位阈值，默认 2
-      #   health_check: 30s           # 断路器探测主力源恢复的心跳间隔，默认 30s
+      #   health_check: 30s           # 断路器探测主力源恢复的初始心跳间隔（失败后指数退避，上限 600s），默认 30s
 
     # 2. A 股大盘与行业指数连续快照流 (当前核心)
     - table: aindex.snapshot
@@ -249,7 +249,7 @@ living:
 | `streams[].flush.chunk` | `string` | `"10m"` | 盘中微批后台异步写入 `.staging/` 的刷新周期（不阻塞主采样循环）。 |
 | `streams[].flush.archive` | `string` | `"15:05"` | 每日收盘后触发 `.staging` 原子合并归档为 `data.parquet` 的挂钟时间。 |
 | `streams[].fallback.max_failures` | `int` | `2` | 主力源连续请求失败触发顺位回退的容错阈值。 |
-| `streams[].fallback.health_check` | `string` | `"30s"` | 降级期间断路器心跳探测主力源是否恢复的间隔。 |
+| `streams[].fallback.health_check` | `string` | `"30s"` | 降级期间断路器心跳探测主力源是否恢复的初始间隔（连续探测失败后指数退避至上限 `600s`）。 |
 | `living.events` | `list` | `[]` | 每日强时效事件表配置列表（如龙虎榜、机构买卖；跨交易日自动清空失效，变更驱动广播）。 |
 | `events[].table` | `string` | **必填** | 目标事件表标识（如 `ashare.dragon_tiger`、`ashare.inst_trade`）。 |
 | `events[].calendar` | `string` | `"cn_stock"` | 显式绑定的市场交易日历标识。 |
@@ -386,11 +386,13 @@ data/living/
 
 1. **单一活动源原则**：
    * 正常情况下 100% 信任第一顺位主力源（如 `eastmoney`）；
-2. **毫秒级顺位回退**：
-   * 若主力源连续调用失败达到 `fallback.max_failures`（默认 2 次），断路器熔断，立即毫秒级顺位回退到第二顺位源（如 `tencent`）；
-3. **静默心跳探测与自动复归**：
-   * 在降级运行期间，后台探针以 `fallback.health_check`（默认 30s）周期向主力源发起轻量 Canary Ping；
-   * 一旦探测到主力源网络恢复正常，自动平滑切回主力源。
+2. **同轮即时兜底与毫秒级顺位回退**：
+   * 若主力源单次采集失败但尚未达到熔断阈值（`fallback.max_failures`，默认 2 次），本轮**不丢帧**，立即同轮顺延尝试下一未熔断备源补采当帧；
+   * 若主力源连续调用失败达到 `fallback.max_failures`，断路器熔断，立即毫秒级顺位回退到第二顺位源（如 `tencent`）；
+   * 若非活跃备源在即时兜底中熔断，仅隔离该备源自身，不影响仍在位的主力源。
+3. **静默心跳探测与指数退避复归**：
+   * 在降级运行期间，后台探针以 `fallback.health_check`（默认 30s）为初始间隔向高优先级槽位发起轻量 Canary Ping；若探测仍失败，间隔按指数退避翻倍（`30s -> 60s -> 120s -> ...`，封顶 `600s`），避免在限流期间频繁撞击延长封禁；
+   * 一旦探测到高优先级源恢复正常，自动平滑切回并重置退避间隔。
 
 ---
 

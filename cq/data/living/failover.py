@@ -27,6 +27,7 @@ class FailoverSlot(Generic[T]):
     consecutive_failures: int = 0
     tripped_at: Optional[float] = None
     last_probe_at: float = 0.0
+    probe_failures: int = 0
     last_error: Optional[str] = None
 
     @property
@@ -39,7 +40,7 @@ class FailoverChain(Generic[T]):
     通用主备顺位熔断与探活恢复状态机。
     - 正常期固定使用当前最高可用顺位；
     - 连续失败达到 max_failures 时熔断并顺位切换至下一未熔断槽位；
-    - 降级或全断连期间按 health_check_seconds 周期探活高顺位槽位，健康即切回。
+    - 降级或全断连期间按 health_check_seconds 起步并指数退避（封顶 max_health_check_seconds）探活高顺位槽位，健康即切回。
     """
 
     def __init__(
@@ -49,10 +50,12 @@ class FailoverChain(Generic[T]):
         *,
         max_failures: int = 2,
         health_check_seconds: float = 30.0,
+        max_health_check_seconds: float = 600.0,
     ) -> None:
         self.tag = tag
         self.max_failures = max(1, int(max_failures))
         self.health_check_seconds = max(0.0, float(health_check_seconds))
+        self.max_health_check_seconds = max(self.health_check_seconds, float(max_health_check_seconds))
         self._slots: List[FailoverSlot[T]] = [
             FailoverSlot(name=name, item=item) for name, item in slots
         ]
@@ -91,11 +94,35 @@ class FailoverChain(Generic[T]):
         return slot.consecutive_failures if slot is not None else 0
 
     def record_success(self, slot: FailoverSlot[T]) -> None:
-        """记录成功采集，清零失败计数并确保处于已连接状态。"""
+        """记录成功采集，清零失败计数与探活退避并确保处于已连接状态。"""
         slot.consecutive_failures = 0
+        slot.probe_failures = 0
+        slot.tripped_at = None
         slot.last_error = None
         self._last_error = None
         self._connected = True
+
+    def _next_probe_interval(self, slot: FailoverSlot[T]) -> float:
+        """计算下一次探活的指数退避间隔：base * 2^probe_failures，封顶 max_health_check_seconds。"""
+        if self.health_check_seconds <= 0:
+            return 0.0
+        exponent = min(max(0, slot.probe_failures), 10)
+        return min(self.max_health_check_seconds, self.health_check_seconds * (2 ** exponent))
+
+    def next_attempt_slot(self, tried_indices: set[int]) -> Optional[Tuple[int, FailoverSlot[T]]]:
+        """返回本轮尚未尝试的候选槽位：优先当前未熔断 active_slot，失败后顺延未熔断备源实现即时兜底。"""
+        if not self._connected or not self._slots:
+            return None
+        if (
+            0 <= self._active_idx < len(self._slots)
+            and self._active_idx not in tried_indices
+            and not self._slots[self._active_idx].is_tripped
+        ):
+            return self._active_idx, self._slots[self._active_idx]
+        for idx, slot in enumerate(self._slots):
+            if idx not in tried_indices and not slot.is_tripped:
+                return idx, slot
+        return None
 
     async def try_recover(
         self,
@@ -104,7 +131,7 @@ class FailoverChain(Generic[T]):
         now: Optional[float] = None,
     ) -> Optional[Tuple[bool, Optional[str], str]]:
         """
-        当处于降级备源或全断连状态时，按 health_check_seconds 探测高优先级槽位；
+        当处于降级备源或全断连状态时，按 health_check_seconds 起步并指数退避探测高优先级槽位；
         若发生恢复切换，返回 ``(connected=True, active_name, reason)``，否则返回 None。
         """
         if not self._slots:
@@ -114,7 +141,7 @@ class FailoverChain(Generic[T]):
 
         for idx in range(upper_bound):
             slot = self._slots[idx]
-            if (now_mono - slot.last_probe_at) < self.health_check_seconds:
+            if (now_mono - slot.last_probe_at) < self._next_probe_interval(slot):
                 continue
             slot.last_probe_at = now_mono
             try:
@@ -124,6 +151,7 @@ class FailoverChain(Generic[T]):
 
             if ok:
                 slot.consecutive_failures = 0
+                slot.probe_failures = 0
                 slot.tripped_at = None
                 slot.last_error = None
                 for other in self._slots:
@@ -141,6 +169,7 @@ class FailoverChain(Generic[T]):
                 logger.info(f"[{self.tag}] {reason}")
                 return True, slot.name, reason
 
+            slot.probe_failures += 1
             slot.last_error = err or "probe returned ok=False"
 
         return None
@@ -172,9 +201,15 @@ class FailoverChain(Generic[T]):
 
         slot.tripped_at = now_mono
         slot.last_probe_at = now_mono
+        slot.probe_failures = 0
+
+        # 非活跃备源在同轮即时兜底中熔断时，仅隔离该备源自身，不影响仍在位的 active_slot
+        if slot is not self.active_slot:
+            logger.warning(f"[{self.tag}] 备源 {slot.name} 熔断隔离 (active={self.active_name}): {error_msg}")
+            return False, None
 
         for candidate_idx, candidate in enumerate(self._slots):
-            if candidate_idx == self._active_idx:
+            if candidate is slot:
                 continue
             if not candidate.is_tripped:
                 self._active_idx = candidate_idx

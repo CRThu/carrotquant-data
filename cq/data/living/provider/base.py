@@ -49,8 +49,8 @@ class BaseQuoteProvider(abc.ABC, Generic[TFrame]):
     requires_symbols: bool = True
     supports_full_market: bool = False
     default_batch_size: int = 800
-    default_max_concurrency: int = 4
-    default_timeout_seconds: float = 2.0
+    default_max_concurrency: int = 2
+    default_timeout_seconds: float = 1.5
 
     def __init__(
         self,

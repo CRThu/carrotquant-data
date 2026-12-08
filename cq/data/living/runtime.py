@@ -227,15 +227,17 @@ class StreamRunner:
         if not self._chain.is_connected:
             return 0
 
-        max_attempts = len(self._chain.slots)
-        for _ in range(max_attempts):
-            slot = self._chain.active_slot
-            if slot is None or not self._chain.is_connected:
+        tried_indices: set[int] = set()
+        while True:
+            attempt = self._chain.next_attempt_slot(tried_indices)
+            if attempt is None:
                 return 0
+            slot_idx, slot = attempt
+            tried_indices.add(slot_idx)
 
-            # 整轮冷却中的驱动直接跳过本轮采集，避免 sleep 阻塞探活恢复、休市刷盘与停机信号
+            # 整轮冷却中的驱动直接跳过并尝试下一备源，避免 sleep 阻塞探活恢复、休市刷盘与停机信号
             if slot.item.cooldown_remaining() > 0:
-                return 0
+                continue
 
             symbols_arg: Optional[List[str]] = None
             if slot.item.requires_symbols or not slot.item.supports_full_market:
@@ -257,14 +259,10 @@ class StreamRunner:
                     await self._on_snapshot(self.table, update_ts)
                 return count
             except Exception as exc:
-                switched, status_change = self._chain.record_failure(slot, str(exc))
+                _switched, status_change = self._chain.record_failure(slot, str(exc))
                 if status_change is not None:
                     connected, active_name, reason = status_change
                     await self._emit_status(connected=connected, active_provider=active_name, reason=reason)
-                if not switched:
-                    return 0
-
-        return 0
 
     async def flush_chunk_if_due(self) -> None:
         """按 flush.chunk 周期在后台异步将内存缓冲微批刷入 .staging，不阻塞主采集循环。"""

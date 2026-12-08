@@ -325,13 +325,13 @@ async def test_stream_runner_discovery_failover_and_recovery():
     assert runner.active_provider_name == "tencent"
     assert providers_map["tencent"].last_symbols_arg == ["sh.600000", "sz.300750"]
 
-    # 2. 主源连续两次失败 -> 熔断切换至 sina 并立即同轮补采，触发 StatusEvent
+    # 2. 主源第 1 次失败未达熔断阈值但同轮即时兜底备源 sina（0 丢帧），第 2 次失败才正式熔断切至 sina
     providers_map["tencent"].fetch_error = TimeoutError("tencent timeout")
     providers_map["tencent"].probe_ok = False
-    assert await runner.poll_once() == 0  # 第 1 次失败，未达阈值 2
-    assert runner.active_provider_name == "tencent"
+    assert await runner.poll_once() == 2  # 第 1 次失败，即时兜底 sina 成功
+    assert runner.active_provider_name == "tencent"  # 未达连续 2 次熔断阈值，主源槽位保持
 
-    count_after_failover = await runner.poll_once()  # 第 2 次失败触发切换并由 sina 补采
+    count_after_failover = await runner.poll_once()  # 第 2 次失败触发正式熔断并由 sina 补采
     assert count_after_failover == 2
     assert runner.active_provider_name == "sina"
     assert len(events) == 1
@@ -339,14 +339,13 @@ async def test_stream_runner_discovery_failover_and_recovery():
     assert events[0].active_provider == "sina"
     assert "failover from tencent" in events[0].reason
 
-    # 3. 备源也全部熔断 -> 整体断连，health() 报告 degraded
+    # 3. 备源也全部熔断 -> 每轮即时尝试全部未熔断备源，连续失败达到阈值后整体断连
     providers_map["sina"].fetch_error = RuntimeError("sina down")
     providers_map["sina"].probe_ok = False
     providers_map["eastmoney"].fetch_error = RuntimeError("em blocked")
     providers_map["eastmoney"].probe_ok = False
-    assert await runner.poll_once() == 0  # sina 1/2
-    assert await runner.poll_once() == 0  # sina 2/2 -> switch to em -> em fails 1/2
-    assert await runner.poll_once() == 0  # em 2/2 -> all tripped
+    assert await runner.poll_once() == 0  # sina 1/2 + 即时兜底 eastmoney 1/2
+    assert await runner.poll_once() == 0  # sina 2/2 熔断 -> eastmoney 2/2 熔断 -> all tripped
     assert runner.is_connected is False
     assert runtime.get_health()["status"] == "degraded"
     assert events[-1].connected is False

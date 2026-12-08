@@ -51,8 +51,8 @@ class _TencentBaseProvider(BaseAsyncHttpProvider[TFrame]):
     requires_symbols = True
     supports_full_market = False
     default_batch_size = 800
-    default_max_concurrency = 7
-    default_timeout_seconds = 2.0
+    default_max_concurrency = 2
+    default_timeout_seconds = 1.5
     # 腾讯 qt.gtimg.cn CDN 在 HTTP/2 大包并发下会触发 curl(16) framing 错误，强制走 HTTP/1.1
     http_version = CurlHttpVersion.V1_1
 

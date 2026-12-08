@@ -66,8 +66,8 @@ class _WallstreetcnBaseProvider(BaseAsyncHttpProvider[TFrame]):
     requires_symbols = True
     supports_full_market = False
     default_batch_size = 400
-    default_max_concurrency = 6
-    default_timeout_seconds = 2.0
+    default_max_concurrency = 2
+    default_timeout_seconds = 1.5
     fields_param: str = _WSCN_STOCK_FIELDS
 
     async def _fetch_batch(self, batch_symbols: Sequence[str]) -> List[TFrame]:

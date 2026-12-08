@@ -54,8 +54,8 @@ class _SinaBaseProvider(BaseAsyncHttpProvider[TFrame]):
     requires_symbols = True
     supports_full_market = False
     default_batch_size = 800
-    default_max_concurrency = 7
-    default_timeout_seconds = 2.0
+    default_max_concurrency = 2
+    default_timeout_seconds = 1.5
 
     async def _fetch_batch(self, batch_symbols: Sequence[str]) -> List[TFrame]:
         session = await self._ensure_session()
