@@ -86,7 +86,9 @@ class _SinaSymbolBaseSource(AsyncHttpSessionMixin, BaseSymbolSource):
                     raise RuntimeError(f"Sina node data page={page} HTTP {resp.status_code}")
                 rows: Any = resp.json()
                 if not isinstance(rows, list):
-                    return {}
+                    raise RuntimeError(
+                        f"Sina node data page={page} returned non-list payload: {type(rows).__name__}"
+                    )
                 out: Dict[str, str] = {}
                 for row in rows:
                     raw_sym = row.get("symbol") if isinstance(row, dict) else None

@@ -13,7 +13,7 @@ logger = get_logger(__name__)
 from cq.data.living.events.registry import register_event_source
 from cq.data.living.model import TableFetchResult
 from cq.data.living.table_source import BaseTableSource
-from cq.data.provider.bs_primitives import bs_call_with_relogin, bs_session, parse_positive_float
+from cq.data.provider.bs_primitives import bs_fetch_rows_with_relogin, bs_session, parse_positive_float
 
 ADJ_FACTOR_COLUMNS = ["symbol", "trade_date", "back_adj_factor"]
 ADJ_FACTOR_SCHEMA: Dict[str, str] = {
@@ -51,24 +51,24 @@ class BaostockAdjFactorSource(BaseTableSource):
         dedup_map: Dict[Tuple[str, str], Dict[str, Any]] = {}
         with bs_session(self._bs or bs) as bs_mod:
             if target_symbols is None:
-                rs_stocks = bs_call_with_relogin(
+                stock_rows = bs_fetch_rows_with_relogin(
                     bs_mod.query_all_stock,
                     day=trade_date,
                     bs_module=bs_mod,
                     should_stop=self.should_stop,
                     label=f"query_all_stock({trade_date})",
                 )
-                target_symbols = []
-                while rs_stocks.error_code == "0" and rs_stocks.next():
-                    rec = rs_stocks.get_row_data()
-                    if rec and str(rec[0]).startswith(("sh.6", "sz.0", "sz.3", "bj.")):
-                        target_symbols.append(str(rec[0]))
+                target_symbols = [
+                    str(rec[0])
+                    for rec in stock_rows
+                    if rec and str(rec[0]).startswith(("sh.6", "sz.0", "sz.3", "bj."))
+                ]
 
             total_symbols = len(target_symbols)
             for idx, sym in enumerate(target_symbols, start=1):
                 if self.should_stop():
                     raise InterruptedError("Aborted Baostock adj_factor fetch due to stop signal")
-                rs = bs_call_with_relogin(
+                factor_rows = bs_fetch_rows_with_relogin(
                     bs_mod.query_adjust_factor,
                     code=sym,
                     start_date=effective_start,
@@ -77,8 +77,7 @@ class BaostockAdjFactorSource(BaseTableSource):
                     should_stop=self.should_stop,
                     label=f"query_adjust_factor({sym})",
                 )
-                while rs.error_code == "0" and rs.next():
-                    rec = rs.get_row_data()
+                for rec in factor_rows:
                     # fields: code, dividOperateDate, foreAdjustFactor, backAdjustFactor, adjustFactor
                     if len(rec) < 4:
                         continue

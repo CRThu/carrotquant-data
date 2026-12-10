@@ -114,7 +114,12 @@ class _EastMoneySymbolBaseSource(AsyncHttpSessionMixin, BaseSymbolSource):
             total_pages = (total + page_sz - 1) // page_sz
             for page in range(2, total_pages + 1):
                 page_data = await self._request_clist_page(page)
-                items.extend(page_data.get("diff") or [])
+                page_diff = page_data.get("diff") or []
+                if not page_diff:
+                    raise RuntimeError(
+                        f"EastMoney symbol clist pagination truncated at page {page}/{total_pages}"
+                    )
+                items.extend(page_diff)
 
         names: Dict[str, str] = {}
         for item in items:

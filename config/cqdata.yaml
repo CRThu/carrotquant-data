@@ -129,7 +129,7 @@ living:
 
     - table: ashare.adj_factor
       calendar: cn_stock
-      update_at: "20:00"
+      update_at: "22:00"
       sources:
         - baostock
 

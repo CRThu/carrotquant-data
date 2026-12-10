@@ -8,7 +8,7 @@
 
 import pytest
 import polars as pl
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from cq.data.provider.baostock_provider import BaostockProvider
 
 
@@ -237,5 +237,51 @@ class TestThreadSafety:
         assert len(results) == 5
         for res in results:
             assert isinstance(res, list)
+
+    def test_mid_pagination_truncation_triggers_relogin_retry(self, provider, monkeypatch):
+        """离线 BaostockProvider 翻页中途 error_code 变非零时必须丢弃残缺页并重登重试。"""
+        class _MidFailRS:
+            def __init__(self, rows, *, fail_after=None):
+                self.error_code = "0"
+                self.error_msg = ""
+                self._rows = list(rows)
+                self._idx = -1
+                self._fail_after = fail_after
+
+            def next(self):
+                self._idx += 1
+                if self._fail_after is not None and self._idx >= self._fail_after:
+                    self.error_code = "10002007"
+                    self.error_msg = "网络接收错误"
+                    return False
+                return self._idx < len(self._rows)
+
+            def get_row_data(self):
+                return self._rows[self._idx]
+
+        calls = 0
+
+        def _flaky_basic():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return _MidFailRS(
+                    [["sh.600000", "浦发银行", "", "", "1", "1"], ["sz.000001", "平安银行", "", "", "1", "1"]],
+                    fail_after=1,
+                )
+            return _MidFailRS(
+                [["sh.600000", "浦发银行", "", "", "1", "1"], ["sz.000001", "平安银行", "", "", "1", "1"]]
+            )
+
+        login_ok = MagicMock(error_code="0", error_msg="success")
+        with (
+            patch("cq.data.provider.baostock_provider.bs.login", return_value=login_ok),
+            patch("cq.data.provider.baostock_provider.bs.logout"),
+            patch("cq.data.provider.baostock_provider.bs.query_stock_basic", side_effect=_flaky_basic),
+        ):
+            syms = provider.get_all_symbols("ashare.kline.1d.raw.baostock")
+            assert calls == 2
+            assert syms == ["sh.600000", "sz.000001"]
+
 
 

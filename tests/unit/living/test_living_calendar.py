@@ -143,6 +143,35 @@ async def test_baostock_calendar_source():
     assert res == {"2026-11-24": True, "2026-11-25": True, "2026-11-28": False}
     assert fake_bs.logged_out is True
 
+    # 翻页中途断流时必须重登重试，绝不返回残缺日历
+    class _FlakyCalendarBS(FakeBS):
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+
+        def query_trade_dates(self, start_date: str, end_date: str):
+            self.calls += 1
+            if self.calls == 1:
+                rs = FakeResult([["2026-11-24", "1"], ["2026-11-25", "1"]])
+                orig_next = rs.next
+
+                def _broken_next():
+                    if rs._idx >= 0:
+                        rs.error_code = "10002007"
+                        rs.error_msg = "网络接收错误"
+                        return False
+                    return orig_next()
+
+                rs.next = _broken_next  # type: ignore[method-assign]
+                return rs
+            return FakeResult([["2026-11-24", "1"], ["2026-11-25", "1"]])
+
+    flaky_bs = _FlakyCalendarBS()
+    src_flaky = BaostockCalendarSource(bs_module=flaky_bs)
+    res_flaky = await src_flaky.fetch_range("2026-11-24", "2026-11-25")
+    assert flaky_bs.calls == 2
+    assert res_flaky == {"2026-11-24": True, "2026-11-25": True}
+
 
 @pytest.mark.asyncio
 async def test_calendar_service_priority_stops_on_primary_success(tmp_path: Path):

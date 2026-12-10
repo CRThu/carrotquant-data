@@ -180,7 +180,7 @@ living:
 
     - table: ashare.adj_factor
       calendar: cn_stock
-      update_at: "20:00"
+      update_at: "22:00"
       # retry_interval: "15m"
       sources:
         - baostock
@@ -372,9 +372,9 @@ data/living/
    * 到达 `flush.archive`（默认 15:05，按所绑定 `calendar` 的 `timezone` 挂钟时间触发），后台复用 `ParquetStorage.finalize()` 按 100 标的流式分桶合并当日分块，以 `["symbol", "timestamp"]` 排序去重、ZSTD Level 7 原子替换生成 `data.parquet` 并更新 `metadata.json`（写入所属日历 `timezone`），校验后自动清除 `.staging/`；按本地 `target_date` 归档时，`StreamStorage` 会将其精确投影为对应的 UTC 0 日目录（`UTC` 时区为 1 个，非 `UTC` 时区为起止 2 个相邻 UTC 日目录）并合并归档；
    * 若盘中异常崩溃导致遗留未归档的 `.staging/`，下次 `cqdata living run` 启动准备阶段会自动扫描并合并归档，无需手工介入；
 3. **每日事件表、维度表与定时时序表差异化落盘**：
-   * `events`（龙虎榜、机构买卖、除权除息 `ashare.xdxr`）按 `year=YYYY/month=MM/data.parquet` 月度分区增量合并（按 `timestamp` 幂等覆盖当日，累积月度历史，落盘仅保留 `timestamp`/`datetime` 并剥离 `trade_date`）；全量覆盖类事件表（如复权因子 `ashare.adj_factor`，声明 `overwrite=True`）保留 `timestamp`/`datetime` 时间列并以 `{table}/data.parquet` 平铺单文件覆盖落盘（`layout="flat"`, `partition="none"`）；
-   * `fields`（概念/行业板块成分股）按 `{table}/data.parquet` 平铺全量覆盖（`mode="overwrite"`），仅保留最新一版纯净维度截面（更新时间由 `metadata.json` 的 `updated_at` 承载），进程重启时直接从 `data.parquet` + `metadata.json` 恢复内存截面；
-   * `timeseries`（盘后日线 `ashare.kline.1d`）按 `year=YYYY/data.parquet` 年度分区增量合并（`["symbol", "timestamp"]` 排序去重），与离线 `timeseries` 完全兼容，`DataReader.read_matrix` 可直接拉取矩阵。
+   * `events`（龙虎榜、机构买卖、除权除息 `ashare.xdxr`）按 `year=YYYY/month=MM/data.parquet` 月度分区增量合并（按 `timestamp` 幂等覆盖当日，累积月度历史，落盘仅保留 `timestamp`/`datetime` 并剥离 `trade_date`）；全量覆盖类事件表（如复权因子 `ashare.adj_factor`，声明 `overwrite=True`）保留 `timestamp`/`datetime` 时间列并以 `{table}/data.parquet` 平铺单文件覆盖落盘（`layout="flat"`, `partition="none"`）。**重启行为**：不做当日内存恢复；若在今日 `update_at` 之前冷启动，通过 `seed_prev_day()` 按需补齐上一交易日磁盘基线（幂等跳过已同步日）；若已过 `update_at`，则直接补偿拉取今日最新截面并幂等覆盖落盘；
+   * `fields`（概念/行业板块成分股）按 `{table}/data.parquet` 平铺全量覆盖（`mode="overwrite"`），仅保留最新一版纯净维度截面（更新时间由 `metadata.json` 的 `updated_at` 承载），**进程重启时直接从 `data.parquet` + `metadata.json` 恢复内存截面**；
+   * `timeseries`（盘后日线 `ashare.kline.1d`）按 `year=YYYY/data.parquet` 年度分区增量合并（`["symbol", "timestamp"]` 排序去重），与离线 `timeseries` 完全兼容，`DataReader.read_matrix` 可直接拉取矩阵。**重启行为**：不做当日内存恢复，若重启时已过 `update_at`，则补偿拉取今日截面并按 `(symbol, timestamp)` 幂等去重合并，确保不漏今日新数据。
 4. **无缝接入 `DataReader` 与 SDK**：
    * 归档后可通过 `DataReader(data_dir="data/living").read_series("ashare.snapshot")` / `read_events("ashare.dragon_tiger")` 直接查询，或设置 `cq.data.settings.data_dir = "data/living"` 后调用 `cq.data.read("ashare.snapshot")`。
 

@@ -14,7 +14,7 @@ import baostock as bs
 from cq.data.living.calendar.base import BaseCalendarSource
 from cq.data.living.calendar.sources.registry import register_calendar_source
 from cq.data.living.config.models import SourceItemConfig
-from cq.data.provider.bs_primitives import bs_session
+from cq.data.provider.bs_primitives import bs_fetch_rows_with_relogin, bs_session
 
 
 @register_calendar_source("baostock")
@@ -36,15 +36,16 @@ class BaostockCalendarSource(BaseCalendarSource):
 
     def _fetch_sync(self, start_date: str, end_date: str) -> Dict[str, bool]:
         with bs_session(self._bs, timeout=self.timeout_seconds) as bs_mod:
-            rs = bs_mod.query_trade_dates(
+            rows = bs_fetch_rows_with_relogin(
+                bs_mod.query_trade_dates,
                 start_date=start_date,
                 end_date=end_date,
+                bs_module=bs_mod,
+                timeout=self.timeout_seconds,
+                label=f"query_trade_dates({start_date}~{end_date})",
             )
-            if rs.error_code != "0":
-                raise RuntimeError(f"Baostock query_trade_dates failed: {rs.error_msg}")
             result: Dict[str, bool] = {}
-            while rs.next():
-                row = rs.get_row_data()
+            for row in rows:
                 if len(row) >= 2 and row[0]:
                     result[str(row[0]).strip()] = str(row[1]).strip() == "1"
             return dict(sorted(result.items()))

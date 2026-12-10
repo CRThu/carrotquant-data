@@ -168,6 +168,7 @@ class _EastMoneyBaseProvider(BaseAsyncHttpProvider[TFrame]):
     async def _fetch_clist_full_market(self) -> List[TFrame]:
         """当未传入 symbols 时，按 100/页串行受控翻页拉取全市场。"""
         all_frames: List[TFrame] = []
+        expected_total = 0
         page = 1
         while True:
             params = {
@@ -184,12 +185,19 @@ class _EastMoneyBaseProvider(BaseAsyncHttpProvider[TFrame]):
             }
             payload = await self._push2_get(CLIST_URLS, params)
             data = payload.get("data") or {}
+            total = int(data.get("total") or 0)
+            if total > expected_total:
+                expected_total = total
             diff = data.get("diff") or []
             if not diff:
+                if (page - 1) * self.clist_page_size < expected_total:
+                    raise RuntimeError(
+                        f"EastMoney clist pagination truncated at page {page}: "
+                        f"got {len(all_frames)}/{expected_total} items"
+                    )
                 break
             all_frames.extend(self._parse_items(diff))
-            total = int(data.get("total") or 0)
-            if page * self.clist_page_size >= total or len(diff) < self.clist_page_size:
+            if page * self.clist_page_size >= expected_total or len(diff) < self.clist_page_size:
                 break
             page += 1
         return all_frames

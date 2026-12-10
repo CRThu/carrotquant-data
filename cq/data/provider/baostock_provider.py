@@ -127,6 +127,46 @@ class BaostockProvider(BaseProvider):
                 return res
         return _call()
 
+    def _safe_bs_fetch_rows(self, func, *args, **kwargs) -> list[list[str]]:
+        """
+        Baostock 查询 + 完整翻页封装：将首包与 rs.next() 翻页置于同一重试闭环内，
+        并在翻页结束后强校验 error_code == '0'，防止中途断流导致静默截断落盘。
+        """
+        self._ensure_login()
+
+        max_retries = int(settings.get_provider_config("baostock").get("max_retries", 3))
+
+        @retry(
+            stop=stop_after_attempt(max_retries),
+            wait=wait_exponential(multiplier=1, min=0.5, max=5),
+            retry=retry_if_exception_type((socket.error, ConnectionError, OSError, BaostockCallError)),
+            reraise=True,
+        )
+        def _fetch():
+            with self._lock, SuppressOutput():
+                rows: list[list[str]] = []
+                try:
+                    res = func(*args, **kwargs)
+                    if res is not None and getattr(res, "error_code", None) == "0":
+                        while res.error_code == "0" and res.next():
+                            rows.append(res.get_row_data())
+                except (socket.error, ConnectionError, OSError) as e:
+                    logger.warning(f"Baostock socket exception during fetch: {e}, performing re-login and retry...")
+                    self._relogin()
+                    raise
+
+                err_code = getattr(res, "error_code", None) if res is not None else "None"
+                err_msg = getattr(res, "error_msg", "") if res is not None else "empty response"
+                if err_code != "0":
+                    logger.warning(
+                        f"Baostock fetch returned error_code={err_code} ({err_msg}), performing re-login and retry..."
+                    )
+                    self._relogin()
+                    raise BaostockCallError(f"Baostock API Error: {err_msg} (code={err_code})")
+                return rows
+
+        return _fetch()
+
     def get_all_symbols(self, table_id: str) -> list[str]:
         """
         全量证券列表发现逻辑（基础信息库）。使用 query_stock_basic 获取全市场（含退市）的所有证券代码。
@@ -143,15 +183,7 @@ class BaostockProvider(BaseProvider):
         # 2. 从注册表结构化属性获取市场标识 (market)
         prefix = ProviderManager.get_table_attrs(table_id).get("market", "")
         
-        with SuppressOutput():
-            rs = self._safe_bs_call(bs.query_stock_basic)
-        
-        if rs.error_code != '0':
-            raise ValueError(f"Baostock discovery (basic) failed: {rs.error_msg}")
-            
-        data_list = []
-        while (rs.error_code == '0') & rs.next():
-            data_list.append(rs.get_row_data())
+        data_list = self._safe_bs_fetch_rows(bs.query_stock_basic)
             
         if not data_list:
             raise ValueError(f"Baostock discovery (basic) returned empty list for table: {table_id}")
@@ -236,21 +268,12 @@ class BaostockProvider(BaseProvider):
         
         logger.debug(f"Fetching {symbol} ({market}) kline from Baostock: {start_date} to {end_date} (freq={freq}, adj={adj})")
         
-        with SuppressOutput():
-            rs = self._safe_bs_call(
-                bs.query_history_k_data_plus,
-                symbol, fields,
-                start_date=start_date, end_date=end_date,
-                frequency=freq, adjustflag=adj
-            )
-        
-        if rs.error_code != '0':
-            raise RuntimeError(f"Baostock API Error: {rs.error_msg} (code={rs.error_code})")
-
-        # 转换为 Polars DataFrame
-        data_list = []
-        while (rs.error_code == '0') & rs.next():
-            data_list.append(rs.get_row_data())
+        data_list = self._safe_bs_fetch_rows(
+            bs.query_history_k_data_plus,
+            symbol, fields,
+            start_date=start_date, end_date=end_date,
+            frequency=freq, adjustflag=adj,
+        )
             
         df = pl.DataFrame(data_list, schema={f: pl.String for f in fields.split(',')}, orient="row")
         
@@ -330,20 +353,11 @@ class BaostockProvider(BaseProvider):
         
         logger.debug(f"Fetching {symbol} adj_factor from Baostock: {start_date} to {end_date}")
         
-        # 调用 Baostock 复权因子查询接口
-        with SuppressOutput():
-            rs = self._safe_bs_call(
-                bs.query_adjust_factor,
-                code=symbol, start_date=start_date, end_date=end_date
-            )
-        
-        if rs.error_code != '0':
-            raise RuntimeError(f"Baostock API Error: {rs.error_msg} (code={rs.error_code})")
-        
-        # 转换为 Polars DataFrame
-        data_list = []
-        while (rs.error_code == '0') & rs.next():
-            data_list.append(rs.get_row_data())
+        # 调用 Baostock 复权因子查询接口并完整翻页校验
+        data_list = self._safe_bs_fetch_rows(
+            bs.query_adjust_factor,
+            code=symbol, start_date=start_date, end_date=end_date,
+        )
         
         # 使用所有字段创建 DataFrame
         df = pl.DataFrame(data_list, schema={f: pl.String for f in all_fields.split(',')}, orient="row")

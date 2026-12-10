@@ -297,8 +297,12 @@ def fetch_board_list(
         r = push2_fn(params=params, timeout=15)
         d_json = r.json()
         d_block = d_json.get("data") if isinstance(d_json, dict) else None
-        if d_block and isinstance(d_block, dict):
-            all_rows.extend(d_block.get("diff") or [])
+        page_diff = d_block.get("diff") if isinstance(d_block, dict) else None
+        if not page_diff:
+            raise RuntimeError(
+                f"EastMoney board_list({board_type}) pagination truncated at page {page}/{total_page}"
+            )
+        all_rows.extend(page_diff)
 
     return {row["f12"]: row["f14"] for row in all_rows}
 
@@ -343,13 +347,17 @@ def fetch_board_cons(
 
     for page in range(2, total_page + 1):
         if should_stop is not None and should_stop():
-            raise InterruptedError(f"Aborted board_list pagination ({board_type}) due to stop signal")
+            raise InterruptedError(f"Aborted board_cons pagination ({board_code}) due to stop signal")
         params["pn"] = str(page)
         r = push2_fn(params=params, timeout=15)
         d_json = r.json()
         d_block = d_json.get("data") if isinstance(d_json, dict) else None
-        if d_block and isinstance(d_block, dict):
-            all_rows.extend(d_block.get("diff") or [])
+        page_diff = d_block.get("diff") if isinstance(d_block, dict) else None
+        if not page_diff:
+            raise RuntimeError(
+                f"EastMoney board_cons({board_code}) pagination truncated at page {page}/{total_page}"
+            )
+        all_rows.extend(page_diff)
 
     return [
         {CONS_FIELD_MAP[k]: v for k, v in row.items() if k in CONS_FIELD_MAP}
@@ -408,6 +416,7 @@ def fetch_datacenter_all_pages(
     """自动分页拉取 datacenter 数据，直到拿完所有页。"""
     datacenter_fn = datacenter_fn or em_datacenter
     all_rows: list[dict[str, Any]] = []
+    expected_total = 0
     page = 1
     while True:
         resp = datacenter_fn(
@@ -420,11 +429,18 @@ def fetch_datacenter_all_pages(
             sort_types=sort_types,
         )
         data = resp["data"]
-        total = resp["count"]
+        total = int(resp.get("count") or 0)
+        if total > expected_total:
+            expected_total = total
         if not data:
+            if len(all_rows) < expected_total:
+                raise RuntimeError(
+                    f"EastMoney datacenter({report_name}) pagination truncated at page {page}: "
+                    f"got {len(all_rows)}/{expected_total} rows"
+                )
             break
         all_rows.extend(data)
-        if len(all_rows) >= total:
+        if len(all_rows) >= expected_total:
             break
         page += 1
     return all_rows

@@ -363,6 +363,35 @@ async def test_sina_and_eastmoney_symbol_discovery():
     assert ("eastmoney", "ashare") in SymbolSourceRegistry.list_supported("ashare")
     assert ("sina", "aindex") in SymbolSourceRegistry.list_supported("aindex")
 
+    # 新浪标的池分页遇到非 list 载荷（如限流空包）必须显式抛错而非静默丢页
+    def sina_bad_page_handler(url: str, kwargs: Dict[str, Any]) -> FakeResponse:
+        if "getHQNodeStockCount" in url:
+            return FakeResponse(status_code=200, json_data="3")
+        if kwargs["params"]["page"] == 1:
+            return FakeResponse(status_code=200, json_data=[{"symbol": "sh600000", "name": "浦发"}])
+        return FakeResponse(status_code=200, json_data=None)
+
+    sina_bad = SinaAShareSymbolSource(session=FakeAsyncSession(sina_bad_page_handler))
+    sina_bad.discovery_page_size = 2
+    with pytest.raises(RuntimeError, match="non-list payload"):
+        await sina_bad.fetch_symbols()
+
+    # 东财标的池第 2 页返回空 diff 必须显式抛错而非静默丢页
+    def em_trunc_handler(url: str, kwargs: Dict[str, Any]) -> FakeResponse:
+        if kwargs["params"]["pn"] == 1:
+            return FakeResponse(
+                status_code=200,
+                json_data={"data": {"total": 3, "diff": [{"f12": "600000", "f13": 1, "f2": 10.0, "f18": 10.0}]}},
+            )
+        return FakeResponse(status_code=200, json_data={"data": {"total": 3, "diff": []}})
+
+    em_trunc = EastMoneyAShareSymbolSource(
+        rate_limiter=em_limiter,
+        session=FakeAsyncSession(em_trunc_handler),
+    )
+    with pytest.raises(RuntimeError, match="pagination truncated"):
+        await em_trunc.fetch_symbols()
+
 
 # ---------------------------------------------------------------------------
 # 4. 华尔街见闻驱动测试

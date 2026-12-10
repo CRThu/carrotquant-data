@@ -726,6 +726,27 @@ def test_em_primitives_pagination_cross_year_and_validation():
     assert rows[1]["close_price"] == 12.5
     assert "symbol" in cols
 
+    # 板块分页第 2 页返回 data=None 或空 diff 时必须显式抛错，禁止静默丢页
+    p_bad = MagicMock()
+    p_bad.json.return_value = {"data": None}
+    with pytest.raises(RuntimeError, match="pagination truncated"):
+        fetch_board_list("concept", push2_fn=MagicMock(side_effect=[p1, p_bad]))
+
+    # datacenter 翻页提前返回空 data 且未凑齐 total 时必须显式抛错
+    def fake_dc_trunc(**kwargs):
+        if kwargs["page_number"] == 1:
+            return {"count": 2, "data": [{"SECURITY_CODE": "000001", "TRADE_DATE": "2026-12-31", "CLOSE_PRICE": "12.5"}]}
+        return {"count": 2, "data": []}
+
+    with pytest.raises(RuntimeError, match="pagination truncated"):
+        fetch_datacenter_paginated(
+            "RPT_DAILYBILLBOARD_DETAILSNEW",
+            "SECURITY_CODE,TRADE_DATE,CLOSE_PRICE",
+            "2026-12-31",
+            "2026-12-31",
+            datacenter_fn=fake_dc_trunc,
+        )
+
 
 def test_runtime_stream_filter_and_missing_calendar_validation(tmp_path: Path):
     cal_file = tmp_path / "cal.json"
@@ -854,6 +875,45 @@ async def test_baostock_adj_factor_full_market_scan_and_validation():
     ):
         with pytest.raises(InterruptedError):
             await src_stopped.fetch("ashare.adj_factor", "2026-05-15")
+
+    # 4. query_all_stock 翻页中途断流时必须重登重试，绝不以残缺标的列表静默覆盖
+    class _MidFailRS(_FakeRS):
+        def __init__(self, rows: List[List[str]], *, fail_after: int) -> None:
+            super().__init__(rows)
+            self._fail_after = fail_after
+
+        def next(self) -> bool:
+            self._idx += 1
+            if self._idx >= self._fail_after:
+                self.error_code = "10002007"
+                self.error_msg = "网络接收错误"
+                return False
+            return self._idx < len(self._rows)
+
+    all_calls = 0
+
+    def _flaky_all_stock(*, day: str):
+        nonlocal all_calls
+        all_calls += 1
+        if all_calls == 1:
+            return _MidFailRS([["sh.600000"], ["sz.000001"]], fail_after=1)
+        return _FakeRS([["sh.600000"], ["sz.000001"]])
+
+    with (
+        patch("cq.data.provider.bs_primitives.time.sleep"),
+        patch("cq.data.living.events.baostock.bs.login", return_value=login_ok),
+        patch("cq.data.living.events.baostock.bs.logout"),
+        patch("cq.data.living.events.baostock.bs.query_all_stock", side_effect=_flaky_all_stock),
+        patch(
+            "cq.data.living.events.baostock.bs.query_adjust_factor",
+            side_effect=lambda *, code, start_date, end_date: _FakeRS(
+                [[code, "2026-05-15", "1.0", "2.0", "1.0"]]
+            ),
+        ),
+    ):
+        res_retry = await src_full.fetch("ashare.adj_factor", "2026-05-15")
+        assert all_calls == 2
+        assert {r["symbol"] for r in res_retry.rows} == {"sh.600000", "sz.000001"}
 
 
 @pytest.mark.asyncio
