@@ -26,7 +26,7 @@ CarrotQuant.Data 采用**显式统一配置文件驱动**，`offline` 与 `livin
 
 ## 2. 统一配置契约 (`config/cqdata.yaml`)
 
-参考模板位于 [config/cqdata.yaml](../config/cqdata.yaml)，顶层 `root` 由 `offline` 与 `living` 共同继承（子段也可显式声明 `root` 局部覆写）：
+参考模板位于 [config/cqdata.yaml](../config/cqdata.yaml)，顶层 `root`、`logs` 与 `providers` 由 `offline` 与 `living` 共同继承（子段可局部覆写合并）：
 
 ```yaml
 root: "."
@@ -47,6 +47,13 @@ logs:
 mounts:
   - "data/offline"
   - "data/living"
+
+# 全局共享数据源连接参数（offline 与 living 自动继承，子段可局部覆写）
+# providers:
+#   qmt:
+#     url: "http://127.0.0.1:18800"
+#     token: "${QMT_GATEWAY_QUOTE_KEY}"
+#     timeout: 30.0
 
 offline:
   storage:
@@ -98,7 +105,7 @@ living:
 | `logs.max_message_chars` | `int` | `8192` | 内存广播与接口单条日志最大字符数；`0` 表示不截断 |
 | `logs.buffered` | `bool` | `true` | 后台写盘是否启用 Queue-Drain 合批刷盘（`false` 时严格逐条 `flush`） |
 | `offline.storage.dir` | `string` | `"data/offline"` | 离线主数据根目录（唯一可读写目录，对应 `settings.config.storage.dir`） |
-| `offline.providers` | `dict` | `{}` | 各数据源驱动 KV 参数字典（通过 `settings.get_provider_config(source)` 读取） |
+| `providers` / `offline.providers` / `living.providers` | `dict` | `{}` | 各数据源驱动 KV 参数字典；顶层 `providers` 自动按源名二级合并继承给 `offline` 与 `living`（通过 `settings.get_provider_config(source)` / `living_cfg.get_provider_config(source)` 读取） |
 | `offline.plugins` | `list[string]` | `[]` | 启动/配置刷新时自动导入的外部 Provider 模块名或 `.py` 文件路径 |
 | `offline.mounts` | `list[string]` | `[]` | 额外**只读**挂载的数据根目录列表；表发现时主库优先，跨目录重复表记录警告并选用首个有效目录 |
 
@@ -106,4 +113,4 @@ living:
 
 ## 4. `living` 配置结构
 
-`living:` 段包含 `living.root`（默认继承顶层 `root`）、`living.server`、`living.logs`（默认继承顶层 `logs`）、`living.storage`、`living.calendars`、`living.symbols`、`living.limiters`、`living.streams`、`living.events`、`living.timeseries`、`living.fields`，完整字段契约与示例请参阅 [Living 实时服务](living.md#二配置文件契约规范-cqdatayaml-living-段)。
+`living:` 段包含 `living.root`（默认继承顶层 `root`）、`living.server`、`living.logs`（默认继承顶层 `logs`）、`living.providers`（默认继承顶层 `providers`）、`living.storage`、`living.calendars`、`living.symbols`、`living.limiters`、`living.streams`、`living.events`、`living.timeseries`、`living.fields`，完整字段契约与示例请参阅 [Living 实时服务](living.md#二配置文件契约规范-cqdatayaml-living-段)。

@@ -8,6 +8,7 @@ cq/data/config/loader.py
 
 from __future__ import annotations
 
+import copy
 import os
 import re
 from pathlib import Path
@@ -67,7 +68,7 @@ def load_yaml_with_env(
 
 
 def unwrap_config_section(raw: Dict[str, Any], section: str) -> Dict[str, Any]:
-    """从统一配置字典中提取指定子配置段（如 'offline' / 'living'），未单独覆写时继承顶层 root 与 logs。"""
+    """从统一配置字典中提取指定子配置段（如 'offline' / 'living'），未单独覆写时继承顶层 root、logs 与 providers。"""
     if section in raw and isinstance(raw[section], dict):
         payload = dict(raw[section])
         if "root" not in payload and raw.get("root") is not None:
@@ -81,6 +82,21 @@ def unwrap_config_section(raw: Dict[str, Any], section: str) -> Dict[str, Any]:
                 payload["logs"] = merged_logs
             elif "logs" not in payload:
                 payload["logs"] = dict(top_logs)
+        # 顶层 providers 按 source 名称做二级深拷贝合并继承；子段非 dict 非 None 时保留原值交由 Pydantic 报错
+        top_providers = raw.get("providers")
+        if isinstance(top_providers, dict):
+            sec_providers = payload.get("providers")
+            if "providers" not in payload or sec_providers is None or isinstance(sec_providers, dict):
+                merged_providers: Dict[str, Any] = copy.deepcopy(top_providers)
+                if isinstance(sec_providers, dict):
+                    for k, v in sec_providers.items():
+                        if isinstance(v, dict) and isinstance(merged_providers.get(k), dict):
+                            merged_entry = copy.deepcopy(merged_providers[k])
+                            merged_entry.update(copy.deepcopy(v))
+                            merged_providers[k] = merged_entry
+                        else:
+                            merged_providers[k] = copy.deepcopy(v)
+                payload["providers"] = merged_providers
         return payload
     return dict(raw)
 

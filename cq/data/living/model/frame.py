@@ -24,10 +24,10 @@ class AShareSnapshotFrame:
     low: float                # 今日最低价
     close: float              # 当前最新价 (与 price 一致)
     preclose: float           # 昨收盘价
-    volume: float             # 今日累计成交量 (手)
+    volume: float             # 今日累计成交量 (股)
     amount: float             # 今日累计成交额 (元)
-    bids: List[Tuple[float, float]] = field(default_factory=list)  # 买一至买五 [(price, volume), ...]
-    asks: List[Tuple[float, float]] = field(default_factory=list)  # 卖一至卖五 [(price, volume), ...]
+    bids: List[Tuple[float, float]] = field(default_factory=list)  # 买一至买五 [(price, volume_shares), ...]
+    asks: List[Tuple[float, float]] = field(default_factory=list)  # 卖一至卖五 [(price, volume_shares), ...]
 
     def to_dict(self) -> Dict[str, Any]:
         """单次分配直接构造，1:1 对齐 ashare.snapshot 存储 Schema"""
@@ -83,7 +83,7 @@ class AIndexSnapshotFrame:
     low: float                # 今日最低点位
     close: float              # 当前最新点位 (与 price 一致)
     preclose: float           # 昨收盘点位
-    volume: float             # 今日累计成交量 (手)
+    volume: float             # 今日累计成交量 (股)
     amount: float             # 今日累计成交额 (元)
 
     def to_dict(self) -> Dict[str, Any]:

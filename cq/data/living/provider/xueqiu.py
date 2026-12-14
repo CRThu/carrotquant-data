@@ -2,7 +2,7 @@
 cq/data/living/provider/xueqiu.py
 
 雪球实时行情驱动 (stock.xueqiu.com/v5/stock/batch/quote.json)。
-内置防并发雪崩的游客 xq_a_token 自动初始化与过期刷新机制；成交量原生为股 (/100 转手)。
+内置防并发雪崩的游客 xq_a_token 自动初始化与过期刷新机制；成交量原生为股。
 """
 
 from __future__ import annotations
@@ -183,7 +183,7 @@ class XueqiuAShareProvider(_XueqiuBaseProvider[AShareSnapshotFrame]):
             low=safe_float(quote.get("low")),
             close=price,
             preclose=safe_float(quote.get("last_close")),
-            volume=safe_float(quote.get("volume")) / 100.0,
+            volume=safe_float(quote.get("volume")),
             amount=safe_float(quote.get("amount")),
         )
 
@@ -211,6 +211,6 @@ class XueqiuIndexProvider(_XueqiuBaseProvider[AIndexSnapshotFrame]):
             low=safe_float(quote.get("low")),
             close=price,
             preclose=safe_float(quote.get("last_close")),
-            volume=safe_float(quote.get("volume")) / 100.0,
+            volume=safe_float(quote.get("volume")),
             amount=safe_float(quote.get("amount")),
         )

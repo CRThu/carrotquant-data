@@ -4,6 +4,7 @@ from cq.data.provider.baostock_provider import BaostockProvider
 from cq.data.provider.eastmoney_provider import EastMoneyProvider
 from cq.data.provider.tdx_provider import TDXProvider
 from cq.data.provider.stockdb import StockDBProvider
+from cq.data.provider.qmt_provider import QmtProvider
 from cq.data.provider.data_cleaner import DataCleaner
 
 __all__ = [
@@ -15,6 +16,7 @@ __all__ = [
     "EastMoneyProvider",
     "TDXProvider",
     "StockDBProvider",
+    "QmtProvider",
     "ProviderManager",
     "register_provider",
     "register_table",

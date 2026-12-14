@@ -263,7 +263,8 @@ def read_tdx_file_from_local(
                     "high": round(float(row["high"]), 4),
                     "low": round(float(row["low"]), 4),
                     "close": round(float(row["close"]), 4),
-                    "volume": float(row["volume"]),
+                    # 通达信 .day 日线原生 volume 为手，统一换算为股；分钟线 .lc1/.lc5 原生为股无需换算
+                    "volume": float(row["volume"]) * 100.0,
                     "amount": round(float(row["amount"]), 2),
                 })
             else:
@@ -388,12 +389,14 @@ def fetch_bars_online(
                 raise ValueError(f"[TDX Data Error] {symbol} 收到超范围异常数值 (volume={vol_val}, amount={amt_val})，触发 Fail-Fast 保护")
 
             date_part = dt_str[:10]
+            # 通达信 TCP 在线日线 vol 原生为手，统一换算为股；分钟线个股原生为股无需换算
+            normalized_vol = vol_val * 100.0 if freq == "1d" else vol_val
             rec = {
                 "open": round(float(row.get("open", 0)), 4),
                 "high": round(float(row.get("high", 0)), 4),
                 "low": round(float(row.get("low", 0)), 4),
                 "close": round(float(row.get("close", 0)), 4),
-                "volume": vol_val,
+                "volume": normalized_vol,
                 "amount": round(amt_val, 2),
             }
             if is_minute:

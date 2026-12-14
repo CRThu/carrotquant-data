@@ -28,6 +28,14 @@ settings.mounts = []
 settings.plugins = []
 
 
+def pytest_xdist_auto_num_workers(config: pytest.Config):
+    """运行 `-m qmt` 且未显式指定 worker 数时自动返回 0（单进程），避免 Windows spawn 8 个空 worker。"""
+    markexpr = str(getattr(config.option, "markexpr", "") or "")
+    if "qmt" in markexpr and "not qmt" not in markexpr:
+        return 0
+    return None
+
+
 @pytest.fixture(autouse=True)
 def _isolate_local_dotenv(monkeypatch):
     """确保单元测试不受仓库根目录 .env 文件影响，同时允许测试自身在 tmp_path 构造 .env。"""

@@ -169,6 +169,8 @@ class TestTdxpyReader:
         assert r["high"] == 29.80
         assert r["low"] == 27.00
         assert r["close"] == 27.75
+        # 日线原生为手，已统一换算为股（amount / volume 应接近收盘价）
+        assert 0.5 <= (r["amount"] / r["volume"]) / r["close"] <= 2.0
 
     def test_read_minute_file(self, minute_records):
         assert len(minute_records) > 0
@@ -192,6 +194,8 @@ class TestTdxpyReader:
         assert r["high"] == 10.42
         assert r["low"] == 10.29
         assert r["close"] == 10.38
+        # 分钟线原生为股，不做重复换算（amount / volume 应接近收盘价）
+        assert 0.5 <= (r["amount"] / r["volume"]) / r["close"] <= 2.0
 
     def test_read_nonexistent_file_returns_empty(self):
         records = read_tdx_file_from_local(_VIPDOC_DIR, "sh999999", freq="5m")
@@ -576,6 +580,7 @@ class TestTdxFetchIndexBars:
             assert not mock_api.get_security_bars.called
             assert len(df) == 1
             assert df["symbol"][0] == "sz.395001"
+            assert df["volume"][0] == pytest.approx(500000.0)
 
     def test_fetch_bj_index_899050_routes_to_index_api(self):
         from cq.data.provider.tdx_utils import fetch_bars_online
@@ -590,6 +595,7 @@ class TestTdxFetchIndexBars:
             assert mock_api.get_index_bars.called
             assert len(df) == 1
             assert df["symbol"][0] == "bj.899050"
+            assert df["volume"][0] == pytest.approx(800000.0)
 
     def test_fetch_sz_stock_000001_routes_to_sz_market_0(self):
         from cq.data.provider.tdx_utils import fetch_bars_online
@@ -605,6 +611,21 @@ class TestTdxFetchIndexBars:
             mock_api.get_security_bars.assert_called_with(4, 0, "000001", 0, 800)
             assert len(df) == 1
             assert df["symbol"][0] == "sz.000001"
+            assert df["volume"][0] == pytest.approx(5000000.0)
+
+    def test_fetch_online_1m_volume_stays_shares(self):
+        """在线 1m 个股成交量原生为股，不得重复乘 100。"""
+        from cq.data.provider.tdx_utils import fetch_bars_online
+        mock_data = [
+            {"open": 10.0, "high": 10.1, "low": 9.9, "close": 10.0, "vol": 50000, "amount": 500000, "datetime": "2024-01-02 09:31", "year": 2024},
+        ]
+        mock_api = MagicMock()
+        mock_api.get_security_bars.return_value = mock_data
+        with patch("cq.data.provider.tdx_utils._cached_api", mock_api), \
+             patch("cq.data.provider.tdx_utils._connect_tdx_api", return_value=mock_api):
+            df = fetch_bars_online("sh.600000", freq="1m", table_id="ashare.kline.1m.raw.tdx")
+            assert len(df) == 1
+            assert df["volume"][0] == pytest.approx(50000.0)
 
 
 # ---------------------------------------------------------------------------

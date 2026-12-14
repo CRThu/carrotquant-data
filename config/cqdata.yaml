@@ -19,6 +19,13 @@ mounts:
   - "data/offline"
   - "data/living"
 
+# 全局共享数据源连接配置（offline 与 living 自动继承，子段可按需局部覆写）
+# providers:
+#   qmt:
+#     url: "http://127.0.0.1:18800"
+#     token: "${QMT_GATEWAY_QUOTE_KEY}"
+#     timeout: 30.0
+
 offline:
   storage:
     dir: "data/offline"
@@ -82,6 +89,7 @@ living:
         chunk: "10m"
         archive: "15:05"
       sources:
+        # - qmt                    # 需配置顶层 providers.qmt（默认 mode: ws，与 aindex.snapshot 共享长连接）
         - sina
         - tencent
         - wallstreetcn
@@ -98,6 +106,7 @@ living:
         chunk: "10m"
         archive: "15:05"
       sources:
+        # - qmt                    # 与 ashare.snapshot 共享同一条 WS /v1/ws 长连接
         - sina
         - tencent
         - wallstreetcn
@@ -140,6 +149,7 @@ living:
       symbols: cn_ashare
       update_at: "15:05"
       sources:
+        # - qmt                    # 需配置顶层 providers.qmt
         - sina
         - eastmoney
 
@@ -156,3 +166,9 @@ living:
       update_at: "07:10"
       sources:
         - eastmoney
+
+    # - table: ashare.sector       # QMT 独立板块映射表（与东财 concept/industry 隔离，需配置 providers.qmt）
+    #   calendar: cn_stock
+    #   update_at: "15:30"
+    #   sources:
+    #     - qmt

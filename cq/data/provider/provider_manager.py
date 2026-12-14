@@ -1,4 +1,6 @@
+import copy
 import inspect
+import threading
 from dataclasses import replace
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Type, Union
 from zoneinfo import ZoneInfo
@@ -151,7 +153,9 @@ class ProviderManager:
     """
 
     _instance = None
+    _lock = threading.Lock()
     _providers: Dict[str, BaseProvider] = {}
+    _provider_configs: Dict[str, Dict[str, Any]] = {}
     _registry: Dict[str, Union[BaseProvider, Type[BaseProvider]]] = {}
     _source_specs: Dict[str, SourceSpec] = {}
     _table_specs: Dict[str, TableSpec] = {}
@@ -189,8 +193,10 @@ class ProviderManager:
         resolved_desc = description or desc
 
         def _bind(target: Union[BaseProvider, Type[BaseProvider]]):
-            cls._registry[source] = target
-            cls._providers.pop(source, None)
+            with cls._lock:
+                cls._registry[source] = target
+                cls._providers.pop(source, None)
+                cls._provider_configs.pop(source, None)
             cls._source_specs[source] = SourceSpec(
                 source=source,
                 name=name or source,
@@ -223,7 +229,7 @@ class ProviderManager:
                 target._REGISTERED_SOURCE = source
                 target._REGISTERED_TABLES = spec_map
             else:
-                existing_tables = getattr(target, "_REGISTERED_TABLES", None)
+                existing_tables = target._REGISTERED_TABLES
                 if isinstance(existing_tables, dict) and existing_tables:
                     updated_map: Dict[str, TableSpec] = {}
                     for tid, spec in existing_tables.items():
@@ -250,31 +256,55 @@ class ProviderManager:
 
         return _bind(provider)
 
+    @classmethod
+    def close_all(cls) -> None:
+        """显式关闭并清空所有缓存的 Provider 实例（用于进程退出或测试清理）。"""
+        with cls._lock:
+            cached = list(cls._providers.values())
+            cls._providers.clear()
+            cls._provider_configs.clear()
+        for inst in cached:
+            try:
+                inst.close()
+            except Exception:
+                pass
+
     def get_provider_by_source(self, source: str, **kwargs) -> BaseProvider:
         """
         根据 source 标识符直接获取对应的 Provider 实例，自动合入 offline.providers 配置。
+        - 无显式 kwargs：线程安全地复用共享实例；当配置快照变更时原子重建（不强杀在途旧实例）。
+        - 显式传入 kwargs：返回独立临时实例，不污染或销毁共享缓存。
         """
-        if source not in self._registry:
-            raise ValueError(f"Unsupported data source: {source}")
+        with self._lock:
+            if source not in self._registry:
+                raise ValueError(f"Unsupported data source: {source}")
+            target = self._registry[source]
 
-        target = self._registry[source]
         if isinstance(target, type):
-            if kwargs or source not in self._providers:
-                merged_kwargs = dict(settings.get_provider_config(source))
-                merged_kwargs.update(kwargs)
-                sig = inspect.signature(target.__init__)
-                accepts_var_kw = any(
-                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-                )
-                init_kwargs = (
-                    merged_kwargs
-                    if accepts_var_kw
-                    else {k: v for k, v in merged_kwargs.items() if k in sig.parameters}
-                )
-                self._providers[source] = target(**init_kwargs)
-            return self._providers[source]
+            base_cfg = copy.deepcopy(settings.get_provider_config(source))
+            sig = inspect.signature(target.__init__)
+            accepts_var_kw = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
 
-        self._providers[source] = target
+            def _filter_init_kwargs(cfg: Dict[str, Any]) -> Dict[str, Any]:
+                return cfg if accepts_var_kw else {k: v for k, v in cfg.items() if k in sig.parameters}
+
+            if kwargs:
+                merged_kwargs = dict(base_cfg)
+                merged_kwargs.update(kwargs)
+                return target(**_filter_init_kwargs(merged_kwargs))
+
+            with self._lock:
+                if source in self._providers and self._provider_configs.get(source) == base_cfg:
+                    return self._providers[source]
+                new_inst = target(**_filter_init_kwargs(base_cfg))
+                self._providers[source] = new_inst
+                self._provider_configs[source] = base_cfg
+                return new_inst
+
+        with self._lock:
+            self._providers[source] = target
         return target
 
     def get_provider(

@@ -5,8 +5,9 @@ Living 模块强类型配置模型体系 (Pydantic v2)。
 严格遵循约定优于配置与单一事实来源 (SSOT) 原则，零冗余兼容垫片。
 """
 
+import copy
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, TypeVar, Union
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -425,6 +426,21 @@ class LimiterConfig(BaseModel):
         return (low, high)
 
 
+TSourceCfg = TypeVar("TSourceCfg", ProviderConfig, SourceItemConfig)
+
+
+def _merge_provider_defaults(item: TSourceCfg, defaults: Dict[str, Any]) -> TSourceCfg:
+    """将 providers.<name> 全局连接参数作为默认值合入单条源配置（内联显式参数始终优先）。"""
+    merged = copy.deepcopy(defaults)
+    merged.pop("name", None)
+    merged.pop("priority", None)
+    inline = item.model_dump(exclude_unset=True)
+    merged.update(inline)
+    merged["name"] = item.name
+    merged["priority"] = item.priority
+    return type(item).model_validate(merged)
+
+
 def _resolve_storage_file(
     file_val: Optional[str],
     storage_dir: str,
@@ -459,6 +475,10 @@ class LivingConfig(BaseModel):
     limiters: Dict[str, LimiterConfig] = Field(
         default_factory=dict,
         description="源级共享限流策略定义库 (按源名自动匹配或通过 limiter 字段显式引用)"
+    )
+    providers: Dict[str, Dict[str, Any]] = Field(
+        default_factory=dict,
+        description="数据源连接参数配置（自动继承顶层 providers，可局部覆写）"
     )
     streams: List[StreamConfig] = Field(default_factory=list, description="多流通道配置列表")
     events: List[EventConfig] = Field(default_factory=list, description="强时效事件表配置列表 (如龙虎榜、除权除息)")
@@ -506,11 +526,40 @@ class LivingConfig(BaseModel):
             if sym.timezone is None:
                 sym.timezone = self.calendars[sym.calendar].timezone
 
+        if self.providers:
+            self._apply_provider_defaults()
+
         if self.root != ".":
             self.apply_root(self.root)
         else:
             self._resolve_file_paths(".")
         return self
+
+    def _apply_provider_defaults(self) -> None:
+        """为 streams/events/fields/timeseries/calendars/symbols 的所有源项注入 providers.<name> 默认连接参数。"""
+        for stream in self.streams:
+            stream.sources = [
+                _merge_provider_defaults(src, self.providers[src.name])
+                if isinstance(self.providers.get(src.name), dict) and self.providers[src.name]
+                else src
+                for src in stream.sources
+            ]
+        for items in (self.events, self.fields, self.timeseries):
+            for cfg in items:
+                cfg.sources = [
+                    _merge_provider_defaults(src, self.providers[src.name])
+                    if isinstance(self.providers.get(src.name), dict) and self.providers[src.name]
+                    else src
+                    for src in cfg.sources
+                ]
+        for container in (self.calendars.values(), self.symbols.values()):
+            for cfg in container:
+                cfg.sources = [
+                    _merge_provider_defaults(src, self.providers[src.name])
+                    if isinstance(self.providers.get(src.name), dict) and self.providers[src.name]
+                    else src
+                    for src in cfg.sources
+                ]
 
     def _resolve_file_paths(self, root_dir: str) -> None:
         base_storage = self.storage.dir or (
@@ -545,6 +594,10 @@ class LivingConfig(BaseModel):
     def get_limiter(self, name: str) -> Optional[LimiterConfig]:
         """获取指定标识的限流策略配置"""
         return self.limiters.get(name)
+
+    def get_provider_config(self, source: str) -> Dict[str, Any]:
+        """获取指定数据源驱动的 KV 配置副本"""
+        return dict(self.providers.get(source, {}))
 
     def get_stream(self, table_or_name: str) -> Optional[StreamConfig]:
         """按表名或流通道别名获取对应配置"""

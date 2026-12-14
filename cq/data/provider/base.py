@@ -1,7 +1,7 @@
 import abc
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Self, Tuple
 from zoneinfo import ZoneInfo
 
 import polars as pl
@@ -126,3 +126,13 @@ class BaseProvider(abc.ABC):
             end_str = datetime.now(ZoneInfo(table_tz)).strftime("%Y-%m-%d")
 
         return start_str, end_str
+
+    def close(self) -> None:
+        """释放驱动持有的底层连接或会话资源（无状态驱动默认空实现）。"""
+        return None
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()

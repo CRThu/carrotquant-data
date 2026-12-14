@@ -2,7 +2,7 @@
 cq/data/living/provider/wallstreetcn.py
 
 华尔街见闻实时行情驱动 (api-ddc-wscn.awtmt.com)。
-独立 CDN 通道，纯结构化 JSON；个股与指数 turnover_volume 均为股数，统一除以 100 转换为手。
+独立 CDN 通道，纯结构化 JSON；个股与指数 turnover_volume 及五档盘口量均原生为股。
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ def from_wscn_symbol(prod_code: str) -> str:
 
 
 def _parse_order_group(raw_grp: Any) -> List[Tuple[float, float]]:
-    """解析华尔街见闻五档盘口字符串 ('price,vol_shares,orders,...') -> [(price, vol_lots), ...]"""
+    """解析华尔街见闻五档盘口字符串 ('price,vol_shares,orders,...') -> [(price, vol_shares), ...]"""
     if not isinstance(raw_grp, str) or not raw_grp.strip():
         return []
     tokens = [t for t in raw_grp.split(",") if t != ""]
@@ -53,9 +53,9 @@ def _parse_order_group(raw_grp: Any) -> List[Tuple[float, float]]:
         if len(levels) >= 5:
             break
         px = safe_float(tokens[i])
-        vol_lots = safe_float(tokens[i + 1]) / 100.0
-        if px > 0 or vol_lots > 0:
-            levels.append((px, vol_lots))
+        vol_shares = safe_float(tokens[i + 1])
+        if px > 0 or vol_shares > 0:
+            levels.append((px, vol_shares))
     return levels
 
 
@@ -149,7 +149,7 @@ class WallstreetcnAShareProvider(_WallstreetcnBaseProvider[AShareSnapshotFrame])
             low=safe_float(row.get("low_px")),
             close=price,
             preclose=safe_float(row.get("preclose_px")),
-            volume=safe_float(row.get("turnover_volume")) / 100.0,
+            volume=safe_float(row.get("turnover_volume")),
             amount=safe_float(row.get("turnover_value")),
             bids=_parse_order_group(row.get("bid_grp")),
             asks=_parse_order_group(row.get("offer_grp")),
@@ -180,6 +180,6 @@ class WallstreetcnIndexProvider(_WallstreetcnBaseProvider[AIndexSnapshotFrame]):
             low=safe_float(row.get("low_px")),
             close=price,
             preclose=safe_float(row.get("preclose_px")),
-            volume=safe_float(row.get("turnover_volume")) / 100.0,
+            volume=safe_float(row.get("turnover_volume")),
             amount=safe_float(row.get("turnover_value")),
         )

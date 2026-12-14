@@ -2,7 +2,7 @@
 cq/data/living/provider/tencent.py
 
 腾讯财经实时行情驱动 (qt.gtimg.cn)。
-支持 800 标的/请求并发打包，包含完整五档盘口、涨跌停价，并自动归一化科创板 688 成交量单位 (股 -> 手)。
+支持 800 标的/请求并发打包，包含完整五档盘口，并统一归一化成交量与盘口量单位为股。
 """
 
 from __future__ import annotations
@@ -117,7 +117,7 @@ class _TencentBaseProvider(BaseAsyncHttpProvider[TFrame]):
 
 @register_living_provider("tencent", "ashare.snapshot", market="ashare", domain="snapshot")
 class TencentAShareProvider(_TencentBaseProvider[AShareSnapshotFrame]):
-    """腾讯 A 股个股实时快照驱动 (含五档盘口与科创板 688 成交量单位归一化)。"""
+    """腾讯 A 股个股实时快照驱动 (含五档盘口，成交量与盘口量统一归一化为股)。"""
 
     supported_table = "ashare.snapshot"
     probe_symbols = ("sh.600000",)
@@ -131,8 +131,8 @@ class TencentAShareProvider(_TencentBaseProvider[AShareSnapshotFrame]):
         low_px = safe_float(parts[34])
 
         raw_vol = safe_float(parts[6])
-        # 腾讯接口科创板 688 成交量字段返回股数，其余主板/创业板/北交所返回手数，统一归一化为手
-        volume_lots = raw_vol / 100.0 if code.startswith("688") else raw_vol
+        # 腾讯接口科创板 688 成交量字段原生为股，其余主板/创业板/北交所原生为手，统一归一化为股
+        volume_shares = raw_vol if code.startswith("688") else raw_vol * 100.0
         amount = self._parse_amount(parts)
 
         bids: List[Tuple[float, float]] = []
@@ -140,11 +140,12 @@ class TencentAShareProvider(_TencentBaseProvider[AShareSnapshotFrame]):
         if len(parts) >= 29:
             for i in range(5):
                 bp = safe_float(parts[9 + i * 2])
-                bv = safe_float(parts[10 + i * 2])
+                # 腾讯五档盘口量各板块（含科创板 688）均原生为手，统一换算为股
+                bv = safe_float(parts[10 + i * 2]) * 100.0
                 if bp > 0 or bv > 0:
                     bids.append((bp, bv))
                 ap = safe_float(parts[19 + i * 2])
-                av = safe_float(parts[20 + i * 2])
+                av = safe_float(parts[20 + i * 2]) * 100.0
                 if ap > 0 or av > 0:
                     asks.append((ap, av))
 
@@ -162,7 +163,7 @@ class TencentAShareProvider(_TencentBaseProvider[AShareSnapshotFrame]):
             low=low_px,
             close=price,
             preclose=preclose,
-            volume=volume_lots,
+            volume=volume_shares,
             amount=amount,
             bids=bids,
             asks=asks,
@@ -191,6 +192,7 @@ class TencentIndexProvider(_TencentBaseProvider[AIndexSnapshotFrame]):
             low=safe_float(parts[34]),
             close=price,
             preclose=safe_float(parts[4]),
-            volume=safe_float(parts[6]),
+            # 腾讯指数成交量原生为手，统一换算为股
+            volume=safe_float(parts[6]) * 100.0,
             amount=self._parse_amount(parts),
         )

@@ -32,21 +32,21 @@ carrotquant-data/
 │   │   ├── symbols/                  # SymbolPoolService 标的池发现与缓存
 │   │   ├── events/ fields/ timeseries/ # 盘后定时表采集源 (Event/Field/Timeseries Registry)
 │   │   ├── model/                    # 实时帧模型 (AShareSnapshotFrame, AIndexSnapshotFrame, TableFetchResult)
-│   │   ├── provider/                 # 实时高频采集驱动 (腾讯/新浪/华尔街见闻/雪球/东财)
+│   │   ├── provider/                 # 实时高频采集驱动 (QMT/腾讯/新浪/华尔街见闻/雪球/东财)
 │   │   ├── context.py / failover.py / limiter.py / scheduler.py / scheduled_runner.py / table_source.py
 │   │   ├── cache.py                  # SnapshotCache 内存最新截面缓存
 │   │   ├── storage.py                # StreamStorage / ScheduledStorage (.staging 微批与归档)
 │   │   ├── runtime.py                # LivingRuntime / StreamRunner 异步调度协调器
 │   │   └── server.py                 # LivingWSServer 纯 WebSocket 网关 + Token 握手鉴权
 │   ├── logger/                       # 统一日志子系统 (get_logger, LogManager, Queue-Drain, LogBroadcaster, archive/)
-│   ├── provider/                     # 离线数据源驱动 (Baostock, EastMoney, TDX, StockDB, DataCleaner, ProviderManager)
+│   ├── provider/                     # 离线数据源驱动 (Baostock, EastMoney, TDX, StockDB, QMT, DataCleaner, ProviderManager)
 │   ├── service/                      # 离线业务层 (SyncManager, SyncRunner, TableWriteLock, OfflineContext, query, DataReader, MetadataReader, DataWriter, DataAdjuster, TaskPlanner, MetadataManager)
 │   ├── storage/                      # 持久化层 (ParquetStorage, CSVStorage, StorageFactory, DataMerger, resolver.py, metadata.py)
 │   └── utils/                        # 工具 (time_utils.py, memory.py)
 ├── web/                              # React Web 金融终端 (src/, e2e/, package.json)
 ├── tests/                            # 与源码 1:1 镜像 (conftest.py, fixtures/, unit/, integration/)
 ├── docs/                             # Wiki 文档 (config, cli, sdk, rest_api, schema, web, living)
-└── pyproject.toml                    # 依赖、pytest (-n auto -m 'not network') 与 bumpversion 配置
+└── pyproject.toml                    # 依赖、pytest (-n auto -m 'not network and not qmt') 与 bumpversion 配置
 ```
 
 ---
@@ -73,7 +73,13 @@ carrotquant-data/
 - **不可绕过 `:7899` 服务直读 LevelDB 文件**（存在 `data/LOCK` 排他锁）；
 - **零空数据重试**（查空即合法无数据）。
 
-### 3.4 Living 实时服务不变量
+### 3.4 QMT (`qmt-gateway`) 物理铁律与联调约束
+- **协议 SSOT 与严格小写契约**：Offline 与 Living 共享 `cq/data/provider/qmt_client.py`；标的代码严格遵循小写标准格式（`sh.600000` / `sz.000001` / `bj.830000`），`qmt-bridge` 网关入参强校验拒绝大写，禁止添加隐式大小写兜底。
+- **单通道大包保护**：大 QMT 行情通道单线程串行执行，`full-tick` 请求（含 REST 轮询、WS 冷启动预热与重连后台补齐）统一按 `DEFAULT_QMT_TICK_BATCH_SIZE = 1000` 分批；历史 K 线/Tick 固定 `fill_data=False` 杜绝假填充；历史 Tick 强制按交易日单日切片（多日区间经 `get_trading_dates` 过滤非交易日）。
+- **WS 共享与探活真实性**：`ashare.snapshot` 与 `aindex.snapshot` 经 `QmtWsTickCacheHub` 共享单条 WS 长连接；`probe()` 强制绕过内存旧缓存实测网关最新一帧，杜绝运行期熔断恢复假阳性。
+- **实机联调前置**：运行 `uv run pytest -m qmt` 前需确保大 QMT 客户端运行中、在 `qmt-bridge` 启动 `qmt-gateway`（默认 `http://127.0.0.1:18800`）并配置 `QMT_GATEWAY_QUOTE_KEY`（若系统开启本地代理需设置 `NO_PROXY=127.0.0.1,localhost`）。
+
+### 3.5 Living 实时服务不变量
 - 版本号单点引用 `from cq.data import __version__`，严禁独立维护。
 - 非交易时段由 `TradeCalendarService` 门控休眠，零网络请求；`sync()` 采用区间覆盖合并（保留历史区间交易日、覆盖刷新当前区间），避免跨年丢失上年末交易日。
 - `streams` 盘中写入 `year=YYYY/month=MM/day=DD/.staging/*.parquet`，盘后归档为 `data.parquet`；`events`/`timeseries` 统一只落盘 `timestamp` + `datetime`（与离线 Schema 一致）。
@@ -83,16 +89,19 @@ carrotquant-data/
 ## 4. 开发、测试与发版命令
 
 ```bash
-# 1. 运行后端测试（pyproject.toml 已配置 -n auto -m 'not network'）
+# 1. 运行后端测试（pyproject.toml 已配置 -n auto -m 'not network and not qmt'）
 uv run pytest
 
-# 2. 运行含网络探针的集成测试
+# 2. 运行含公网网络探针的集成测试
 uv run pytest -m network
 
-# 3. 构建前端静态资源至 cq/data/static/
+# 3. 运行本机真实 qmt-gateway 联调测试（自动单进程，需启动 qmt-gateway 与 QMT_GATEWAY_QUOTE_KEY）
+uv run pytest -m qmt
+
+# 4. 构建前端静态资源至 cq/data/static/
 cd web && bun run build
 
-# 4. 版本升级与自动打 Tag（由 [tool.bumpversion] 管理，严禁手动改版本号）
+# 5. 版本升级与自动打 Tag（由 [tool.bumpversion] 管理，严禁手动改版本号）
 uv run bump-my-version bump patch   # 或 minor / major
 ```
 

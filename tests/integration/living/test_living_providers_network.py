@@ -34,7 +34,7 @@ _INDEX_SYMBOLS = ("sh.000001", "sz.399001")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source", _PUBLIC_SOURCES)
 async def test_live_ashare_snapshot_and_probe(source: str):
-    """验证 5 大公网源实盘个股快照拉取、探针健康度及科创板 688 量纲统一（手）"""
+    """验证 5 大公网源实盘个股快照拉取、探针健康度及科创板 688 量纲统一（股）"""
     cfg = ProviderConfig(name=source, interval=0.0)
     provider = LivingProviderRegistry.create(cfg, table="ashare.snapshot")
     async with provider:
@@ -55,16 +55,19 @@ async def test_live_ashare_snapshot_and_probe(source: str):
             assert f.amount > 0
             assert f.datetime.endswith("+08:00")
 
-        # 交叉校验 688001 成交额与成交量比例约为股价*100 (确认单位为手而非股)
-        star = by_sym["sh.688001"]
-        implied_shares = star.amount / star.price
-        assert 0.5 <= (star.volume * 100.0) / implied_shares <= 2.0
+        # 交叉校验全部标的成交额与成交量比例约为股价 (确认主板与科创板 688 单位均统一为股)
+        for sym in _STOCK_SYMBOLS:
+            f = by_sym[sym]
+            implied_shares = f.amount / f.price
+            assert 0.5 <= (f.volume / implied_shares) <= 2.0, (
+                f"{source} {sym} volume unit mismatch: vol={f.volume}, implied_shares={implied_shares}"
+            )
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source", _PUBLIC_SOURCES)
 async def test_live_aindex_snapshot_and_probe(source: str):
-    """验证 5 大公网源实盘指数快照拉取、探针健康度及成交量量纲统一（手）"""
+    """验证 5 大公网源实盘指数快照拉取、探针健康度及成交量量纲统一（股）"""
     cfg = ProviderConfig(name=source, interval=0.0)
     provider = LivingProviderRegistry.create(cfg, table="aindex.snapshot")
     async with provider:
@@ -105,7 +108,7 @@ async def test_live_full_batch_capacity_and_cross_source_index_consistency():
             frames = await p.fetch_quotes(batch_syms)
             assert len(frames) >= 50, f"{source} large batch returned too few rows: {len(frames)}"
 
-    # 验证 sz.399001 深证成指成交量在各源均为手数，不发生 100 倍偏差
+    # 验证 sz.399001 深证成指成交量在各源均为股数，不发生 100 倍偏差
     vols: dict[str, float] = {}
     for source in _PUBLIC_SOURCES:
         cfg = ProviderConfig(name=source, interval=0.3)

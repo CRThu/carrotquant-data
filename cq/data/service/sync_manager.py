@@ -117,8 +117,12 @@ class SyncManager:
                     effective_partition = detected
                 else:
                     spec_freq = ProviderManager.get_table_attrs(table_id).get("freq")
-                    is_high_freq = spec_freq in ("1m", "5m", "tick")
-                    effective_partition = "month" if is_high_freq else "year"
+                    if spec_freq == "tick":
+                        effective_partition = "day"
+                    elif spec_freq in ("1m", "5m"):
+                        effective_partition = "month"
+                    else:
+                        effective_partition = "year"
 
             # 2. 获取驱动与类别（已有 metadata.json 直接采信其中的 provider 字段，不做旧格式回退）
             existing_meta = None

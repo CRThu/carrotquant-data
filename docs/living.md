@@ -235,6 +235,7 @@ living:
 | `symbols.<key>.update_at` | `string \| null` | `"09:15"` | 每日全量刷新时间（`HH:MM`）；超 7 天未更新视为缓存失效。 |
 | `symbols.<key>.sources` | `list` | `[]` | 标的池顺位发现数据源列表。 |
 | `living.limiters` | `dict` | `{}` | 源级共享限流策略库（按源名自动匹配或由 `limiter` 字段引用）。 |
+| `living.providers` | `dict` | 继承顶层 `providers` | 源级共享连接参数（如 `qmt` 的 `url`/`token`/`timeout`），自动注入到 `streams`/`events`/`fields`/`timeseries`/`calendars`/`symbols` 中同名的源配置（支持简写与字典展开，内联参数优先）。 |
 | `limiters.<key>.concurrency` | `int \| null` | `null` | 最大并发请求数。 |
 | `limiters.<key>.min_interval` | `float` | `0.0` | 相邻请求最小间隔（秒）。 |
 | `limiters.<key>.jitter` | `tuple[float, float]` | `(0.0, 0.0)` | 随机附加抖动区间（秒）。 |
@@ -257,7 +258,7 @@ living:
 | `events[].retry_interval` | `string` | `"15m"` | 拉取失败或数据尚未发布时的冷却重试间隔。 |
 | `events[].sources` | `list` | `[]` | 顺位回退数据源列表。 |
 | `living.fields` | `list` | `[]` | 每日缓变维度映射表配置列表（如概念板块、行业板块；跨日沿用旧值至新截面就绪，变更驱动广播）。 |
-| `fields[].table` | `string` | **必填** | 目标维度表标识（如 `ashare.concept`、`ashare.industry`）。 |
+| `fields[].table` | `string` | **必填** | 目标维度表标识（如 `ashare.concept`、`ashare.industry`、`ashare.sector`）。 |
 | `fields[].calendar` | `string` | `"cn_stock"` | 显式绑定的市场交易日历标识。 |
 | `fields[].update_at` | `string` | `"15:30"` | 每日定时刷新时间（`HH:MM`）。 |
 | `fields[].retry_interval` | `string` | `"15m"` | 拉取失败或未出数据时的冷却重试间隔。 |
@@ -269,7 +270,7 @@ living:
 | `timeseries[].symbols` | `string \| null` | `null` | 显式绑定的标的代码池标识（对应 `symbols` 中的键，如 `cn_ashare`）。 |
 | `timeseries[].update_at` | `string` | `"15:05"` | 每日盘后定时拉取时间（`HH:MM`）。 |
 | `timeseries[].retry_interval` | `string` | `"15m"` | 拉取失败或未出数据时的冷却重试间隔。 |
-| `timeseries[].sources` | `list` | `[]` | 顺位回退数据源列表（如 `sina`、`eastmoney`）。 |
+| `timeseries[].sources` | `list` | `[]` | 顺位回退数据源列表（如 `qmt`、`sina`、`eastmoney`）。 |
 
 ### 3. 日历源与行情驱动展开范例
 
@@ -285,16 +286,21 @@ sources:
 #### (2) 行情驱动源展开 (sources)
 ```yaml
 sources:
+  - qmt                               # 继承顶层 providers.qmt 的 url/token/timeout，默认 mode: "ws"（共享 WS 长连接）
+  - name: qmt                         # 如需改为 REST full-tick 轮询，可局部覆写 mode
+    mode: rest
+    timeout: 5s
   - eastmoney                         # 纯字符串简写，内部常量自包含
   - name: tencent                     # 展开覆盖通用通信参数
     timeout: 2s
     batch_size: 500
-  - name: openctp                     # 展开专有柜台认证参数 (extra='allow' 自动透传)
-    front_url: "tcp://180.168.146.187:10131"
-    broker_id: "9999"
-    user: "my_user"
-    password: "pwd"
 ```
+
+> **QMT (`qmt-gateway`) Living 接入说明**：
+> - `ashare.snapshot` 与 `aindex.snapshot`：默认 `mode: "ws"`，通过 `QmtWsTickCacheHub` 按 `(ws_url, token)` 共享单条 `WS /v1/ws` 长连接（订阅 `quote.tick` 与 `gateway.state`），自动处理 `1008` 慢消费者断线重连与冷门股 REST `full-tick` 基线预热，100% 复用既有 `AShareSnapshotFrame`（五档盘口，成交量与盘口量单位统一为股）与 `AIndexSnapshotFrame`；
+> - `ashare.kline.1d`（盘后 `timeseries`）：复用 `POST /v1/quote/full-tick` 与共享 `frames_to_daily_result()` 输出标准日线；
+> - `ashare.sector`（缓变 `fields`）：独立于东财 `ashare.industry` / `ashare.concept`，Schema 为 `(sector_path, sector_name, symbol)`，自动排除 `{"我的", "持仓板块", "扩展数据", "过期合约"}` 个人/杂项根节点；
+> - `ashare.adj_factor.qmt` 与 `ashare.xdxr.qmt`（`events`）：独立 QMT 复权因子（4 列，`cumprod(dr)`）与原始除权明细（10 列）定时事件表，`overwrite=True` 全量覆盖平铺 `data.parquet`（全市场 ~25s，支持盘前刷新），与 Baostock `ashare.adj_factor`、东财 `ashare.xdxr` 物理隔离。
 
 ---
 
@@ -311,9 +317,9 @@ sources:
 | `datetime` | `string` | ISO8601 带时区偏移字符串（如 `2026-11-24T09:31:00.000+08:00`，仅供展示/调试） |
 | `timestamp`| `int64`  | UTC-0 毫秒时间戳（唯一计算/索引/过滤主键） |
 | `price`, `open`, `high`, `low`, `close`, `preclose` | `float64` | 最新价与基准量价 |
-| `volume`, `amount` | `float64` | 今日累计成交量（手）与成交额（元） |
-| `bid1` ~ `bid5`, `bid_vol1` ~ `bid_vol5` | `float64` | 买一至买五档位价格与量 |
-| `ask1` ~ `ask5`, `ask_vol1` ~ `ask_vol5` | `float64` | 卖一至卖五档位价格与量 |
+| `volume`, `amount` | `float64` | 今日累计成交量（股）与成交额（元） |
+| `bid1` ~ `bid5`, `bid_vol1` ~ `bid_vol5` | `float64` | 买一至买五档位价格与量（股） |
+| `ask1` ~ `ask5`, `ask_vol1` ~ `ask_vol5` | `float64` | 卖一至卖五档位价格与量（股） |
 
 ### 2. A 股指数快照 (`AIndexSnapshotFrame` ➔ `aindex.snapshot`)
 指数属于统计点位，**无买卖订单簿盘口与涨跌停限制**。存储表杜绝假盘口数据，仅保留纯净时序字段：
@@ -323,7 +329,7 @@ sources:
 | `symbol` | `string` | 指数代码（如 `sh.000001` 上证指数） |
 | `datetime`, `timestamp` | `string` / `int64` | 时间维度字段（`timestamp` 为唯一主键，`datetime` 仅供展示/调试） |
 | `price`, `open`, `high`, `low`, `close`, `preclose` | `float64` | 指数最新点位与开高低收基准 |
-| `volume`, `amount` | `float64` | 全市场成分股汇总成交量（手）与成交额（元） |
+| `volume`, `amount` | `float64` | 全市场成分股汇总成交量（股）与成交额（元） |
 
 ---
 

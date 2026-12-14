@@ -76,6 +76,10 @@ class GlobalConfig(BaseModel):
         default_factory=list,
         description="全局只读数据挂载根目录列表 (供 SDK / CLI / Server 统一读取)",
     )
+    providers: Dict[str, Dict[str, Any]] = Field(
+        default_factory=dict,
+        description="全局共享数据源连接参数配置（offline 与 living 自动继承）",
+    )
 
     @field_validator("root")
     @classmethod
@@ -103,7 +107,7 @@ class GlobalConfig(BaseModel):
 
 
 def load_global_config(config_path: Union[str, Path]) -> GlobalConfig:
-    """从统一 YAML 配置文件加载顶层 GlobalConfig（仅解析 root / logs / mounts）。"""
+    """从统一 YAML 配置文件加载顶层 GlobalConfig（解析 root / logs / mounts / providers）。"""
     raw = load_yaml_with_env(config_path, load_local_dotenv=True)
     return GlobalConfig.model_validate(raw)
 

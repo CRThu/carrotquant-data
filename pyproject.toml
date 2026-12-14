@@ -51,9 +51,10 @@ namespaces = true
 "cq.data" = ["static/**", "**/*.pyd"]
 
 [tool.pytest.ini_options]
-addopts = "--ignore=demo -m 'not network' -n auto"
+addopts = "--ignore=demo -m 'not network and not qmt' -n auto"
 markers = [
-    "network: 标记需要连接真实外部网络的集成测试"
+    "network: 标记需要连接真实外部网络的集成测试",
+    "qmt: 标记需要本机运行真实 qmt-gateway 与大 QMT 客户端的联调测试",
 ]
 filterwarnings = [
     "ignore::curl_cffi.utils.CurlCffiWarning",

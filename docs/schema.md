@@ -3,11 +3,11 @@
 > **导航**：[Wiki 首页](README.md) | [Config 配置规范](config.md) | [CLI 命令行指南](cli.md) | [Python SDK 指南](sdk.md) | [REST API 指南](rest_api.md) | **Schema 与数据结构** | [Web 终端指南](web.md) | [Living 实时服务](living.md)
 
 本文档为 `CarrotQuant.Data` (`cqdata`) 的全局数据字典与字段权威定义。
-供 Python SDK (`cq.data.timeseries`, `cq.data.events`, `cq.data.fields`, `cq.data.read`)、RESTful API (`/api/v1/{timeseries,events,fields}` 与 `/api/v1/tables/{table_id}/data`) 以及前端数据面板查阅字段定义、数据类型及各数据源（StockDB / TDX / Baostock / EastMoney）特化差异。
+供 Python SDK (`cq.data.timeseries`, `cq.data.events`, `cq.data.fields`, `cq.data.read`)、RESTful API (`/api/v1/{timeseries,events,fields}` 与 `/api/v1/tables/{table_id}/data`) 以及前端数据面板查阅字段定义、数据类型及各数据源（StockDB / TDX / Baostock / EastMoney / QMT）特化差异。
 
 ---
 
-## 1. 全量 24 个内置数据表总览索引 (Master Index)
+## 1. 全量 33 个内置数据表总览索引 (Master Index)
 
 | 数据表 ID (`table_id`) | 数据表名称 | 类别 (`category`) | 数据源 | 频率与复权 | 物理分区策略 (Parquet / CSV) |
 | :--- | :--- | :---: | :---: | :---: | :--- |
@@ -35,6 +35,15 @@
 | `aetf.kline.1d.raw.stockdb` | StockDB 场内 ETF/上市基金日线 | `timeseries` | StockDB | 1d, raw | `year=YYYY/data.parquet` / `year=YYYY/{symbol}.csv` |
 | `aetf.kline.1m.raw.stockdb` | StockDB 场内 ETF/上市基金 1 分钟线 | `timeseries` | StockDB | 1m, raw | `year=YYYY/month=MM/data.parquet` (1m 推荐月度) |
 | `aetf.adj_factor.stockdb` | StockDB 场内 ETF 独立除权分红因子表 | `events` | StockDB | 事件驱动 | `year=YYYY/data.{parquet\|csv}` |
+| `ashare.kline.1d.raw.qmt` | QMT A股个股日线 (不复权) | `timeseries` | QMT | 1d, raw | `year=YYYY/data.parquet` / `year=YYYY/{symbol}.csv` |
+| `ashare.kline.1m.raw.qmt` | QMT A股个股 1 分钟线 (不复权) | `timeseries` | QMT | 1m, raw | `year=YYYY/month=MM/data.parquet` (1m 推荐月度) |
+| `ashare.tick.raw.qmt` | QMT A股个股 L1 Tick 快照 (滚动近 1 月，含五档) | `timeseries` | QMT | tick, raw | `year=YYYY/month=MM/day=DD/data.parquet` (默认按日分区) |
+| `aindex.kline.1d.raw.qmt` | QMT 指数日线 (不复权) | `timeseries` | QMT | 1d, raw | `year=YYYY/data.parquet` / `year=YYYY/{symbol}.csv` |
+| `aindex.kline.1m.raw.qmt` | QMT 指数 1 分钟线 (不复权) | `timeseries` | QMT | 1m, raw | `year=YYYY/month=MM/data.parquet` (1m 推荐月度) |
+| `aindex.tick.raw.qmt` | QMT 指数 L1 Tick 快照 (滚动近 1 月，无五档) | `timeseries` | QMT | tick, raw | `year=YYYY/month=MM/day=DD/data.parquet` (默认按日分区) |
+| `ashare.adj_factor.qmt` | QMT A股个股累计后复权因子 (`cumprod(dr)`) | `events` | QMT | 事件驱动 | `year=YYYY/data.{parquet\|csv}` |
+| `ashare.xdxr.qmt` | QMT A股个股原始除权除息明细 (10 列) | `events` | QMT | 事件驱动 | `year=YYYY/data.{parquet\|csv}` |
+| `ashare.sector.qmt` | QMT 独立板块与成分股映射 | `fields` | QMT | 非时变截面 | `data.{parquet\|csv}` 平铺单表 |
 
 ---
 
@@ -53,7 +62,7 @@
 ## 3. K 线时序数据表 (TimeSeries Tables)
 
 ### 3.1 跨数据源通用基准字段 (Baseline)
-无论底层数据源使用 **StockDB**、**通达信 (TDX)** 还是 **Baostock**，以下 9 个基础字段保证 **同名、同类型、100% 存在**：
+无论底层数据源使用 **StockDB**、**通达信 (TDX)**、**Baostock** 还是 **QMT**，以下 9 个基础字段保证 **同名、同类型、100% 存在**：
 
 | 字段名 | Polars / Arrow 类型 | REST JSON 类型 | 说明 | 示例值 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -104,6 +113,20 @@
 | `total_share` | `pl.Float64` | 总股本 (股) | `29352000000.0` |
 | `float_share` | `pl.Float64` | 流通股本 (股) | `29352000000.0` |
 | `is_st` | `pl.Boolean` | 是否 ST 风险警示（`true`: 是, `false`: 否） | `false` |
+
+#### 3.2.3 QMT 多周期 K 线附加扩展字段 (`*.kline.*.raw.qmt`)
+除 3.1 节通用 9 列基准字段（`volume` 已由手换算为股，`1d` 已对齐至收盘 `15:00:00+08:00`）外，QMT K 线额外提供：
+
+| 字段名 | 类型 | 说明 | 示例值 |
+| :--- | :--- | :--- | :--- |
+| `preclose` | `pl.Float64` | 前收盘价 (元) | `10.32` |
+| `suspend_flag` | `pl.Int64` | 停牌标记（`0`: 正常交易，`1`: 停牌） | `0` |
+
+> **QMT 历史 L1 Tick 快照 (`ashare.tick.raw.qmt` / `aindex.tick.raw.qmt`)**：强制按自然日切片拉取、默认按日分区（`year=/month=/day=`），包含集合竞价原样落盘；个股表对齐 `AShareSnapshotFrame`（含五档 `bid1..5`/`bid_vol1..5`/`ask1..5`/`ask_vol1..5`）并额外保留 `transaction_num`（成交笔数）与 `stock_status`（市场状态码）；指数表对齐 `AIndexSnapshotFrame`（无五档）+ `transaction_num`/`stock_status`；`volume` 与盘口量均已由手换算为股。
+>
+> **QMT 复权与除权表 (`ashare.adj_factor.qmt` / `ashare.xdxr.qmt`)**：`ashare.adj_factor.qmt` 为标准 4 列（`symbol`, `datetime`, `timestamp`, `back_adj_factor`，按 `timestamp` 升序自动 `cumprod(dr)`，可直接驱动 `DataAdjuster`）；`ashare.xdxr.qmt` 保留 QMT 原始 10 列（`symbol`, `datetime`, `timestamp`, `interest`, `stock_bonus`, `stock_gift`, `allot_num`, `allot_price`, `gugai`, `dr`）。
+>
+> **QMT 独立板块表 (`ashare.sector.qmt`)**：`category="fields"`，包含 `sector_path` (`pl.String`)、`sector_name` (`pl.String`)、`symbol` (`pl.String`) 三列，与东财 `ashare.industry` / `ashare.concept` 物理隔离，自动过滤 `我的`/`持仓板块`/`扩展数据`/`过期合约`。
 
 *(注：通达信 TDX 等纯行情数据源仅包含 3.1 节的标准基准字段。)*
 
@@ -215,7 +238,8 @@
 涵盖大盘基准与核心指数（固定 `raw` 不复权）：
 - `aindex.kline.1d.raw.baostock` (Baostock 指数日线)
 - `aindex.kline.1d.raw.tdx`, `aindex.kline.5m.raw.tdx`, `aindex.kline.1m.raw.tdx` (通达信指数多周期)
-- 包含字段：`symbol`, `datetime`, `timestamp`, `date`, `open`, `high`, `low`, `close`, `volume`, `amount`, `turnover_rate`, `change_pct`。
+- `aindex.kline.1d.raw.qmt`, `aindex.kline.1m.raw.qmt`, `aindex.tick.raw.qmt` (QMT 指数日线、1 分钟线与 L1 Tick 快照；K 线遵循 3.2.3 节扩展字段规范，Tick 不含五档盘口)
+- Baostock 指数日线包含字段：`symbol`, `datetime`, `timestamp`, `open`, `high`, `low`, `close`, `volume`, `amount`, `turnover_rate`, `change_pct`（QMT / TDX 字段以 3.1 / 3.2.3 节为准）。
 
 ---
 

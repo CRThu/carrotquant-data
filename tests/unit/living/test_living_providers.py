@@ -83,8 +83,8 @@ class FakeAsyncSession:
 
 
 def test_registry_covers_all_active_sources_and_tables():
-    """验证 5 大公网源 × (个股/指数) 全部完成注册并可按 (source, table) 实例化"""
-    expected_sources = ["eastmoney", "sina", "tencent", "wallstreetcn", "xueqiu"]
+    """验证所有内置实时源 (含 qmt) × (个股/指数) 全部完成注册并可按 (source, table) 实例化"""
+    expected_sources = ["eastmoney", "qmt", "sina", "tencent", "wallstreetcn", "xueqiu"]
     for table in ("ashare.snapshot", "aindex.snapshot"):
         registered = LivingProviderRegistry.list_supported(table=table)
         assert [src for src, _ in registered] == expected_sources
@@ -217,14 +217,16 @@ async def test_tencent_ashare_parsing_and_688_normalization():
 
     assert isinstance(f_main, AShareSnapshotFrame)
     assert f_main.price == 10.64
-    assert f_main.volume == 51510.0
+    assert f_main.volume == pytest.approx(5151000.0)
     assert f_main.amount == 54986947.0
-    assert f_main.bids[:2] == [(10.64, 634.0), (10.63, 888.0)]
-    assert f_main.asks[0] == (10.65, 549.0)
+    assert f_main.bids[:2] == [(10.64, 63400.0), (10.63, 88800.0)]
+    assert f_main.asks[0] == (10.65, 54900.0)
     assert f_main.datetime.endswith("+08:00")
 
-    # 科创板 688 股数 / 100 -> 手数
-    assert f_star.volume == pytest.approx(14192.03)
+    # 科创板 688 成交量原生为股（无需换算），五档盘口量原生为手（*100 转股）
+    assert f_star.volume == pytest.approx(1419203.0)
+    assert f_star.bids[0] == (32.71, 400.0)
+    assert f_star.asks[0] == (32.75, 200.0)
     assert f_star.amount == 46658855.0
 
 
@@ -258,7 +260,7 @@ async def test_tencent_index_probe_and_parsing():
     frames = await provider.fetch_quotes(["sh.000001"])
     assert len(frames) == 1
     assert isinstance(frames[0], AIndexSnapshotFrame)
-    assert frames[0].volume == 71803513.0
+    assert frames[0].volume == pytest.approx(7180351300.0)
     assert frames[0].amount == 101460210000.0
 
 
@@ -269,7 +271,7 @@ async def test_tencent_index_probe_and_parsing():
 
 @pytest.mark.asyncio
 async def test_sina_stock_vs_index_volume_units_and_referer():
-    """验证新浪请求携带 Referer，个股成交量/盘口除以100，指数成交量保持手数"""
+    """验证新浪请求携带 Referer，个股成交量/盘口与深市指数保持股数，沪市指数手数 * 100 转股"""
     stock_items = [
         "浦发银行", "10.740", "10.690", "10.640", "10.740", "10.630",
         "10.640", "10.650", "5129923", "54762402.000",
@@ -285,9 +287,9 @@ async def test_sina_stock_vs_index_volume_units_and_referer():
 
     assert stock_session.calls[0]["headers"]["Referer"] == "https://finance.sina.com.cn"
     assert len(stock_frames) == 1
-    assert stock_frames[0].volume == pytest.approx(51299.23)
-    assert stock_frames[0].bids == [(10.64, 101.0), (10.63, 888.0)]
-    assert stock_frames[0].asks == [(10.65, 65.0), (10.66, 184.0)]
+    assert stock_frames[0].volume == pytest.approx(5129923.0)
+    assert stock_frames[0].bids == [(10.64, 10100.0), (10.63, 88800.0)]
+    assert stock_frames[0].asks == [(10.65, 6500.0), (10.66, 18400.0)]
 
     idx_items_sh = [
         "上证指数", "3522.5883", "3548.3694", "3521.0967", "3524.2299", "3508.3886",
@@ -311,9 +313,9 @@ async def test_sina_stock_vs_index_volume_units_and_referer():
 
     assert len(idx_frames) == 2
     by_idx = {f.symbol: f for f in idx_frames}
-    assert by_idx["sh.000001"].volume == 71803513.0
+    assert by_idx["sh.000001"].volume == pytest.approx(7180351300.0)
     assert by_idx["sh.000001"].amount == 101460212646.0
-    assert by_idx["sz.399001"].volume == pytest.approx(393012455.81)
+    assert by_idx["sz.399001"].volume == pytest.approx(39301245581.0)
 
 
 @pytest.mark.asyncio
@@ -428,10 +430,32 @@ async def test_wallstreetcn_stock_and_error_handling():
     assert len(frames) == 1
     f = frames[0]
     assert f.symbol == "sh.600000"
-    assert f.volume == pytest.approx(51299.23)
+    assert f.volume == pytest.approx(5129923.0)
     assert f.amount == 54762402.0
-    assert f.bids == [(10.64, 101.0), (10.63, 888.0)]
-    assert f.asks == [(10.65, 65.0)]
+    assert f.bids == [(10.64, 10100.0), (10.63, 88800.0)]
+    assert f.asks == [(10.65, 6500.0)]
+
+    # 指数正常解析：turnover_volume 原生为股直通
+    idx_payload = {
+        "code": 20000,
+        "message": "OK",
+        "data": {
+            "fields": [
+                "symbol", "prod_code", "last_px", "open_px", "high_px", "low_px",
+                "preclose_px", "turnover_volume", "turnover_value", "update_time",
+            ],
+            "snapshot": {
+                "000001.SS": [
+                    "000001.SS", "000001.SS", 3521.10, 3522.59, 3524.23, 3508.39,
+                    3548.37, 7180351300, 101460212646, 1795570791,
+                ]
+            },
+        },
+    }
+    idx_session = FakeAsyncSession(lambda u, k: FakeResponse(status_code=200, json_data=idx_payload))
+    idx_frames = await WallstreetcnIndexProvider(session=idx_session).fetch_quotes(["sh.000001"])
+    assert len(idx_frames) == 1
+    assert idx_frames[0].volume == pytest.approx(7180351300.0)
 
     # 异常错误码时 probe 返回 ok=False
     bad_session = FakeAsyncSession(
@@ -494,7 +518,7 @@ async def test_xueqiu_token_init_and_refresh_on_401():
     assert state["quote_calls"] == 2
     assert len(frames) == 1
     assert frames[0].symbol == "sh.600000"
-    assert frames[0].volume == pytest.approx(52428.23)
+    assert frames[0].volume == pytest.approx(5242823.0)
 
 
 @pytest.mark.asyncio
@@ -568,6 +592,7 @@ async def test_xueqiu_shared_token_reused_and_missing_cookie_raises():
         assert home_calls["n"] == 1
         assert s2.cookies.get("xq_a_token") == "tok_shared_123"
         assert len(frames2) == 1
+        assert frames2[0].volume == pytest.approx(100000.0)
     finally:
         reset_shared_token()
 
@@ -658,6 +683,7 @@ async def test_eastmoney_ulist_clist_and_url_fallback():
     frames = await stock_provider.fetch_quotes(["sh.600000", "sz.000001"])
     assert len(frames) == 2
     assert frames[0].symbol == "sh.600000"
+    assert frames[0].volume == pytest.approx(5113300.0)
     assert frames[0].bids == [(10.64, 0.0)]
     assert frames[1].symbol == "sz.000001"
     assert frames[1].price == 0.0
@@ -673,6 +699,8 @@ async def test_eastmoney_ulist_clist_and_url_fallback():
     idx_provider.clist_page_size = 1
     idx_frames = await idx_provider.fetch_quotes(None)
     assert [f.symbol for f in idx_frames] == ["sh.000001", "sz.399001"]
+    assert idx_frames[0].volume == pytest.approx(7000000000.0)
+    assert idx_frames[1].volume == pytest.approx(5000000000.0)
 
 
 @pytest.mark.asyncio

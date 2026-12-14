@@ -2,7 +2,7 @@
 cq/data/living/provider/sina.py
 
 新浪财经实时行情驱动 (hq.sinajs.cn)。
-需携带 Referer: https://finance.sina.com.cn；注意个股成交量返回股 (/100 转手)，指数成交量原生为手。
+需携带 Referer: https://finance.sina.com.cn；个股与深/北交所指数成交量原生为股，沪市指数原生为手 (*100 转股)。
 """
 
 from __future__ import annotations
@@ -110,7 +110,7 @@ class _SinaBaseProvider(BaseAsyncHttpProvider[TFrame]):
 
 @register_living_provider("sina", "ashare.snapshot", market="ashare", domain="snapshot")
 class SinaAShareProvider(_SinaBaseProvider[AShareSnapshotFrame]):
-    """新浪 A 股个股实时快照驱动 (含五档盘口，股 -> 手归一化)。"""
+    """新浪 A 股个股实时快照驱动 (含五档盘口，成交量与盘口量原生为股)。"""
 
     supported_table = "ashare.snapshot"
     probe_symbols = ("sh.600000",)
@@ -121,11 +121,11 @@ class SinaAShareProvider(_SinaBaseProvider[AShareSnapshotFrame]):
         asks: List[Tuple[float, float]] = []
 
         for i in range(5):
-            bv = safe_float(items[10 + i * 2]) / 100.0
+            bv = safe_float(items[10 + i * 2])
             bp = safe_float(items[11 + i * 2])
             if bp > 0 or bv > 0:
                 bids.append((bp, bv))
-            av = safe_float(items[20 + i * 2]) / 100.0
+            av = safe_float(items[20 + i * 2])
             ap = safe_float(items[21 + i * 2])
             if ap > 0 or av > 0:
                 asks.append((ap, av))
@@ -144,7 +144,7 @@ class SinaAShareProvider(_SinaBaseProvider[AShareSnapshotFrame]):
             low=safe_float(items[5]),
             close=price,
             preclose=safe_float(items[2]),
-            volume=safe_float(items[8]) / 100.0,
+            volume=safe_float(items[8]),
             amount=safe_float(items[9]),
             bids=bids,
             asks=asks,
@@ -153,7 +153,7 @@ class SinaAShareProvider(_SinaBaseProvider[AShareSnapshotFrame]):
 
 @register_living_provider("sina", "aindex.snapshot", market="aindex", domain="snapshot")
 class SinaIndexProvider(_SinaBaseProvider[AIndexSnapshotFrame]):
-    """新浪 A 股指数实时快照驱动 (沪市指数成交量原生为手，深/北交所指数为股需 /100 转为手)。"""
+    """新浪 A 股指数实时快照驱动 (沪市指数成交量原生为手需 *100 转为股，深/北交所指数原生为股)。"""
 
     supported_table = "aindex.snapshot"
     probe_symbols = ("sh.000001",)
@@ -164,7 +164,8 @@ class SinaIndexProvider(_SinaBaseProvider[AIndexSnapshotFrame]):
             items[30], items[31]
         )
         raw_vol = safe_float(items[8])
-        volume_lots = raw_vol if symbol.startswith("sh.") else raw_vol / 100.0
+        # 沪市指数成交量原生为手，深/北交所指数原生为股，统一归一化为股
+        volume_shares = raw_vol * 100.0 if symbol.startswith("sh.") else raw_vol
         return AIndexSnapshotFrame(
             symbol=symbol,
             timestamp=ts_ms,
@@ -175,6 +176,6 @@ class SinaIndexProvider(_SinaBaseProvider[AIndexSnapshotFrame]):
             low=safe_float(items[5]),
             close=price,
             preclose=safe_float(items[2]),
-            volume=volume_lots,
+            volume=volume_shares,
             amount=safe_float(items[9]),
         )

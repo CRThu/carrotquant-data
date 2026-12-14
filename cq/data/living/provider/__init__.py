@@ -9,6 +9,7 @@ from .eastmoney import (
     EastMoneyAShareProvider,
     EastMoneyIndexProvider,
 )
+from .qmt import QmtAIndexProvider, QmtAShareProvider
 from .registry import LivingProviderRegistry, register_living_provider
 from .sina import SinaAShareProvider, SinaIndexProvider
 from .tencent import TencentAShareProvider, TencentIndexProvider
@@ -22,6 +23,8 @@ __all__ = [
     "EastMoneyIndexProvider",
     "LivingProviderRegistry",
     "ProbeResult",
+    "QmtAIndexProvider",
+    "QmtAShareProvider",
     "SinaAShareProvider",
     "SinaIndexProvider",
     "TencentAShareProvider",

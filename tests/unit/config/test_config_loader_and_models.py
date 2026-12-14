@@ -80,3 +80,88 @@ def test_offline_config_unwrap_flat_fields_and_apply_root(tmp_path):
     assert Path(gcfg.mounts[0]) == tmp_path / "ext_mount"
     assert cfg.plugins[0] == "my_pkg.plugin"
     assert Path(cfg.plugins[1]) == tmp_path / "plugins/local_drv.py"
+
+
+def test_top_level_providers_inheritance_and_override(tmp_path):
+    """顶层 providers 应同时继承给 GlobalConfig、OfflineConfig 与 LivingConfig，且支持局部覆写。"""
+    from cq.data.config.models import load_global_config, load_offline_config
+    from cq.data.living.config.models import load_living_config
+
+    cfg_file = tmp_path / "cqdata.yaml"
+    cfg_file.write_text(
+        """
+root: "."
+providers:
+  qmt:
+    url: "http://127.0.0.1:18800"
+    token: "secret-quote-key"
+    timeout: 30.0
+  tdx:
+    mode: "online"
+
+offline:
+  storage:
+    dir: "data/offline"
+  providers:
+    qmt:
+      download_before_read: false
+      timeout: 45.0
+
+living:
+  storage:
+    dir: "data/living"
+  providers:
+    qmt:
+      mode: "ws"
+""",
+        encoding="utf-8",
+    )
+
+    g_cfg = load_global_config(cfg_file)
+    assert g_cfg.providers["qmt"]["url"] == "http://127.0.0.1:18800"
+    assert g_cfg.providers["qmt"]["token"] == "secret-quote-key"
+
+    off_cfg = load_offline_config(cfg_file)
+    assert off_cfg.providers["qmt"] == {
+        "url": "http://127.0.0.1:18800",
+        "token": "secret-quote-key",
+        "timeout": 45.0,
+        "download_before_read": False,
+    }
+    assert off_cfg.providers["tdx"] == {"mode": "online"}
+
+    liv_cfg = load_living_config(cfg_file)
+    assert liv_cfg.get_provider_config("qmt") == {
+        "url": "http://127.0.0.1:18800",
+        "token": "secret-quote-key",
+        "timeout": 30.0,
+        "mode": "ws",
+    }
+    assert liv_cfg.get_provider_config("tdx") == {"mode": "online"}
+    assert liv_cfg.get_provider_config("nonexistent") == {}
+
+
+def test_top_level_providers_invalid_section_not_swallowed_and_deepcopy_isolated(tmp_path):
+    """子段非 dict 的非法 providers 不得被静默吞没；顶层嵌套可变对象必须深拷贝隔离。"""
+    import pytest
+    from pydantic import ValidationError
+    from cq.data.config.loader import unwrap_config_section
+    from cq.data.config.models import OfflineConfig
+
+    bad_raw = {
+        "providers": {"qmt": {"url": "http://127.0.0.1:18800"}},
+        "offline": {"providers": "invalid-not-a-dict"},
+    }
+    unwrapped = unwrap_config_section(bad_raw, "offline")
+    assert unwrapped["providers"] == "invalid-not-a-dict"
+    with pytest.raises(ValidationError):
+        OfflineConfig.model_validate(bad_raw)
+
+    # 深拷贝隔离：修改 unwrapped 嵌套字段不得污染原始 raw
+    nested_raw = {
+        "providers": {"qmt": {"url": "http://127.0.0.1:18800", "extra": {"tags": ["a"]}}},
+        "offline": {"providers": {"qmt": {"timeout": 15.0}}},
+    }
+    u1 = unwrap_config_section(nested_raw, "offline")
+    u1["providers"]["qmt"]["extra"]["tags"].append("mutated")
+    assert nested_raw["providers"]["qmt"]["extra"]["tags"] == ["a"]

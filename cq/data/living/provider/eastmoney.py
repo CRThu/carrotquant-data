@@ -309,7 +309,8 @@ class EastMoneyAShareProvider(_EastMoneyBaseProvider[AShareSnapshotFrame]):
             low=safe_float(item.get("f16")),
             close=price,
             preclose=safe_float(item.get("f18")),
-            volume=safe_float(item.get("f5")),
+            # 东财 push2 f5 原生单位为手，统一换算为股
+            volume=safe_float(item.get("f5")) * 100.0,
             amount=safe_float(item.get("f6")),
             bids=bids,
             asks=asks,
@@ -344,6 +345,7 @@ class EastMoneyIndexProvider(_EastMoneyBaseProvider[AIndexSnapshotFrame]):
             low=safe_float(item.get("f16")),
             close=price,
             preclose=safe_float(item.get("f18")),
-            volume=safe_float(item.get("f5")),
+            # 东财 push2 f5 原生单位为手，统一换算为股
+            volume=safe_float(item.get("f5")) * 100.0,
             amount=safe_float(item.get("f6")),
         )
