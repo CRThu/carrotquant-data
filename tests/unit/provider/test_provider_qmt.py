@@ -13,6 +13,7 @@ import pytest
 from cq.data.config import settings
 from cq.data.provider.provider_manager import ProviderManager
 from cq.data.provider.qmt_client import (
+    DEFAULT_QMT_MAX_RETRIES,
     QMT_ADJ_FACTOR_COLUMNS,
     QMT_XDXR_COLUMNS,
     QmtAuthError,
@@ -20,6 +21,7 @@ from cq.data.provider.qmt_client import (
     QmtGatewayError,
     QmtRestClient,
     QmtTimeoutError,
+    QmtTransportError,
     compute_qmt_divid_rows,
 )
 from cq.data.provider.qmt_provider import QmtProvider
@@ -80,8 +82,12 @@ def test_qmt_client_init_and_param_validation():
         QmtRestClient(url="   ")
     with pytest.raises(ValueError, match="timeout"):
         QmtRestClient(url="http://127.0.0.1:18800", timeout=0)
+    for bad_retries in (0, -1, True, False, 1.5, None, "abc"):
+        with pytest.raises(ValueError, match="max_retries"):
+            QmtRestClient(url="http://127.0.0.1:18800", max_retries=bad_retries)  # type: ignore[arg-type]
 
     client = QmtRestClient(token="tok", session=_FakeSession(lambda _r: _FakeResponse(200, {})))
+    assert client.max_retries == DEFAULT_QMT_MAX_RETRIES
     with pytest.raises(ValueError, match="symbol"):
         client.download_history_data("   ", period="1d")
     with pytest.raises(ValueError, match="period"):
@@ -117,34 +123,162 @@ def test_qmt_client_health_no_auth_and_missing_token_error():
 )
 def test_qmt_client_http_error_mapping(status_code: int, exc_cls: type[Exception]):
     session = _FakeSession(lambda req: _FakeResponse(status_code, {"detail": f"err-{status_code}"}))
-    client = QmtRestClient(url="http://127.0.0.1:18800", token="tok", session=session)
+    client = QmtRestClient(url="http://127.0.0.1:18800", token="tok", max_retries=1, session=session)
 
     with pytest.raises(exc_cls) as ei:
         client.status()
     assert ei.value.status_code == status_code
     assert f"err-{status_code}" in ei.value.detail
+    assert len(session.calls) == 1
 
 
 def test_qmt_client_invalid_json_and_transport_exceptions():
     bad_json_sess = _FakeSession(lambda req: _FakeResponse(200, bad_json=True))
     with pytest.raises(QmtGatewayError, match="invalid JSON"):
-        QmtRestClient(token="tok", session=bad_json_sess).status()
+        QmtRestClient(token="tok", max_retries=1, session=bad_json_sess).status()
 
     non_dict_sess = _FakeSession(lambda req: _FakeResponse(200, [1, 2, 3]))
     with pytest.raises(QmtGatewayError, match="non-object"):
-        QmtRestClient(token="tok", session=non_dict_sess).status()
+        QmtRestClient(token="tok", max_retries=1, session=non_dict_sess).status()
 
     def _raise_timeout(_req):
         raise RuntimeError("Operation timed out after 30000 ms")
 
     with pytest.raises(QmtTimeoutError):
-        QmtRestClient(token="tok", session=_FakeSession(_raise_timeout)).status()
+        QmtRestClient(token="tok", max_retries=1, session=_FakeSession(_raise_timeout)).status()
 
     def _raise_conn(_req):
         raise ConnectionError("connection refused")
 
-    with pytest.raises(QmtGatewayError, match="transport error"):
-        QmtRestClient(token="tok", session=_FakeSession(_raise_conn)).status()
+    with pytest.raises(QmtTransportError, match="transport error"):
+        QmtRestClient(token="tok", max_retries=1, session=_FakeSession(_raise_conn)).status()
+
+
+@pytest.mark.parametrize(
+    "transient_event",
+    [
+        lambda: _FakeResponse(503, {"detail": "channel unavailable"}),
+        lambda: _FakeResponse(504, {"detail": "rpc timeout"}),
+        lambda: _FakeResponse(502, {"detail": "bad gateway"}),
+        lambda: (_ for _ in ()).throw(TimeoutError("read timed out")),
+        lambda: (_ for _ in ()).throw(ConnectionError("connection reset")),
+    ],
+)
+def test_qmt_client_retries_transient_errors_with_backoff(monkeypatch, transient_event):
+    sleep_calls: List[float] = []
+    monkeypatch.setattr("tenacity.nap.time.sleep", lambda s: sleep_calls.append(float(s)))
+
+    attempts = {"count": 0}
+
+    def _handler(_req):
+        attempts["count"] += 1
+        if attempts["count"] < 3:
+            return transient_event()
+        return _FakeResponse(200, {"status": "ok"})
+
+    session = _FakeSession(_handler)
+    client = QmtRestClient(token="tok", max_retries=3, session=session)
+    assert client.status() == {"status": "ok"}
+    assert len(session.calls) == 3
+    # 指数退避 multiplier=1, min=0.5, max=5 -> 1.0s, 2.0s
+    assert sleep_calls == [1.0, 2.0]
+
+
+def test_qmt_client_exhausts_retries_and_reraises(monkeypatch):
+    sleep_calls: List[float] = []
+    monkeypatch.setattr("tenacity.nap.time.sleep", lambda s: sleep_calls.append(float(s)))
+
+    session = _FakeSession(lambda _req: _FakeResponse(504, {"detail": "rpc timeout"}))
+    client = QmtRestClient(token="tok", max_retries=3, session=session)
+
+    with pytest.raises(QmtTimeoutError):
+        client.status()
+    assert len(session.calls) == 3
+    assert sleep_calls == [1.0, 2.0]
+
+
+@pytest.mark.parametrize(
+    "response,exc_cls",
+    [
+        (_FakeResponse(401, {"detail": "unauthorized"}), QmtAuthError),
+        (_FakeResponse(403, {"detail": "forbidden"}), QmtAuthError),
+        (_FakeResponse(400, {"detail": "bad symbol"}), QmtGatewayError),
+        (_FakeResponse(422, {"detail": "validation error"}), QmtGatewayError),
+        (_FakeResponse(500, {"detail": "internal error"}), QmtGatewayError),
+        (_FakeResponse(200, bad_json=True), QmtGatewayError),
+    ],
+)
+def test_qmt_client_does_not_retry_non_transient_errors(monkeypatch, response, exc_cls):
+    sleep_calls: List[float] = []
+    monkeypatch.setattr("tenacity.nap.time.sleep", lambda s: sleep_calls.append(float(s)))
+
+    session = _FakeSession(lambda _req: response)
+    client = QmtRestClient(token="tok", max_retries=3, session=session)
+
+    with pytest.raises(exc_cls):
+        client.status()
+    assert len(session.calls) == 1
+    assert sleep_calls == []
+
+
+def test_qmt_client_closed_does_not_retry(monkeypatch):
+    sleep_calls: List[float] = []
+    monkeypatch.setattr("tenacity.nap.time.sleep", lambda s: sleep_calls.append(float(s)))
+
+    session = _FakeSession(lambda _req: _FakeResponse(200, {"status": "ok"}))
+    client = QmtRestClient(token="tok", max_retries=3, session=session)
+    client.close()
+
+    with pytest.raises(QmtGatewayError, match="closed"):
+        client.status()
+    assert len(session.calls) == 0
+    assert sleep_calls == []
+
+
+def test_qmt_client_releases_lock_during_backoff_and_aborts_on_mid_retry_close(monkeypatch):
+    sleep_calls: List[float] = []
+    lock_free_during_sleep: List[bool] = []
+
+    session = _FakeSession(lambda _req: _FakeResponse(503, {"detail": "channel unavailable"}))
+    client = QmtRestClient(token="tok", max_retries=3, session=session)
+
+    def _fake_sleep(seconds: float) -> None:
+        sleep_calls.append(float(seconds))
+        acquired = client._lock.acquire(blocking=False)
+        lock_free_during_sleep.append(acquired)
+        if acquired:
+            client._lock.release()
+        # 退避期间并发关闭客户端，下一次重试必须在获锁后立即失败且不再触发第 3 次
+        client.close()
+
+    monkeypatch.setattr("tenacity.nap.time.sleep", _fake_sleep)
+
+    with pytest.raises(QmtGatewayError, match="closed"):
+        client.status()
+    assert len(session.calls) == 1
+    assert sleep_calls == [1.0]
+    assert lock_free_during_sleep == [True]
+
+
+def test_qmt_provider_forwards_max_retries_from_settings(tmp_path):
+    with _isolated_settings_and_providers():
+        cfg = tmp_path / "cqdata_retries.yaml"
+        cfg.write_text(
+            """
+providers:
+  qmt:
+    url: "http://127.0.0.1:18800"
+    token: "tok"
+    timeout: 12.0
+    max_retries: 5
+""",
+            encoding="utf-8",
+        )
+        settings.configure(config_path=cfg)
+        provider = ProviderManager().get_provider("ashare.tick.raw.qmt")
+        assert isinstance(provider, QmtProvider)
+        assert provider._client.max_retries == 5
+        assert provider._client.timeout == 12.0
 
 
 def test_qmt_client_endpoints_and_url_encoding():
@@ -212,7 +346,7 @@ def test_qmt_client_close_and_thread_serialization():
 
     # 上下文管理器与非 JSON 错误响应、非法 payload 结构校验
     err_sess = _FakeSession(lambda _req: _FakeResponse(502, text="bad gateway", bad_json=True))
-    with QmtRestClient(token="tok", session=err_sess) as ctx_client:
+    with QmtRestClient(token="tok", max_retries=1, session=err_sess) as ctx_client:
         with pytest.raises(QmtGatewayError, match="bad gateway"):
             ctx_client.status()
     assert not err_sess.closed

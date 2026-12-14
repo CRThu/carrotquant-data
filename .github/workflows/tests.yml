@@ -44,4 +44,4 @@ jobs:
         run: uv sync --all-extras --dev
 
       - name: Run Pytest (Backend)
-        run: uv run pytest -m "not network"
+        run: uv run pytest

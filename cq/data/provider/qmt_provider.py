@@ -44,6 +44,7 @@ from cq.data.provider.base import BaseProvider
 from cq.data.provider.provider_manager import ProviderManager, register_provider, register_table
 from cq.data.provider.qmt_client import (
     DEFAULT_QMT_GATEWAY_URL,
+    DEFAULT_QMT_MAX_RETRIES,
     DEFAULT_QMT_TIMEOUT_SECONDS,
     QMT_ASHARE_UNIVERSE_SECTOR,
     QmtGatewayError,
@@ -387,6 +388,7 @@ class QmtProvider(BaseProvider):
         url: str = DEFAULT_QMT_GATEWAY_URL,
         token: str = "",
         timeout: float = DEFAULT_QMT_TIMEOUT_SECONDS,
+        max_retries: int = DEFAULT_QMT_MAX_RETRIES,
         download_before_read: bool = True,
         *,
         client: Optional[QmtRestClient] = None,
@@ -396,7 +398,12 @@ class QmtProvider(BaseProvider):
         self._client = (
             client
             if client is not None
-            else QmtRestClient(url=url, token=token, timeout=timeout)
+            else QmtRestClient(
+                url=url,
+                token=token,
+                timeout=timeout,
+                max_retries=max_retries,
+            )
         )
         self._sector_lock = threading.Lock()
         self._sector_cache: Optional[Dict[str, str]] = None

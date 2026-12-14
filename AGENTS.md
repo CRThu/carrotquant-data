@@ -76,7 +76,7 @@ carrotquant-data/
 ### 3.4 QMT (`qmt-gateway`) 物理铁律与联调约束
 - **协议 SSOT 与严格小写契约**：Offline 与 Living 共享 `cq/data/provider/qmt_client.py`；标的代码严格遵循小写标准格式（`sh.600000` / `sz.000001` / `bj.830000`），`qmt-bridge` 网关入参强校验拒绝大写，禁止添加隐式大小写兜底。
 - **单通道大包保护**：大 QMT 行情通道单线程串行执行，`full-tick` 请求（含 REST 轮询、WS 冷启动预热与重连后台补齐）统一按 `DEFAULT_QMT_TICK_BATCH_SIZE = 1000` 分批；历史 K 线/Tick 固定 `fill_data=False` 杜绝假填充；历史 Tick 强制按交易日单日切片（多日区间经 `get_trading_dates` 过滤非交易日）。
-- **WS 共享与探活真实性**：`ashare.snapshot` 与 `aindex.snapshot` 经 `QmtWsTickCacheHub` 共享单条 WS 长连接；`probe()` 强制绕过内存旧缓存实测网关最新一帧，杜绝运行期熔断恢复假阳性。
+- **WS 共享、探活真实性与分级重试**：`ashare.snapshot` 与 `aindex.snapshot` 经 `QmtWsTickCacheHub` 共享单条 WS 长连接（后台无限指数退避重连）；`probe()` 强制绕过内存旧缓存实测网关最新一帧，杜绝运行期熔断恢复假阳性；离线同步 `QmtRestClient` 仅对瞬时故障（502/503/504/超时/传输断连）执行 `tenacity` 指数退避重试（默认 `max_retries=3`，鉴权与 4xx 绝不重试），Living 异步 REST 保持零底层重试以确保 `Failover` 快速熔断。
 - **实机联调前置**：运行 `uv run pytest -m qmt` 前需确保大 QMT 客户端运行中、在 `qmt-bridge` 启动 `qmt-gateway`（默认 `http://127.0.0.1:18800`）并配置 `QMT_GATEWAY_QUOTE_KEY`（若系统开启本地代理需设置 `NO_PROXY=127.0.0.1,localhost`）。
 
 ### 3.5 Living 实时服务不变量

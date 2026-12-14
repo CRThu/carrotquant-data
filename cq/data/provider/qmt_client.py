@@ -19,6 +19,13 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 import websockets
 from curl_cffi import requests as curl_requests
+from tenacity import (
+    RetryCallState,
+    Retrying,
+    retry_if_exception,
+    stop_after_attempt,
+    wait_exponential,
+)
 from websockets.exceptions import ConnectionClosed
 
 from cq.data.logger import get_logger
@@ -28,6 +35,7 @@ logger = get_logger(__name__)
 
 DEFAULT_QMT_GATEWAY_URL = "http://127.0.0.1:18800"
 DEFAULT_QMT_TIMEOUT_SECONDS = 30.0
+DEFAULT_QMT_MAX_RETRIES = 3
 DEFAULT_QMT_WS_MAX_SIZE = 16 * 1024 * 1024
 # full-tick 统一分批上限：每批 ~150ms / <0.5MB，避免单次大包阻塞大 QMT 主线程或逼近 16MB 帧上限
 DEFAULT_QMT_TICK_BATCH_SIZE = 1000
@@ -97,6 +105,19 @@ class QmtChannelUnavailableError(QmtGatewayError):
 
 class QmtTimeoutError(QmtGatewayError):
     """网关 RPC 调用超时 (504) 或本地 HTTP 请求超时。"""
+
+
+class QmtTransportError(QmtGatewayError):
+    """本地与网关之间的底层传输连接异常（连接重置、断连等瞬时故障）。"""
+
+
+def _is_retryable_qmt_error(exc: BaseException) -> bool:
+    """判定 QMT REST 异常是否属于瞬时可恢复故障（鉴权/4xx 参数错/客户端已关闭/JSON 畸形绝不重试）。"""
+    if isinstance(exc, (QmtTimeoutError, QmtChannelUnavailableError, QmtTransportError)):
+        return True
+    if isinstance(exc, QmtGatewayError) and exc.status_code == 502:
+        return True
+    return False
 
 
 # =========================================================================
@@ -445,6 +466,7 @@ class QmtRestClient:
         token: str = "",
         *,
         timeout: float = DEFAULT_QMT_TIMEOUT_SECONDS,
+        max_retries: int = DEFAULT_QMT_MAX_RETRIES,
         session: Optional[Any] = None,
     ) -> None:
         cleaned_url = str(url or "").strip().rstrip("/")
@@ -452,14 +474,58 @@ class QmtRestClient:
             raise ValueError("QMT gateway url must be a non-empty string.")
         if float(timeout) <= 0:
             raise ValueError(f"QMT gateway timeout must be > 0, got {timeout!r}")
+        if isinstance(max_retries, (bool, float)):
+            raise ValueError(f"QMT gateway max_retries must be an integer >= 1, got {max_retries!r}")
+        try:
+            parsed_retries = int(max_retries)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"QMT gateway max_retries must be an integer >= 1, got {max_retries!r}"
+            ) from exc
+        if parsed_retries < 1:
+            raise ValueError(f"QMT gateway max_retries must be an integer >= 1, got {max_retries!r}")
 
         self.base_url = cleaned_url
         self._token = str(token or "").strip()
         self.timeout = float(timeout)
+        self.max_retries = parsed_retries
         self._owns_session = session is None
         self._session = session if session is not None else curl_requests.Session()
         self._lock = threading.Lock()
         self._closed = False
+
+    def _request_once(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Optional[Dict[str, Any]] = None,
+        json_body: Optional[Dict[str, Any]] = None,
+        headers: Dict[str, str],
+        req_url: str,
+        req_timeout: float,
+    ) -> Dict[str, Any]:
+        with self._lock:
+            if self._closed:
+                raise QmtGatewayError("QmtRestClient is already closed.")
+            try:
+                resp = self._session.request(
+                    method=method,
+                    url=req_url,
+                    params=params,
+                    json=json_body,
+                    headers=headers,
+                    timeout=req_timeout,
+                )
+            except TimeoutError as exc:
+                raise QmtTimeoutError(f"QMT gateway request timeout ({method} {path}): {exc}") from exc
+            except Exception as exc:
+                msg = str(exc)
+                if "timed out" in msg.lower() or "timeout" in msg.lower():
+                    raise QmtTimeoutError(f"QMT gateway request timeout ({method} {path}): {exc}") from exc
+                raise QmtTransportError(f"QMT gateway transport error ({method} {path}): {exc}") from exc
+
+        return _parse_json_object(resp, method, path)
 
     def _request(
         self,
@@ -481,27 +547,33 @@ class QmtRestClient:
         headers = _build_auth_headers(self._token, require_auth=require_auth)
         req_url = f"{self.base_url}{path}"
 
-        with self._lock:
-            if self._closed:
-                raise QmtGatewayError("QmtRestClient is already closed.")
-            try:
-                resp = self._session.request(
-                    method=method,
-                    url=req_url,
-                    params=params,
-                    json=json_body,
-                    headers=headers,
-                    timeout=req_timeout,
-                )
-            except TimeoutError as exc:
-                raise QmtTimeoutError(f"QMT gateway request timeout ({method} {path}): {exc}") from exc
-            except Exception as exc:
-                msg = str(exc)
-                if "timed out" in msg.lower() or "timeout" in msg.lower():
-                    raise QmtTimeoutError(f"QMT gateway request timeout ({method} {path}): {exc}") from exc
-                raise QmtGatewayError(f"QMT gateway transport error ({method} {path}): {exc}") from exc
+        def _log_retry(retry_state: RetryCallState) -> None:
+            exc = retry_state.outcome.exception() if retry_state.outcome else None
+            wait_sec = retry_state.next_action.sleep if retry_state.next_action else 0.0
+            logger.warning(
+                f"[QMT] {method} {path} 瞬时失败，{wait_sec:.2f}s 后重试 "
+                f"({retry_state.attempt_number}/{self.max_retries}): {exc}"
+            )
 
-        return _parse_json_object(resp, method, path)
+        # 退避休眠置于 self._lock 外，避免单次瞬时抖动期间长时间阻塞其他串行调用
+        for attempt in Retrying(
+            stop=stop_after_attempt(self.max_retries),
+            wait=wait_exponential(multiplier=1, min=0.5, max=5),
+            retry=retry_if_exception(_is_retryable_qmt_error),
+            before_sleep=_log_retry,
+            reraise=True,
+        ):
+            with attempt:
+                return self._request_once(
+                    method,
+                    path,
+                    params=params,
+                    json_body=json_body,
+                    headers=headers,
+                    req_url=req_url,
+                    req_timeout=req_timeout,
+                )
+        raise QmtGatewayError(f"QMT gateway request exhausted retries ({method} {path}).")
 
     def health(self) -> Dict[str, Any]:
         """存活探针（免鉴权）。"""
@@ -724,7 +796,7 @@ class AsyncQmtRestClient:
             msg = str(exc)
             if "timed out" in msg.lower() or "timeout" in msg.lower():
                 raise QmtTimeoutError(f"QMT gateway request timeout ({method} {path}): {exc}") from exc
-            raise QmtGatewayError(f"QMT gateway transport error ({method} {path}): {exc}") from exc
+            raise QmtTransportError(f"QMT gateway transport error ({method} {path}): {exc}") from exc
 
         return _parse_json_object(resp, method, path)
 

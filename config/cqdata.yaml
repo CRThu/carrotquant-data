@@ -25,6 +25,7 @@ mounts:
 #     url: "http://127.0.0.1:18800"
 #     token: "${QMT_GATEWAY_QUOTE_KEY}"
 #     timeout: 30.0
+#     max_retries: 3          # 离线同步 REST 最大尝试次数（含首次，默认 3，指数退避；设为 1 关闭重试）
 
 offline:
   storage:
