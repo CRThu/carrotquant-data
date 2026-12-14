@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 from cq.data.entrypoints.cli import app
 
 from cq.data.living.calendar import TradeCalendarService
-from cq.data.living.config.models import CalendarConfig, ProviderConfig
+from cq.data.living.config.models import CalendarConfig, ProviderConfig, SourceItemConfig
 from cq.data.living.model.frame import AIndexSnapshotFrame, AShareSnapshotFrame
 from cq.data.living.provider import (
     EastMoneyIndexProvider,
@@ -50,7 +50,7 @@ async def test_live_ashare_snapshot_and_probe(source: str):
             f = by_sym[sym]
             assert isinstance(f, AShareSnapshotFrame)
             assert f.price > 0
-            assert f.pre_close > 0
+            assert f.preclose > 0
             assert f.volume > 0
             assert f.amount > 0
             assert f.datetime.endswith("+08:00")
@@ -142,7 +142,16 @@ async def test_live_sina_today_symbol_discovery():
 @pytest.mark.asyncio
 async def test_live_trade_calendar_priority_fallback(tmp_path):
     """验证交易日历严格按配置顺位执行：szse 主力源直接命中 (<1s)，不冗余阻塞请求 baostock"""
-    cfg = CalendarConfig(update_at=None, sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(tmp_path / "trade_calendar.json"))
+    cfg = CalendarConfig(
+        update_at=None,
+        sources=[
+            SourceItemConfig(name="szse", priority=1),
+            SourceItemConfig(name="baostock", priority=2),
+        ],
+        sessions=["09:30-11:30", "13:00-15:00"],
+        timezone="Asia/Shanghai",
+        file=str(tmp_path / "trade_calendar.json"),
+    )
     svc = TradeCalendarService(config=cfg)
     payload = await svc.sync("2026-11-01", "2026-11-30", save=True)
 

@@ -262,6 +262,47 @@ class TestFetchData:
         df = provider.fetch("ashare.kline.1d.raw.tdx", "sh.600000", 1704038400000, 1704211200000)
         assert isinstance(df, pl.DataFrame)
 
+    def test_fetch_local_minute_drops_redundant_date_time_columns(self, provider):
+        """本地分钟线过滤日期后必须剥离 date/time 冗余列，仅保留标准 9 列。"""
+        fake_records = [
+            {
+                "datetime": "2024-01-02 09:31:00",
+                "date": "2024-01-02",
+                "time": "09:31:00",
+                "open": 10.0,
+                "high": 10.2,
+                "low": 9.9,
+                "close": 10.1,
+                "volume": 1000.0,
+                "amount": 10100.0,
+            }
+        ]
+        with patch("cq.data.provider.tdx_provider.read_tdx_file_from_local", return_value=fake_records):
+            df = provider._fetch_local("ashare.kline.1m.raw.tdx", "sh.600000", "1m", "2024-01-01", "2024-01-05")
+        assert list(df.columns) == ["symbol", "datetime", "timestamp", "open", "high", "low", "close", "volume", "amount"]
+        assert "date" not in df.columns and "time" not in df.columns
+
+    def test_fetch_online_minute_drops_redundant_date_column(self, provider):
+        """在线分钟线过滤日期后同样必须剥离冗余 date 列，与本地分钟线 9 列契约一致。"""
+        fake_online_df = pl.DataFrame(
+            {
+                "symbol": ["sh.600000"],
+                "datetime": ["2024-01-02 09:31"],
+                "date": ["2024-01-02"],
+                "open": [10.0],
+                "high": [10.2],
+                "low": [9.9],
+                "close": [10.1],
+                "volume": [1000],
+                "amount": [10100.0],
+            }
+        )
+        with patch("cq.data.provider.tdx_provider.fetch_bars_online", return_value=fake_online_df):
+            df = provider._fetch_online("ashare.kline.1m.raw.tdx", "sh.600000", "1m", "2024-01-01", "2024-01-05")
+        assert list(df.columns) == ["symbol", "datetime", "timestamp", "open", "high", "low", "close", "volume", "amount"]
+        assert df.schema["volume"] == pl.Float64
+        assert "date" not in df.columns
+
 
 # ---------------------------------------------------------------------------
 # _safe_tcp_call 异常处理与 None 拦截测试

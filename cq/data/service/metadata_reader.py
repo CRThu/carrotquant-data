@@ -50,7 +50,7 @@ class MetadataReader:
         初始化 MetadataReader
 
         Args:
-            data_dir: 数据存储根目录 (未指定时默认使用 settings.data_dir 及 settings.mounts)
+            data_dir: 数据存储根目录 (未指定时默认只扫描 settings.mounts)
             mount_dirs: 显式只读挂载目录列表
         """
         self.data_dir: Optional[Path] = Path(data_dir) if data_dir else None

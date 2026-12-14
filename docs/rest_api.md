@@ -194,7 +194,7 @@ curl -X GET "http://127.0.0.1:8000/api/v1/sources"
 
 ### 3.4 查看全量表与多格式详情 (`GET /api/v1/tables/detailed`)
 
-汇总所有已注册数据表及本地磁盘（含主库 `settings.data_dir` 与只读 `settings.mounts`）发现的自定义表，返回各表在 `parquet` 与 `csv` 两种格式下的独立水位线、行数与更新时间。
+汇总所有已注册数据表及本地磁盘（`settings.mounts`）发现的自定义表，返回各表在 `parquet` 与 `csv` 两种格式下的独立水位线、行数与更新时间。
 
 #### 响应 JSON 结构示例
 ```json
@@ -651,7 +651,7 @@ data: {"type": "progress", "item": {"table_id": "ashare.kline.1d.raw.baostock", 
 为 Web 端文件路径选择器提供本地目录浏览能力。
 
 #### Query 查询参数
-- `path` (选填): 指定浏览的本地目录或文件路径（缺省时指向 `settings.data_dir`）。
+- `path` (选填): 指定浏览的本地目录或文件路径（缺省时指向 `settings.config.storage.dir`）。
 
 #### 响应 JSON 结构示例
 ```json

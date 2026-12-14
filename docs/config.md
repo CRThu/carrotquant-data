@@ -97,7 +97,7 @@ living:
 | `logs.retention_days` | `int \| null` | `null` | 归档保留天数；`null` 或 `<= 0` 表示永久保留不清理 |
 | `logs.max_message_chars` | `int` | `8192` | 内存广播与接口单条日志最大字符数；`0` 表示不截断 |
 | `logs.buffered` | `bool` | `true` | 后台写盘是否启用 Queue-Drain 合批刷盘（`false` 时严格逐条 `flush`） |
-| `offline.storage.dir` | `string` | `"data/offline"` | 离线主数据根目录（唯一可读写目录，对应 `settings.data_dir`） |
+| `offline.storage.dir` | `string` | `"data/offline"` | 离线主数据根目录（唯一可读写目录，对应 `settings.config.storage.dir`） |
 | `offline.providers` | `dict` | `{}` | 各数据源驱动 KV 参数字典（通过 `settings.get_provider_config(source)` 读取） |
 | `offline.plugins` | `list[string]` | `[]` | 启动/配置刷新时自动导入的外部 Provider 模块名或 `.py` 文件路径 |
 | `offline.mounts` | `list[string]` | `[]` | 额外**只读**挂载的数据根目录列表；表发现时主库优先，跨目录重复表记录警告并选用首个有效目录 |

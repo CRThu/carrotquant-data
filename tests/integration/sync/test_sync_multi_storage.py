@@ -42,7 +42,7 @@ def test_sync_multi_storage_consistency(temp_data_dir):
     """
     table_id = "ashare.kline.1d.adj.baostock"
     
-    with patch("cq.data.config.settings.settings.data_dir", str(temp_data_dir)):
+    with patch("cq.data.config.settings.settings.config.storage.dir", str(temp_data_dir)):
         sync_mgr = SyncManager()
         fake_provider = FakeProvider()
         
@@ -74,7 +74,7 @@ def test_sync_multi_storage_watermark(temp_data_dir):
     from datetime import datetime, timezone, timedelta
     table_id = "ashare.kline.1d.adj.baostock"
     
-    with patch("cq.data.config.settings.settings.data_dir", str(temp_data_dir)):
+    with patch("cq.data.config.settings.settings.config.storage.dir", str(temp_data_dir)):
         sync_mgr = SyncManager()
         fake_provider = FakeProvider()
         
@@ -104,7 +104,7 @@ def test_sync_multi_storage_incremental(temp_data_dir):
     """
     table_id = "ashare.kline.1d.adj.baostock"
     
-    with patch("cq.data.config.settings.settings.data_dir", str(temp_data_dir)):
+    with patch("cq.data.config.settings.settings.config.storage.dir", str(temp_data_dir)):
         sync_mgr = SyncManager()
         fake_provider = FakeProvider()
         
@@ -160,7 +160,7 @@ def test_sync_multi_storage_symbol_consistency(temp_data_dir):
                 return pl.DataFrame(data)
             return pl.DataFrame()
     
-    with patch("cq.data.config.settings.settings.data_dir", str(temp_data_dir)):
+    with patch("cq.data.config.settings.settings.config.storage.dir", str(temp_data_dir)):
         sync_mgr = SyncManager()
         multi_provider = MultiSymbolProvider()
         
@@ -185,7 +185,7 @@ def test_sync_multi_storage_timestamp_alignment(temp_data_dir):
     """
     table_id = "ashare.kline.1d.adj.baostock"
     
-    with patch("cq.data.config.settings.settings.data_dir", str(temp_data_dir)):
+    with patch("cq.data.config.settings.settings.config.storage.dir", str(temp_data_dir)):
         sync_mgr = SyncManager()
         fake_provider = FakeProvider()
         
@@ -211,7 +211,7 @@ def test_sync_multi_storage_atomic_fetch(temp_data_dir):
     """
     table_id = "ashare.kline.1d.adj.baostock"
     
-    with patch("cq.data.config.settings.settings.data_dir", str(temp_data_dir)):
+    with patch("cq.data.config.settings.settings.config.storage.dir", str(temp_data_dir)):
         sync_mgr = SyncManager()
         
         # 创建带有 fetch 计数的 Provider
@@ -262,7 +262,7 @@ def test_sync_multi_storage_file_generation(temp_data_dir):
     """
     table_id = "ashare.kline.1d.adj.baostock"
     
-    with patch("cq.data.config.settings.settings.data_dir", str(temp_data_dir)):
+    with patch("cq.data.config.settings.settings.config.storage.dir", str(temp_data_dir)):
         sync_mgr = SyncManager()
         fake_provider = FakeProvider()
         
@@ -330,7 +330,7 @@ def test_sync_multi_storage_concurrent_formats(temp_data_dir):
                 return pl.DataFrame(data)
             return pl.DataFrame()
     
-    with patch("cq.data.config.settings.settings.data_dir", str(temp_data_dir)):
+    with patch("cq.data.config.settings.settings.config.storage.dir", str(temp_data_dir)):
         sync_mgr = SyncManager()
         multi_provider = MultiSymbolProvider()
         
@@ -414,7 +414,7 @@ def test_sync_unclosed_data_overwritten_by_incremental_sync(temp_data_dir):
                     "close": [1.0, 2.0, 3.0, 4.0, 10.0],
                 })
 
-    with patch("cq.data.config.settings.settings.data_dir", str(temp_data_dir)):
+    with patch("cq.data.config.settings.settings.config.storage.dir", str(temp_data_dir)):
         sm = SyncManager()
         prov = OverlapProvider()
         with patch.object(sm.provider_mgr, "get_provider", return_value=prov):

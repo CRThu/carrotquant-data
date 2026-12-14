@@ -10,26 +10,26 @@ from cq.data.utils.time_utils import align_to_day_end, parse_date_to_ts, ts_to_i
 
 DAILY_KLINE_COLUMNS = [
     "symbol",
-    "timestamp",
     "datetime",
+    "timestamp",
     "open",
     "high",
     "low",
     "close",
-    "pre_close",
+    "preclose",
     "volume",
     "amount",
 ]
 
 DAILY_KLINE_SCHEMA: Dict[str, str] = {
     "symbol": "String",
-    "timestamp": "Int64",
     "datetime": "String",
+    "timestamp": "Int64",
     "open": "Float64",
     "high": "Float64",
     "low": "Float64",
     "close": "Float64",
-    "pre_close": "Float64",
+    "preclose": "Float64",
     "volume": "Float64",
     "amount": "Float64",
 }
@@ -56,13 +56,13 @@ def frames_to_daily_result(
         rows.append(
             {
                 "symbol": frame.symbol,
-                "timestamp": ts_ms,
                 "datetime": dt_iso,
+                "timestamp": ts_ms,
                 "open": frame.open,
                 "high": frame.high,
                 "low": frame.low,
                 "close": frame.close,
-                "pre_close": frame.pre_close,
+                "preclose": frame.preclose,
                 "volume": frame.volume,
                 "amount": frame.amount,
             }

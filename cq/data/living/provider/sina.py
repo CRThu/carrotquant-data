@@ -143,7 +143,7 @@ class SinaAShareProvider(_SinaBaseProvider[AShareSnapshotFrame]):
             high=safe_float(items[4]),
             low=safe_float(items[5]),
             close=price,
-            pre_close=safe_float(items[2]),
+            preclose=safe_float(items[2]),
             volume=safe_float(items[8]) / 100.0,
             amount=safe_float(items[9]),
             bids=bids,
@@ -174,7 +174,7 @@ class SinaIndexProvider(_SinaBaseProvider[AIndexSnapshotFrame]):
             high=safe_float(items[4]),
             low=safe_float(items[5]),
             close=price,
-            pre_close=safe_float(items[2]),
+            preclose=safe_float(items[2]),
             volume=volume_lots,
             amount=safe_float(items[9]),
         )

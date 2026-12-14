@@ -98,7 +98,7 @@ class DataReader:
         初始化 DataReader
 
         Args:
-            data_dir: 自定义数据存储根目录，未指定时使用全局 settings.data_dir 及 settings.mounts
+            data_dir: 自定义数据存储根目录，未指定时默认只扫描全局 settings.mounts
             mount_dirs: 显式只读挂载目录列表；传 None 且指定 data_dir 时为空列表
         """
         self.data_dir: Optional[Path] = Path(data_dir) if data_dir else None

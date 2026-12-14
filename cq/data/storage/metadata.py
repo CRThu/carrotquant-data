@@ -255,34 +255,37 @@ def refresh_metadata_from_storage(
     tz_name: Optional[str] = None,
     meta_mgr: Any = None,
     format_suffix: bool = True,
+    dir_name: Optional[str] = None,
     provider: Any = _UNSET,
     attrs: Any = _UNSET,
 ) -> Optional[Dict[str, Any]]:
     """巡检 Storage 实际落盘状态并原子化刷新 metadata.json；无数据时跳过写盘并返回 None。"""
     base = Path(base_dir)
-    total_rows = storage.get_total_rows(table_id)
+    # 物理目录键默认与 table_id 一致；外部表目录名与 table_id 解耦时通过 dir_name 显式指定
+    storage_key = dir_name if dir_name is not None else table_id
+    total_rows = storage.get_total_rows(storage_key)
     if meta_mgr is not None:
-        old_meta = meta_mgr.load(table_id, fmt)
+        old_meta = meta_mgr.load(storage_key, fmt)
     else:
-        old_meta = load_metadata(base, table_id, fmt, format_suffix=format_suffix)
+        old_meta = load_metadata(base, storage_key, fmt, format_suffix=format_suffix)
     if total_rows == 0 and not old_meta:
         return None
 
-    table_path = resolve_table_dir(base, table_id, fmt, format_suffix=format_suffix)
+    table_path = resolve_table_dir(base, storage_key, fmt, format_suffix=format_suffix)
     schema_dict = _extract_schema_dict(table_path, fmt, storage, old_meta or {}, df_hint, schema_dict_hint)
 
     is_flat = detect_table_layout(table_path, fmt, metadata=old_meta or {})[0] == "flat"
     layout = "flat" if is_flat else "hive"
     effective_partition = "none" if layout == "flat" else storage.partition
 
-    start_ts, end_ts = storage.get_global_time_range(table_id)
+    start_ts, end_ts = storage.get_global_time_range(storage_key)
     resolved_timezone = resolve_table_timezone(old_meta, explicit_tz=tz_name, table_id=table_id)
 
     updated_at_str = ts_to_iso(int(time.time() * 1000), display_tz=resolved_timezone)
 
     if category == "timeseries":
-        all_symbols = storage.get_all_symbols(table_id)
-        unique_tss = storage.get_unique_timestamps(table_id)
+        all_symbols = storage.get_all_symbols(storage_key)
+        unique_tss = storage.get_unique_timestamps(storage_key)
         stats: Dict[str, Any] = {
             "updated_at": updated_at_str,
             "start_timestamp": start_ts,
@@ -332,9 +335,9 @@ def refresh_metadata_from_storage(
     if resolved_attrs:
         metadata["attrs"] = resolved_attrs
     if meta_mgr is not None:
-        meta_mgr.save(table_id, fmt, metadata)
+        meta_mgr.save(storage_key, fmt, metadata)
     else:
-        save_metadata(base, table_id, fmt, metadata, format_suffix=format_suffix)
+        save_metadata(base, storage_key, fmt, metadata, format_suffix=format_suffix)
     return metadata
 
 

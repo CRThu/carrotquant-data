@@ -202,7 +202,7 @@ def test_ashare_snapshot_frame_to_dict():
         high=10.75,
         low=10.45,
         close=10.69,
-        pre_close=10.75,
+        preclose=10.75,
         volume=1250000.0,
         amount=13320000.0,
         bids=[(10.68, 500.0), (10.67, 300.0)],
@@ -228,7 +228,7 @@ def test_aindex_snapshot_frame_to_dict():
         high=3385.10,
         low=3370.00,
         close=3380.50,
-        pre_close=3372.00,
+        preclose=3372.00,
         volume=450000000.0,
         amount=620000000000.0,
     )

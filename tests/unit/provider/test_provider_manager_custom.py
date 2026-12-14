@@ -173,9 +173,9 @@ class MockCustomEventProvider(BaseProvider):
 
 def test_custom_event_provider_sync_and_read(tmp_path):
     """测试自定义事件 Provider 通过 sync() 调度流水线同步并完成切片查询"""
-    orig_dir = settings.data_dir
+    orig_dir = settings.config.storage.dir
     orig_mounts = list(settings.mounts)
-    settings.data_dir = str(tmp_path)
+    settings.config.storage.dir = str(tmp_path)
     settings.mounts = [str(tmp_path)]
 
     try:
@@ -205,6 +205,6 @@ def test_custom_event_provider_sync_and_read(tmp_path):
         assert df_single["symbol"][0] == "sh.600000"
         assert df_single["buy_amount"][0] == 12000000.0
     finally:
-        settings.data_dir = orig_dir
+        settings.config.storage.dir = orig_dir
         settings.mounts = orig_mounts
 

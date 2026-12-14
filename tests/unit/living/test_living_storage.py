@@ -50,7 +50,7 @@ def _make_stock_frame(symbol: str, price: float, ts: int, volume: float = 1000.0
         high=price + 0.2,
         low=price - 0.2,
         close=price,
-        pre_close=price - 0.05,
+        preclose=price - 0.05,
         volume=volume,
         amount=price * volume * 100.0,
         bids=[(price - 0.01, 100.0)],
@@ -69,7 +69,7 @@ def _make_index_frame(symbol: str, price: float, ts: int) -> AIndexSnapshotFrame
         high=price + 10.0,
         low=price - 8.0,
         close=price,
-        pre_close=price - 2.0,
+        preclose=price - 2.0,
         volume=100000.0,
         amount=500000000.0,
     )
@@ -356,24 +356,28 @@ async def test_scheduled_storage_fields_flat_and_events_monthly_parquet(tmp_path
     assert "board_code" in meta_reader.get_schema("ashare.concept")
 
     # 2. events (ashare.dragon_tiger, kind="events"): 月度 Hive 多日累积 + 同日幂等覆盖
+    from cq.data.living.utils import trade_date_close_ts
+
+    ts_26 = trade_date_close_ts("2026-11-26", "Asia/Shanghai")
+    ts_27 = trade_date_close_ts("2026-11-27", "Asia/Shanghai")
     ev_d1 = TableFetchResult(
-        columns=["trade_date", "symbol", "net_buy"],
+        columns=["symbol", "datetime", "timestamp", "net_buy"],
         rows=[
-            {"trade_date": "2026-11-26", "symbol": "sh.600000", "net_buy": 100.0},
-            {"trade_date": "2026-11-26", "symbol": "sz.000001", "net_buy": 200.0},
+            {"symbol": "sh.600000", "datetime": "2026-11-26T15:00:00.000+08:00", "timestamp": ts_26, "net_buy": 100.0},
+            {"symbol": "sz.000001", "datetime": "2026-11-26T15:00:00.000+08:00", "timestamp": ts_26, "net_buy": 200.0},
         ],
         source="eastmoney",
         trade_date="2026-11-26",
     )
     ev_d2 = TableFetchResult(
-        columns=["trade_date", "symbol", "net_buy"],
-        rows=[{"trade_date": "2026-11-27", "symbol": "sz.000001", "net_buy": 12345.0}],
+        columns=["symbol", "datetime", "timestamp", "net_buy"],
+        rows=[{"symbol": "sz.000001", "datetime": "2026-11-27T15:00:00.000+08:00", "timestamp": ts_27, "net_buy": 12345.0}],
         source="eastmoney",
         trade_date="2026-11-27",
     )
     ev_d1_retry = TableFetchResult(
-        columns=["trade_date", "symbol", "net_buy"],
-        rows=[{"trade_date": "2026-11-26", "symbol": "sh.600000", "net_buy": 999.0}],
+        columns=["symbol", "datetime", "timestamp", "net_buy"],
+        rows=[{"symbol": "sh.600000", "datetime": "2026-11-26T15:00:00.000+08:00", "timestamp": ts_26, "net_buy": 999.0}],
         source="eastmoney",
         trade_date="2026-11-26",
     )
@@ -382,13 +386,10 @@ async def test_scheduled_storage_fields_flat_and_events_monthly_parquet(tmp_path
     assert await persister.save_result("ashare.dragon_tiger", ev_d1_retry, kind="events") == 1
 
     assert (tmp_path / "ashare.dragon_tiger" / "year=2026" / "month=11" / "data.parquet").is_file()
-    from cq.data.living.utils import trade_date_close_ts
 
     ev_all = reader.read_events("ashare.dragon_tiger")
     assert len(ev_all) == 2
     assert "trade_date" not in ev_all.columns
-    ts_26 = trade_date_close_ts("2026-11-26", "Asia/Shanghai")
-    ts_27 = trade_date_close_ts("2026-11-27", "Asia/Shanghai")
     assert ev_all.filter(pl.col("timestamp") == ts_26)["symbol"].to_list() == ["sh.600000"]
     assert ev_all.filter(pl.col("timestamp") == ts_26)["net_buy"].to_list() == [999.0]
     assert ev_all.filter(pl.col("timestamp") == ts_27)["net_buy"].to_list() == [12345.0]
@@ -409,13 +410,22 @@ async def test_scheduled_storage_t0_null_schema_cross_month_and_heal_pending(tmp
     assert await persister.save_result("ashare.dragon_tiger", TableFetchResult(columns=[], rows=[], source="eastmoney")) == 0
 
     # T+0 当日 day1_change_rate~day10_change_rate 全 None，借助 schema 保持 Float64 而非 pl.Null
+    from cq.data.living.utils import trade_date_close_ts
+
+    lhb_std_schema = {
+        "symbol": "String",
+        "datetime": "String",
+        "timestamp": "Int64",
+        **{k: v for k, v in LHB_SCHEMA.items() if k not in ("symbol", "trade_date")},
+    }
     res_nov_t0 = TableFetchResult(
-        columns=list(LHB_SCHEMA.keys()),
+        columns=list(lhb_std_schema.keys()),
         rows=[
             {
                 "symbol": "sh.600000",
+                "datetime": "2026-11-30T15:00:00.000+08:00",
+                "timestamp": trade_date_close_ts("2026-11-30", "Asia/Shanghai"),
                 "stock_name": "浦发银行",
-                "trade_date": "2026-11-30",
                 "explain": "买一主买",
                 "close_price": 10.5,
                 "change_rate": 10.0,
@@ -437,21 +447,22 @@ async def test_scheduled_storage_t0_null_schema_cross_month_and_heal_pending(tmp
         ],
         source="eastmoney",
         trade_date="2026-11-30",
-        schema=LHB_SCHEMA,
+        schema=lhb_std_schema,
     )
     res_dec_t1 = TableFetchResult(
-        columns=list(LHB_SCHEMA.keys()),
+        columns=list(lhb_std_schema.keys()),
         rows=[
             {
                 **res_nov_t0.rows[0],
-                "trade_date": "2026-12-01",
+                "datetime": "2026-12-01T15:00:00.000+08:00",
+                "timestamp": trade_date_close_ts("2026-12-01", "Asia/Shanghai"),
                 "day1_change_rate": 3.5,
                 "day2_change_rate": -1.2,
             }
         ],
         source="eastmoney",
         trade_date="2026-12-01",
-        schema=LHB_SCHEMA,
+        schema=lhb_std_schema,
     )
     assert await persister.save_result("ashare.dragon_tiger", res_nov_t0) == 1
     assert await persister.save_result("ashare.dragon_tiger", res_dec_t1) == 1
@@ -460,31 +471,44 @@ async def test_scheduled_storage_t0_null_schema_cross_month_and_heal_pending(tmp
     assert meta["schema"]["day1_change_rate"] == "Float64"
     assert meta["schema"]["day10_change_rate"] == "Float64"
 
-    # 跨 2026-11 与 2026-12 联合读取不应报 SchemaError
+    # 跨 2026-11 与 2026-12 联合读取不应报 SchemaError，且核心键列置顶与离线一致
     df_cross = DataReader(data_dir=tmp_path).read_events("ashare.dragon_tiger")
     assert len(df_cross) == 2
+    assert df_cross.columns[:3] == ["symbol", "datetime", "timestamp"]
     assert df_cross["day1_change_rate"].to_list() == [None, 3.5]
 
-    # 多行自带不同 timestamp 且缺 datetime 时，应逐行正确转换而非全行沿用第 0 行
+    # 纯持久化契约守门：缺失 timestamp/datetime 或携带未清洗 trade_date 时必须显式抛 ValueError
     ts_a = int(datetime(2026, 11, 26, 15, 0, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
     ts_b = int(datetime(2026, 11, 27, 15, 0, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
-    multi_ts_res = TableFetchResult(
-        columns=["trade_date", "timestamp", "val"],
-        rows=[
-            {"trade_date": "2026-11-26", "timestamp": ts_a, "val": 1.0},
-            {"trade_date": "2026-11-27", "timestamp": ts_b, "val": 2.0},
-        ],
-        source="eastmoney",
-        trade_date="2026-11-27",
-    )
-    assert await persister.save_result("custom.ev.ts", multi_ts_res) == 2
-    df_ts = DataReader(data_dir=tmp_path).read_events("custom.ev.ts")
-    assert df_ts["datetime"].to_list() == [
-        "2026-11-26T15:00:00.000+08:00",
-        "2026-11-27T15:00:00.000+08:00",
-    ]
+    with pytest.raises(ValueError, match="pre-standardized"):
+        await persister.save_result(
+            "custom.ev.missing_dt",
+            TableFetchResult(
+                columns=["timestamp", "val"],
+                rows=[{"timestamp": ts_a, "val": 1.0}],
+                source="eastmoney",
+                trade_date="2026-11-26",
+            ),
+        )
+    with pytest.raises(ValueError, match="trade_date"):
+        await persister.save_result(
+            "custom.ev.raw_td",
+            TableFetchResult(
+                columns=["trade_date", "timestamp", "datetime", "val"],
+                rows=[
+                    {
+                        "trade_date": "2026-11-26",
+                        "timestamp": ts_a,
+                        "datetime": "2026-11-26T15:00:00.000+08:00",
+                        "val": 1.0,
+                    }
+                ],
+                source="eastmoney",
+                trade_date="2026-11-26",
+            ),
+        )
 
-    # 非法日期应显式抛 ValueError
+    # 非法或缺失时间列应显式抛 ValueError
     with pytest.raises(ValueError):
         await persister.save_result(
             "custom.ev.bad",
@@ -554,22 +578,6 @@ async def test_scheduled_storage_t0_null_schema_cross_month_and_heal_pending(tmp
     assert healed_field_meta["layout"] == "flat"
     assert "timestamp" not in healed_field_meta["schema"]
 
-    # trade_date 首行为 None 时自动回退到当前交易日而非生成字符串 "None" (events)
-    assert await persister.save_result(
-        "null.td.event",
-        TableFetchResult(
-            columns=["trade_date", "board_code", "symbol"],
-            rows=[{"trade_date": None, "board_code": "BK01", "symbol": "sh.600000"}],
-            source="eastmoney",
-            trade_date=None,
-        ),
-        kind="events",
-    ) == 1
-    df_null_td = DataReader(data_dir=tmp_path).read_events("null.td.event")
-    assert "trade_date" not in df_null_td.columns
-    assert df_null_td["timestamp"][0] > 0
-    assert df_null_td["datetime"][0] != "None"
-
     # 空根目录 .staging 不应误导 Hive 月度 events heal_pending；平铺 events .staging 正常自愈
     empty_root_staging = tmp_path / "orphan.event" / ".staging"
     empty_root_staging.mkdir(parents=True, exist_ok=True)
@@ -622,9 +630,10 @@ async def test_runtime_persistence_lifecycle_and_disabled_flag(tmp_path):
     )
 
     frame = _make_index_frame("sh.000001", 3350.0, ts_close)
+    ts_ev_27 = int(datetime(2026, 11, 27, 15, 0, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
     ev_res = TableFetchResult(
-        columns=["trade_date", "symbol", "net_buy"],
-        rows=[{"trade_date": "2026-11-27", "symbol": "sh.600000", "net_buy": 88.0}],
+        columns=["symbol", "datetime", "timestamp", "net_buy"],
+        rows=[{"symbol": "sh.600000", "datetime": "2026-11-27T15:00:00.000+08:00", "timestamp": ts_ev_27, "net_buy": 88.0}],
         source="eastmoney",
         trade_date="2026-11-27",
     )
@@ -815,9 +824,10 @@ async def test_scheduled_table_runner_retry_on_persist_failure(tmp_path):
     )
     fetch_calls = {"n": 0}
     today_str = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d")
+    ts_today = int(datetime.strptime(today_str, "%Y-%m-%d").replace(hour=15, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
     ev_res = TableFetchResult(
-        columns=["trade_date", "symbol", "net_buy"],
-        rows=[{"trade_date": today_str, "symbol": "sh.600000", "net_buy": 88.0}],
+        columns=["symbol", "datetime", "timestamp", "net_buy"],
+        rows=[{"symbol": "sh.600000", "datetime": f"{today_str}T15:00:00.000+08:00", "timestamp": ts_today, "net_buy": 88.0}],
         source="eastmoney",
         trade_date=today_str,
     )
@@ -1009,8 +1019,8 @@ async def test_scheduled_storage_has_events_trade_date_cross_utc_month(tmp_path:
     ts_cross = int(datetime(2026, 11, 30, 16, 30, 0, tzinfo=ZoneInfo(tz_la)).timestamp() * 1000)
     persister = ScheduledStorage(tmp_path, timezone=tz_la)
     res = TableFetchResult(
-        columns=["symbol", "timestamp", "val"],
-        rows=[{"symbol": "AAPL", "timestamp": ts_cross, "val": 1.0}],
+        columns=["symbol", "datetime", "timestamp", "val"],
+        rows=[{"symbol": "AAPL", "datetime": "2026-11-30T16:30:00.000-08:00", "timestamp": ts_cross, "val": 1.0}],
         source="stub",
         trade_date="2026-11-30",
     )

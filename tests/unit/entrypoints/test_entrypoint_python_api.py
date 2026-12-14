@@ -187,7 +187,7 @@ def test_configure_supports_kwargs_yaml_override_and_empty_guard(tmp_path):
     from cq.data.config.models import LogsConfig
 
     orig_mounts = list(python_api.settings.mounts)
-    orig_dir = python_api.settings.data_dir
+    orig_dir = python_api.settings.config.storage.dir
     orig_logs = python_api.settings.logs.model_copy(deep=True)
     try:
         # 1. 全空参数与非法 logs 类型显式报错
@@ -208,12 +208,10 @@ def test_configure_supports_kwargs_yaml_override_and_empty_guard(tmp_path):
         res = python_api.configure(
             root=tmp_path,
             mounts=["ext_data"],
-            data_dir="off",
             logs={"dir": "custom_logs", "level": "debug", "console": False, "file": True},
         )
         assert res is python_api.settings
         assert [Path(m) for m in python_api.settings.mounts] == [mount_dir]
-        assert Path(python_api.settings.data_dir) == tmp_path / "off"
         assert Path(python_api.settings.log_dir) == tmp_path / "custom_logs"
         assert python_api.settings.log_level == "DEBUG"
         assert python_api.settings.logs.console is False
@@ -231,8 +229,12 @@ def test_configure_supports_kwargs_yaml_override_and_empty_guard(tmp_path):
         assert python_api.settings.mounts == [str(mount_dir)]
         assert python_api.settings.log_level == "WARNING"
         assert python_api.settings.logs.file is False
+        # 显式传入 logs 时应立即激活全局日志管线，且 file=False 不建日志目录
+        import logging
+        assert logging.getLogger("cq.data").level == logging.WARNING
+        assert not (tmp_path / "logs2").exists()
     finally:
         python_api.settings.mounts = orig_mounts
-        python_api.settings.data_dir = orig_dir
+        python_api.settings.config.storage.dir = orig_dir
         python_api.settings.configure(logs=orig_logs)
     assert cq.data.register_table is python_api.register_table

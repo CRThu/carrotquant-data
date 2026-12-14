@@ -161,6 +161,7 @@ df_factor = cq.data.events.read(market="ashare", domain="adj_factor", symbols="s
 lf_lhb = cq.data.events.scan(market="ashare", domain="dragon_tiger", start_date="2024-01-01")
 
 # 2. 将稀疏事件表投影对齐到目标 (dates, symbols) 网格
+# 注意：同一 (day, symbol) 存在多条记录时（如龙虎榜多原因上榜），直接赋值保留最后一条；如需按日求和/聚合，请先用 events.scan() 聚合
 mat_factor = cq.data.events.matrix(
     fields="back_adj_factor",
     dates=mat.dates,
@@ -290,7 +291,7 @@ result = cq.data.write(
   - `mode` (`str`, 可选): 写入模式，默认 `"append"` (增量合并去重)。支持 `"append"` 与 `"overwrite"` (覆盖)。
   - `sort_keys` (`List[str]`, 可选): 事件表平铺模式下的自定义排序列。
   - `partition` (`str`, 可选): Parquet 分区策略 (`"year"`, `"month"`, `"auto"`)。
-  - `data_dir` (`str` 或 `Path`, 可选): 自定义存储根目录（默认使用 `settings.data_dir`）。
+  - `data_dir` (`str` 或 `Path`, 可选): 自定义存储根目录（默认使用 `settings.config.storage.dir`）。
   - `attrs` (`Dict[str, Any]`, 可选): 结构化数据集属性字典（如 `{"market": "us", "domain": "kline", "freq": "1d", "adj": "raw"}`），将持久化写入 `metadata.json["attrs"]`。若未指定且 `table_id` 已在 `ProviderManager` 注册，则自动继承其 `TableSpec.attrs`。
   - `tz` (`str`, 可选): 表级市场 IANA 时区（如 `"Asia/Shanghai"`、`"America/New_York"`、`"UTC"`）。**新建未注册的 `timeseries` / `events` 表必须显式传入 `tz`（缺失时严格抛 `ValueError`，禁止隐式回退 `"UTC"`）**；已有表追加或已注册表自动继承已有时区，`fields` 静态表默认 `"UTC"`。
 
@@ -565,10 +566,9 @@ cq.data.configure(
 
 - **参数说明 (Args)**:
   - `config_path` (`str` 或 `Path`, 可选): YAML 配置文件路径。
-  - `root` (`str` 或 `Path`, 可选): 相对路径基准根目录（自动归一化 `mounts`、`data_dir` 与 `logs.dir`）。
+  - `root` (`str` 或 `Path`, 可选): 相对路径基准根目录（自动归一化 `mounts`、`offline.storage.dir` 与 `logs.dir`）。
   - `mounts` (`Sequence[str | Path]`, 可选): 全局只读数据挂载根目录列表（传入时覆盖 YAML 中的 `mounts`）。
-  - `data_dir` (`str` 或 `Path`, 可选): 离线主存储写入根目录。
-  - `logs` (`LogsConfig` 或 `dict`, 可选): 日志配置对象或增量覆写字典（兼容 `dir`、`level`、`console`、`file`、`max_size_mb`、`buffered` 等 `LogsConfig` 全部字段）。
+  - `logs` (`LogsConfig` 或 `dict`, 可选): 日志配置对象或增量覆写字典（兼容 `dir`、`level`、`console`、`file`、`max_size_mb`、`buffered` 等 `LogsConfig` 全部字段）；显式传入时会立即激活全局日志管线。
 - **返回值 (Returns)**:
   - `Settings`: 更新后的全局 Settings 单例对象。
 
@@ -580,19 +580,20 @@ cq.data.configure(
 
 ```python
 # 1. 动态查看属性
-print(cq.data.settings.data_dir)
+print(cq.data.settings.mounts)
+print(cq.data.settings.config.storage.dir)
 print(cq.data.settings.log_level)
 
 # 2. 动态修改属性
-cq.data.settings.data_dir = "/path/to/my_data"
+cq.data.settings.config.storage.dir = "/path/to/my_data"
 cq.data.settings.log_level = "DEBUG"
 ```
 
 - **常用属性 (Attributes)**:
-  - `data_dir` (`str`): 本地持久化数据存储根目录 (默认 `"data/offline"`)。
+  - `mounts` (`list[str]`): 全局只读数据挂载根目录列表（只读查询侧唯一扫描范围）。
+  - `config.storage.dir` (`str`): 离线同步与写入存储根目录（默认 `"data/offline"`）。
   - `log_dir` (`str`): 日志存放目录 (默认 `"logs"`)。
   - `log_level` (`str`): 控制台与文件日志输出级别 (默认 `"INFO"`)。
-  - `mounts` (`list[str]`): 只读挂载的外部标准化数据根目录列表。
   - `plugins` (`list[str]`): 动态加载的外部 Provider 插件模块/文件路径列表。
   - `providers` (`dict[str, dict]`): 各数据源驱动连接、限流与重试参数配置字典。
 

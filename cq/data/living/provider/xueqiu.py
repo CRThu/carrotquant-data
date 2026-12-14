@@ -26,6 +26,27 @@ from cq.data.living.provider.registry import register_living_provider
 _XUEQIU_HOME_URL = "https://xueqiu.com"
 _XUEQIU_BATCH_URL = "https://stock.xueqiu.com/v5/stock/batch/quote.json"
 
+# 进程级共享游客 xq_a_token（仅缓存字符串，各实例独立维护 HTTP Session，避免高频重复打首页触发风控）
+_SHARED_TOKEN: Optional[str] = None
+_SHARED_TOKEN_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def reset_shared_token() -> None:
+    """清空进程级缓存的雪球游客 Token（主要用于测试隔离）。"""
+    global _SHARED_TOKEN
+    _SHARED_TOKEN = None
+
+
+def _get_shared_token_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _SHARED_TOKEN_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _SHARED_TOKEN_LOCKS[loop] = lock
+    return lock
+
 
 def to_xueqiu_symbol(symbol: str) -> str:
     """转换为雪球大写格式 (如 'SH600000')。"""
@@ -42,34 +63,41 @@ class _XueqiuBaseProvider(BaseAsyncHttpProvider[TFrame]):
     default_batch_size = 200
     default_max_concurrency = 2
     default_timeout_seconds = 3.0
+    retry_backoff_seconds = 0.2
 
     def __init__(self, config: Optional[ProviderConfig] = None, **kwargs):
         super().__init__(config=config, **kwargs)
         self._has_token: bool = False
-        self._token_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
-            weakref.WeakKeyDictionary()
-        )
-
-    def _get_token_lock(self) -> asyncio.Lock:
-        loop = asyncio.get_running_loop()
-        lock = self._token_locks.get(loop)
-        if lock is None:
-            lock = asyncio.Lock()
-            self._token_locks[loop] = lock
-        return lock
 
     async def _ensure_token(self, force_refresh: bool = False) -> None:
-        """加锁获取游客 Cookie (xq_a_token)，避免并发批请求重复刷新首页。"""
+        """加锁获取或复用进程级游客 Cookie (xq_a_token)，避免多实例/并发批请求重复打首页。"""
+        global _SHARED_TOKEN
         if self._has_token and not force_refresh:
             return
-        lock = self._get_token_lock()
+        lock = _get_shared_token_lock()
         async with lock:
             if self._has_token and not force_refresh:
                 return
             session = await self._ensure_session()
+            cookies = getattr(session, "cookies", None)
+            if not force_refresh and _SHARED_TOKEN and cookies is not None:
+                cookies.set("xq_a_token", _SHARED_TOKEN, domain=".xueqiu.com")
+                self._has_token = True
+                return
+
             resp = await session.get(_XUEQIU_HOME_URL, timeout=self.timeout_seconds)
             if resp.status_code >= 400:
                 raise RuntimeError(f"Xueqiu token init failed with HTTP {resp.status_code}")
+
+            if cookies is not None:
+                resp_cookies = getattr(resp, "cookies", None)
+                token = (
+                    (resp_cookies.get("xq_a_token") if resp_cookies is not None else None)
+                    or cookies.get("xq_a_token")
+                )
+                if not token:
+                    raise RuntimeError("Xueqiu token init returned HTTP 200 without xq_a_token cookie")
+                _SHARED_TOKEN = str(token)
             self._has_token = True
 
     async def _fetch_batch(self, batch_symbols: Sequence[str]) -> List[TFrame]:
@@ -82,8 +110,10 @@ class _XueqiuBaseProvider(BaseAsyncHttpProvider[TFrame]):
             params={"symbol": xq_symbols},
             timeout=self.timeout_seconds,
         )
-        # 若 token 过期导致 400/401/403，刷新一次后立即重试一次
+        # 若 token 过期或短时限流导致 400/401/403，短暂退避后刷新一次并重试
         if resp.status_code in (400, 401, 403):
+            if self.retry_backoff_seconds > 0:
+                await asyncio.sleep(self.retry_backoff_seconds)
             await self._ensure_token(force_refresh=True)
             resp = await session.get(
                 _XUEQIU_BATCH_URL,
@@ -152,7 +182,7 @@ class XueqiuAShareProvider(_XueqiuBaseProvider[AShareSnapshotFrame]):
             high=safe_float(quote.get("high")),
             low=safe_float(quote.get("low")),
             close=price,
-            pre_close=safe_float(quote.get("last_close")),
+            preclose=safe_float(quote.get("last_close")),
             volume=safe_float(quote.get("volume")) / 100.0,
             amount=safe_float(quote.get("amount")),
         )
@@ -180,7 +210,7 @@ class XueqiuIndexProvider(_XueqiuBaseProvider[AIndexSnapshotFrame]):
             high=safe_float(quote.get("high")),
             low=safe_float(quote.get("low")),
             close=price,
-            pre_close=safe_float(quote.get("last_close")),
+            preclose=safe_float(quote.get("last_close")),
             volume=safe_float(quote.get("volume")) / 100.0,
             amount=safe_float(quote.get("amount")),
         )

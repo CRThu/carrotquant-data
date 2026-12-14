@@ -890,12 +890,11 @@ def configure(
     *,
     root: Optional[Union[str, Path]] = None,
     mounts: Optional[Sequence[Union[str, Path]]] = None,
-    data_dir: Optional[Union[str, Path]] = None,
     logs: Optional[Any] = None,
 ):
     """
-    全局配置入口（与 cqdata.yaml 顶层结构 1:1 对齐：config_path / root / mounts / data_dir / logs）。
-    可以在 import cq.data 后在代码入口处显式调用。
+    全局配置入口（与 cqdata.yaml 顶层结构 1:1 对齐：config_path / root / mounts / logs）。
+    可以在 import cq.data 后在代码入口处显式调用；显式传入 logs 时立即激活全局日志管线。
 
     示例:
         import cq.data
@@ -909,7 +908,6 @@ def configure(
         config_path=config_path,
         root=root,
         mounts=mounts,
-        data_dir=data_dir,
         logs=logs,
     )
 

@@ -180,6 +180,8 @@ class TDXProvider(BaseProvider):
         tz = self.get_table_timezone(table_id)
         is_minute = freq in ("5m", "1m")
         if is_minute:
+            if "date" in df.columns:
+                df = df.drop("date")
             result = DataCleaner.standardize(
                 df, "datetime", time_fmt="%Y-%m-%d %H:%M",
                 source_tz=tz, display_tz=tz,
@@ -231,7 +233,7 @@ class TDXProvider(BaseProvider):
             df = df.with_columns(pl.lit(symbol).alias("symbol"))
             df = df.filter(
                 (pl.col("date") >= start_date) & (pl.col("date") <= end_date)
-            )
+            ).drop(["date", "time"])
             return DataCleaner.standardize(
                 df, "datetime", time_fmt="%Y-%m-%d %H:%M:%S",
                 source_tz=tz, display_tz=tz,

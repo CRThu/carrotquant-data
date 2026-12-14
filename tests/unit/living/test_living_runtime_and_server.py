@@ -68,7 +68,7 @@ def _make_stock_frame(symbol: str, price: float, ts: int = 1764034260000) -> ASh
         high=price + 0.1,
         low=price - 0.2,
         close=price,
-        pre_close=price - 0.05,
+        preclose=price - 0.05,
         volume=51510.0,
         amount=54986947.0,
         bids=[(price, 100.0)],
@@ -86,7 +86,7 @@ def _make_index_frame(symbol: str, price: float, ts: int = 1764034260000) -> AIn
         high=price + 10.0,
         low=price - 8.0,
         close=price,
-        pre_close=price - 2.0,
+        preclose=price - 2.0,
         volume=450000000.0,
         amount=620000000000.0,
     )
@@ -1104,7 +1104,7 @@ async def test_runtime_health_prepare_order_force_stop_and_ws_bool_interval(tmp_
                     high=3010.0,
                     low=2990.0,
                     close=3000.0,
-                    pre_close=2995.0,
+                    preclose=2995.0,
                     volume=100.0,
                     amount=1000.0,
                 )
@@ -1194,8 +1194,14 @@ async def test_runtime_health_prepare_order_force_stop_and_ws_bool_interval(tmp_
         source_factory=lambda s, _, **kw: _CountingEventSrc(s),
     )
     ev_runner._pending_save = TableFetchResult(
-        columns=["trade_date", "symbol"],
-        rows=[{"trade_date": "2026-11-26", "symbol": "sh.600000"}],
+        columns=["symbol", "datetime", "timestamp"],
+        rows=[
+            {
+                "symbol": "sh.600000",
+                "datetime": "2026-11-26T15:00:00.000+08:00",
+                "timestamp": int(datetime(2026, 11, 26, 15, 0, tzinfo=tz_sh).timestamp() * 1000),
+            }
+        ],
         source="eastmoney",
         trade_date="2026-11-26",
     )

@@ -21,7 +21,7 @@ for _k in _LOCAL_ENV_KEYS:
 _TEST_LOG_DIR = tempfile.mkdtemp(prefix="cqdata_test_logs_")
 atexit.register(lambda: shutil.rmtree(_TEST_LOG_DIR, ignore_errors=True))
 
-settings.data_dir = "data/offline"
+settings.config.storage.dir = "data/offline"
 settings.log_dir = _TEST_LOG_DIR
 settings.log_level = "INFO"
 settings.mounts = []
@@ -75,12 +75,12 @@ def temp_data_dir(tmp_path):
     """
     创建一个临时的存储根目录，并自动清理。
     """
-    original_root = settings.data_dir
+    original_root = settings.config.storage.dir
     original_mounts = list(settings.mounts)
-    settings.data_dir = str(tmp_path)
+    settings.config.storage.dir = str(tmp_path)
     settings.mounts = [str(tmp_path)]
     yield tmp_path
-    settings.data_dir = original_root
+    settings.config.storage.dir = original_root
     settings.mounts = original_mounts
 
 @pytest.fixture

@@ -101,7 +101,7 @@ async def test_daily_kline_source_and_timeseries_storage_read_matrix(tmp_path: P
             high=1510.0,
             low=1488.0,
             close=1500.0,
-            pre_close=1495.0,
+            preclose=1495.0,
             volume=12345.0,
             amount=185000000.0,
         ),
@@ -114,7 +114,7 @@ async def test_daily_kline_source_and_timeseries_storage_read_matrix(tmp_path: P
             high=0.0,
             low=0.0,
             close=0.0,
-            pre_close=0.0,
+            preclose=0.0,
             volume=0.0,
             amount=0.0,
         ),
@@ -125,7 +125,7 @@ async def test_daily_kline_source_and_timeseries_storage_read_matrix(tmp_path: P
     assert len(res.rows) == 1
     assert res.rows[0]["symbol"] == "sh.600519"
     assert res.rows[0]["close"] == pytest.approx(1500.0)
-    assert res.rows[0]["pre_close"] == pytest.approx(1495.0)
+    assert res.rows[0]["preclose"] == pytest.approx(1495.0)
 
     storage = ScheduledStorage(tmp_path)
     written = await storage.save_result("ashare.kline.1d", res, kind="timeseries", tz_name="Asia/Shanghai")
@@ -140,12 +140,12 @@ async def test_daily_kline_source_and_timeseries_storage_read_matrix(tmp_path: P
     mat = reader.read_matrix(
         table_id="ashare.kline.1d",
         format="parquet",
-        fields=["close", "pre_close"],
+        fields=["close", "preclose"],
         symbols=["sh.600519"],
     )
     assert mat.symbols == ["sh.600519"]
     assert mat["close"][0, 0] == pytest.approx(1500.0)
-    assert mat["pre_close"][0, 0] == pytest.approx(1495.0)
+    assert mat["preclose"][0, 0] == pytest.approx(1495.0)
 
 
 @pytest.mark.asyncio
@@ -215,7 +215,7 @@ async def test_sina_daily_kline_source_and_living_yaml_valid(tmp_path: Path) -> 
         high=10.6,
         low=10.1,
         close=10.5,
-        pre_close=10.3,
+        preclose=10.3,
         volume=50000.0,
         amount=52000000.0,
     )
@@ -280,11 +280,11 @@ async def test_frames_to_daily_result_filters_invalid_and_stale_frames() -> None
             high=10.6,
             low=10.1,
             close=10.5,
-            pre_close=10.3,
+            preclose=10.3,
             volume=100.0,
             amount=1000.0,
         ),
-        # close <= 0 应被过滤（即使 pre_close > 0）
+        # close <= 0 应被过滤（即使 preclose > 0）
         AShareSnapshotFrame(
             symbol="sz.000001",
             timestamp=ts_dec01,
@@ -294,7 +294,7 @@ async def test_frames_to_daily_result_filters_invalid_and_stale_frames() -> None
             high=0.0,
             low=0.0,
             close=0.0,
-            pre_close=11.0,
+            preclose=11.0,
             volume=0.0,
             amount=0.0,
         ),
@@ -308,7 +308,7 @@ async def test_frames_to_daily_result_filters_invalid_and_stale_frames() -> None
             high=201.0,
             low=197.0,
             close=200.0,
-            pre_close=199.0,
+            preclose=199.0,
             volume=100.0,
             amount=20000.0,
         ),
@@ -364,7 +364,7 @@ async def test_scheduled_storage_timeseries_heal_pending(tmp_path: Path) -> None
             "high": [10.5, 10.6],
             "low": [9.9, 10.0],
             "close": [10.2, 10.4],
-            "pre_close": [10.0, 10.0],
+            "preclose": [10.0, 10.0],
             "volume": [100.0, 200.0],
             "amount": [1000.0, 2000.0],
         }
@@ -401,7 +401,7 @@ async def test_eastmoney_daily_kline_source_fetch_end_to_end():
         high=1510.0,
         low=1485.0,
         close=1500.0,
-        pre_close=1495.0,
+        preclose=1495.0,
         volume=10000.0,
         amount=15000000.0,
     )

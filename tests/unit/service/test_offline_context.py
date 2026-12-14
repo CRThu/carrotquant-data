@@ -57,12 +57,12 @@ offline:
         encoding="utf-8",
     )
 
-    prev_global_dir = settings.data_dir
+    prev_global_dir = settings.config.storage.dir
     ctx = OfflineContext(cfg_file)
     assert ctx.data_dir == main_dir
     assert ctx.mount_dirs == [mount_dir]
     # 不污染全局 settings
-    assert settings.data_dir == prev_global_dir
+    assert settings.config.storage.dir == prev_global_dir
 
     # 在上下文目录写入 fields 表并读取
     df_fields = pl.DataFrame({"symbol": ["sh.600000"], "name": ["浦发银行"]})

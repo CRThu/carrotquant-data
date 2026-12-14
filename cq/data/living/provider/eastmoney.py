@@ -308,7 +308,7 @@ class EastMoneyAShareProvider(_EastMoneyBaseProvider[AShareSnapshotFrame]):
             high=safe_float(item.get("f15")),
             low=safe_float(item.get("f16")),
             close=price,
-            pre_close=safe_float(item.get("f18")),
+            preclose=safe_float(item.get("f18")),
             volume=safe_float(item.get("f5")),
             amount=safe_float(item.get("f6")),
             bids=bids,
@@ -343,7 +343,7 @@ class EastMoneyIndexProvider(_EastMoneyBaseProvider[AIndexSnapshotFrame]):
             high=safe_float(item.get("f15")),
             low=safe_float(item.get("f16")),
             close=price,
-            pre_close=safe_float(item.get("f18")),
+            preclose=safe_float(item.get("f18")),
             volume=safe_float(item.get("f5")),
             amount=safe_float(item.get("f6")),
         )

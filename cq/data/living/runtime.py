@@ -394,7 +394,7 @@ class LivingRuntime:
     ) -> None:
         self.config = config
         resolved_storage_enabled = config.storage.enabled if storage_enabled is None else storage_enabled
-        resolved_storage_dir = storage_dir or config.storage.dir or settings.data_dir
+        resolved_storage_dir = storage_dir or config.storage.dir or settings.config.storage.dir
 
         self.context = LivingContext(
             config,

@@ -23,7 +23,7 @@ class AShareSnapshotFrame:
     high: float               # 今日最高价
     low: float                # 今日最低价
     close: float              # 当前最新价 (与 price 一致)
-    pre_close: float          # 昨收盘价
+    preclose: float           # 昨收盘价
     volume: float             # 今日累计成交量 (手)
     amount: float             # 今日累计成交额 (元)
     bids: List[Tuple[float, float]] = field(default_factory=list)  # 买一至买五 [(price, volume), ...]
@@ -42,7 +42,7 @@ class AShareSnapshotFrame:
             "high": self.high,
             "low": self.low,
             "close": self.close,
-            "pre_close": self.pre_close,
+            "preclose": self.preclose,
             "volume": self.volume,
             "amount": self.amount,
             "bid1": b[0][0] if len(b) > 0 else 0.0,
@@ -82,7 +82,7 @@ class AIndexSnapshotFrame:
     high: float               # 今日最高点位
     low: float                # 今日最低点位
     close: float              # 当前最新点位 (与 price 一致)
-    pre_close: float          # 昨收盘点位
+    preclose: float           # 昨收盘点位
     volume: float             # 今日累计成交量 (手)
     amount: float             # 今日累计成交额 (元)
 
@@ -97,7 +97,7 @@ class AIndexSnapshotFrame:
             "high": self.high,
             "low": self.low,
             "close": self.close,
-            "pre_close": self.pre_close,
+            "preclose": self.preclose,
             "volume": self.volume,
             "amount": self.amount,
         }

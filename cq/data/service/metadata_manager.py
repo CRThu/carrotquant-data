@@ -72,13 +72,13 @@ def generate_metadata(
         else str(provider).strip()
     )
     _, partition = detect_table_layout(target_dir, fmt)
-    has_suffix = target_dir.name == f"{resolved_tid}.{fmt}"
+    # 物理目录名与 table_id 完全解耦：通过 format_suffix=False + dir_name=target_dir.name 精确定位目标目录
     storage = StorageFactory.get_storage(
         storage_format=fmt,
         data_dir=str(target_dir.parent),
         category=resolved_category,
         partition=partition if fmt == "parquet" and partition in ("day", "month", "year") else "year",
-        format_suffix=has_suffix,
+        format_suffix=False,
     )
     resolved_attrs: Any = _UNSET
     spec = ProviderManager.get_table_spec(resolved_tid)
@@ -88,7 +88,7 @@ def generate_metadata(
         if spec is not None and spec.attrs:
             resolved_attrs = dict(spec.attrs)
 
-    existing_meta = load_metadata(target_dir.parent, resolved_tid, fmt, format_suffix=has_suffix)
+    existing_meta = load_metadata(target_dir.parent, target_dir.name, fmt, format_suffix=False)
     resolved_tz = resolve_write_timezone(
         resolved_tid,
         resolved_category,
@@ -104,7 +104,8 @@ def generate_metadata(
         storage,
         category=resolved_category,
         tz_name=resolved_tz,
-        format_suffix=has_suffix,
+        format_suffix=False,
+        dir_name=target_dir.name,
         provider=resolved_provider,
         attrs=resolved_attrs,
     )
@@ -117,7 +118,7 @@ class MetadataManager:
     """元数据 IO 与生成管理类，负责 metadata.json 的读取、生成与原子化保存 (包含 version: 1 版本控制)"""
 
     def __init__(self, data_dir: str = None):
-        target_dir = data_dir or settings.data_dir
+        target_dir = data_dir or settings.config.storage.dir
         self.data_dir = Path(target_dir)
 
     def _get_metadata_path(self, table_id: str, format: str) -> Path:

@@ -16,8 +16,15 @@ from cq.data.provider.em_primitives import (
 )
 
 
+class _EastMoneyEventBase(EastMoneyScheduledBase):
+    """东财 A 股事件表基类：默认 Asia/Shanghai 时区并在出口统一清洗 trade_date 为双时间轴。"""
+
+    default_timezone = "Asia/Shanghai"
+    _standardize_trade_date = True
+
+
 @register_event_source("eastmoney", "ashare.dragon_tiger", market="ashare", domain="dragon_tiger")
-class EastMoneyDragonTigerSource(EastMoneyScheduledBase):
+class EastMoneyDragonTigerSource(_EastMoneyEventBase):
     """东财龙虎榜每日明细采集源。"""
 
     _table_schema = LHB_SCHEMA
@@ -27,7 +34,7 @@ class EastMoneyDragonTigerSource(EastMoneyScheduledBase):
 
 
 @register_event_source("eastmoney", "ashare.inst_trade", market="ashare", domain="inst_trade")
-class EastMoneyInstTradeSource(EastMoneyScheduledBase):
+class EastMoneyInstTradeSource(_EastMoneyEventBase):
     """东财机构买卖每日统计采集源。"""
 
     _table_schema = INST_SCHEMA
@@ -37,7 +44,7 @@ class EastMoneyInstTradeSource(EastMoneyScheduledBase):
 
 
 @register_event_source("eastmoney", "ashare.xdxr", market="ashare", domain="xdxr")
-class EastMoneyXdxrSource(EastMoneyScheduledBase):
+class EastMoneyXdxrSource(_EastMoneyEventBase):
     """东财分红送转/除权除息每日明细采集源（RPT_SHAREBONUS_DET）。"""
 
     _table_schema = XDXR_SCHEMA

@@ -12,7 +12,7 @@ client = TestClient(app)
 
 def test_list_boards_and_api_endpoint(tmp_path, monkeypatch):
     """测试 python_api.list_boards 以及 REST API GET /tables/{table_id}/boards 极速列表端点"""
-    monkeypatch.setattr(settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(settings.config.storage, "dir", str(tmp_path))
     monkeypatch.setattr(settings, "mounts", [str(tmp_path)])
     
     table_id = "ashare.concept.eastmoney"
@@ -74,7 +74,7 @@ def test_list_boards_and_api_endpoint(tmp_path, monkeypatch):
 
 def test_list_boards_industry(tmp_path, monkeypatch):
     """测试行业板块 (ashare.industry.eastmoney) 同样无缝通用支持"""
-    monkeypatch.setattr(settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(settings.config.storage, "dir", str(tmp_path))
     monkeypatch.setattr(settings, "mounts", [str(tmp_path)])
     
     table_id = "ashare.industry.eastmoney"

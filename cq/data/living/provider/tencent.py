@@ -125,7 +125,7 @@ class TencentAShareProvider(_TencentBaseProvider[AShareSnapshotFrame]):
     def _parse_parts(self, symbol: str, parts: List[str]) -> Optional[AShareSnapshotFrame]:
         _, code = symbol.split(".", 1)
         price = safe_float(parts[3])
-        pre_close = safe_float(parts[4])
+        preclose = safe_float(parts[4])
         open_px = safe_float(parts[5])
         high_px = safe_float(parts[33])
         low_px = safe_float(parts[34])
@@ -161,7 +161,7 @@ class TencentAShareProvider(_TencentBaseProvider[AShareSnapshotFrame]):
             high=high_px,
             low=low_px,
             close=price,
-            pre_close=pre_close,
+            preclose=preclose,
             volume=volume_lots,
             amount=amount,
             bids=bids,
@@ -190,7 +190,7 @@ class TencentIndexProvider(_TencentBaseProvider[AIndexSnapshotFrame]):
             high=safe_float(parts[33]),
             low=safe_float(parts[34]),
             close=price,
-            pre_close=safe_float(parts[4]),
+            preclose=safe_float(parts[4]),
             volume=safe_float(parts[6]),
             amount=self._parse_amount(parts),
         )

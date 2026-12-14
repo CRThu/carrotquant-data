@@ -345,7 +345,7 @@ class TimeseriesConfig(_ScheduledTableConfig):
 class StorageConfig(BaseModel):
     """Living 实时数据持久化落盘配置"""
     enabled: bool = Field(default=True, description="是否启用实时流数据持久化落盘")
-    dir: Optional[str] = Field(default=None, description="数据持久化根目录 (None 时沿用全局 settings.data_dir)")
+    dir: Optional[str] = Field(default=None, description="数据持久化根目录 (None 时沿用全局 offline.storage.dir)")
 
     @field_validator("dir")
     @classmethod

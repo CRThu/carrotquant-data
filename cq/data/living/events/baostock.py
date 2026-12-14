@@ -31,6 +31,7 @@ class BaostockAdjFactorSource(BaseTableSource):
     """
 
     name = "baostock"
+    default_timezone = "Asia/Shanghai"
 
     def __init__(self, config: Any = None, *, bs_module: Any = None, **kwargs: Any) -> None:
         super().__init__(config, **kwargs)
@@ -97,12 +98,18 @@ class BaostockAdjFactorSource(BaseTableSource):
 
     async def fetch(self, table: str, trade_date: str) -> TableFetchResult:
         rows, empty_is_valid = await asyncio.to_thread(self._fetch_sync, table, trade_date)
+        cols, std_rows, std_schema = self._standardize_event_rows(
+            list(ADJ_FACTOR_COLUMNS),
+            rows,
+            dict(ADJ_FACTOR_SCHEMA),
+            fallback_trade_date=trade_date,
+        )
         return TableFetchResult(
-            columns=list(ADJ_FACTOR_COLUMNS),
-            rows=rows,
+            columns=cols,
+            rows=std_rows,
             source=self.name,
             trade_date=trade_date,
-            schema=dict(ADJ_FACTOR_SCHEMA),
+            schema=std_schema,
             empty_is_valid=empty_is_valid,
             overwrite=True,
         )

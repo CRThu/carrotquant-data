@@ -7,6 +7,7 @@ import time
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Protocol, Tuple
 
+import polars as pl
 from cq.data.logger import get_logger
 
 logger = get_logger(__name__)
@@ -15,6 +16,8 @@ from cq.data.living.cache import SnapshotCache
 from cq.data.living.config.models import SourceItemConfig
 from cq.data.living.limiter import RateLimiterRegistry
 from cq.data.living.model import TableFetchResult
+from cq.data.provider.data_cleaner import DataCleaner
+from cq.data.storage.metadata import parse_polars_schema
 
 if TYPE_CHECKING:
     from cq.data.living.context import LivingContext
@@ -38,6 +41,7 @@ class BaseTableSource(ABC):
 
     name: str = ""
     default_timezone: Optional[str] = None
+    close_shift_hours: int = 15
 
     def __init__(
         self,
@@ -107,6 +111,67 @@ class BaseTableSource(ABC):
         self._progress = None
         self._last_progress_log_mono = 0.0
 
+    def _standardize_event_rows(
+        self,
+        columns: List[str],
+        rows: List[Dict[str, Any]],
+        schema: Optional[Dict[str, str]],
+        *,
+        fallback_trade_date: str,
+    ) -> Tuple[List[str], List[Dict[str, Any]], Dict[str, str]]:
+        """
+        将采集源产出的原始事件行（含 trade_date）统一经由 DataCleaner 清洗为标准双时间轴。
+        输出严格移除 trade_date，置顶 [symbol, datetime, timestamp]，并按 close_shift_hours 对齐收盘时刻。
+        """
+        tz_name = self.timezone
+        schema_overrides = parse_polars_schema(schema) if schema else None
+        if not rows:
+            out_cols = [c for c in columns if c != "trade_date"]
+            for col in ("timestamp", "datetime", "symbol"):
+                if col in out_cols:
+                    out_cols.remove(col)
+                if col in ("timestamp", "datetime") or col in columns:
+                    out_cols.insert(0, col)
+            out_schema: Dict[str, str] = {}
+            for col in out_cols:
+                if col == "timestamp":
+                    out_schema[col] = "Int64"
+                elif col == "datetime":
+                    out_schema[col] = "String"
+                elif schema and col in schema:
+                    out_schema[col] = schema[col]
+            return out_cols, [], out_schema
+
+        fb_td = (fallback_trade_date or "").strip()[:10]
+        df = pl.DataFrame(rows, schema_overrides=schema_overrides, infer_schema_length=None)
+        if "trade_date" not in df.columns:
+            df = df.with_columns(pl.lit(fb_td, dtype=pl.String).alias("trade_date"))
+        else:
+            cleaned_td = pl.col("trade_date").cast(pl.String).str.strip_chars()
+            df = df.with_columns(
+                pl.when(cleaned_td == "")
+                .then(None)
+                .otherwise(cleaned_td)
+                .fill_null(fb_td)
+                .str.slice(0, 10)
+                .alias("trade_date")
+            )
+        try:
+            df = DataCleaner.standardize(
+                df,
+                "trade_date",
+                time_fmt="%Y-%m-%d",
+                source_tz=tz_name,
+                display_tz=tz_name,
+                time_shift_hours=self.close_shift_hours,
+            )
+        except (pl.exceptions.InvalidOperationError, pl.exceptions.ComputeError) as exc:
+            raise ValueError(f"Invalid trade_date in source '{self.name}': {exc}") from exc
+
+        out_cols = list(df.columns)
+        out_schema = {col: str(dtype) for col, dtype in df.schema.items()}
+        return out_cols, df.to_dicts(), out_schema
+
     @abstractmethod
     async def fetch(self, table: str, trade_date: str) -> TableFetchResult:
         """拉取指定表在 ``trade_date``（YYYY-MM-DD）的数据。"""
@@ -122,6 +187,7 @@ class EastMoneyScheduledBase(BaseTableSource):
     name = "eastmoney"
     _table_schema: Optional[Dict[str, str]] = None
     _empty_is_valid: bool = False
+    _standardize_trade_date: bool = False
 
     def _fetch_sync(self, trade_date: str) -> Tuple[List[str], List[Dict[str, Any]]]:
         raise NotImplementedError
@@ -135,11 +201,16 @@ class EastMoneyScheduledBase(BaseTableSource):
         )
         async with limiter.slot():
             cols, rows = await asyncio.to_thread(self._fetch_sync, trade_date)
+        schema = dict(self._table_schema) if self._table_schema else None
+        if self._standardize_trade_date:
+            cols, rows, schema = self._standardize_event_rows(
+                cols, rows, schema, fallback_trade_date=trade_date
+            )
         return TableFetchResult(
             columns=cols,
             rows=rows,
             source=self.name,
             trade_date=trade_date,
-            schema=dict(self._table_schema) if self._table_schema else None,
+            schema=schema,
             empty_is_valid=self._empty_is_valid,
         )

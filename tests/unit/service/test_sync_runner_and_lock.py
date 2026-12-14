@@ -134,7 +134,7 @@ def test_table_lock_blank_key_and_submit_failure_cleanup(tmp_path):
     runner = SyncRunner(max_workers=1)
     assert sync_tracker.try_start_task(TDX_DOWNLOAD_TASK_ID) is True
     with TableWriteLock(tmp_path, TDX_DOWNLOAD_TASK_ID, blocking=False):
-        with patch("cq.data.service.sync_runner.settings.data_dir", str(tmp_path)):
+        with patch("cq.data.service.sync_runner.settings.config.storage.dir", str(tmp_path)):
             runner.run_tdx_download_task(vipdoc_dir=str(tmp_path))
     assert sync_tracker.get_all_statuses()[TDX_DOWNLOAD_TASK_ID]["status"] == "failed"
 

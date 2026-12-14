@@ -3,7 +3,7 @@ cq/data/config/settings.py
 
 全局配置管理模块。
 统一由 CQDATA_CONFIG / configure(config_path) 加载统一 YAML 配置中的 offline 段，
-并保留 data_dir / log_dir / log_level 等高频属性透传。
+并保留 mounts / log_dir / log_level 等高频属性透传。
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from dotenv import load_dotenv
 
 from cq.data.config.loader import load_yaml_with_env, rebase_path
 from cq.data.config.models import GlobalConfig, LogsConfig, OfflineConfig
-from cq.data.logger import get_logger
+from cq.data.logger import configure_logging, get_logger
 
 logger = get_logger(__name__)
 
@@ -65,7 +65,6 @@ class Settings:
 
     def _sync_attrs_from_config(self) -> None:
         """将 GlobalConfig 与 OfflineConfig 核心字段同步为实例属性。"""
-        self.data_dir: str = self._config.storage.dir
         self.plugins: List[str] = list(self._config.plugins)
         self.mounts: List[str] = list(self._global.mounts)
 
@@ -141,13 +140,12 @@ class Settings:
         *,
         root: Optional[Union[str, Path]] = None,
         mounts: Optional[Sequence[Union[str, Path]]] = None,
-        data_dir: Optional[Union[str, Path]] = None,
         logs: Optional[Union[LogsConfig, Dict[str, Any]]] = None,
     ) -> "Settings":
-        """从 YAML 配置文件和/或顶层配置参数（root/mounts/data_dir/logs）更新全局配置。"""
-        if config_path is None and root is None and mounts is None and data_dir is None and logs is None:
+        """从 YAML 配置文件和/或顶层配置参数（root/mounts/logs）更新全局配置。"""
+        if config_path is None and root is None and mounts is None and logs is None:
             raise ValueError(
-                "Must provide config_path or at least one option (root, mounts, data_dir, logs)."
+                "Must provide config_path or at least one option (root, mounts, logs)."
             )
         if config_path is not None:
             self.load_from_file(config_path)
@@ -165,9 +163,6 @@ class Settings:
         if mounts is not None:
             self.mounts = [str(m) for m in mounts]
             self._global.mounts = list(self.mounts)
-        if data_dir is not None:
-            self.data_dir = str(data_dir)
-            self._config.storage.dir = self.data_dir
         if root is not None:
             cleaned_root = str(root).strip() or "."
             self._global.root = cleaned_root
@@ -175,11 +170,16 @@ class Settings:
             if cleaned_root != ".":
                 self.mounts = [rebase_path(m, cleaned_root) or m for m in self.mounts]
                 self._global.mounts = list(self.mounts)
-                self.data_dir = rebase_path(self.data_dir, cleaned_root, "data/offline") or self.data_dir
-                self._config.storage.dir = self.data_dir
+                self._config.storage.dir = (
+                    rebase_path(self._config.storage.dir, cleaned_root, "data/offline")
+                    or self._config.storage.dir
+                )
                 rebased_log_dir = rebase_path(self._global.logs.dir, cleaned_root, "logs") or self._global.logs.dir
                 self._global.logs.dir = rebased_log_dir
                 self._config.logs.dir = rebased_log_dir
+        if logs is not None:
+            # 仅在用户显式传入 logs 参数时立即应用日志管线，保持默认 import / YAML 加载零副作用
+            configure_logging(service="offline", logs=self._global.logs)
         return self
 
 

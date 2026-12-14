@@ -226,3 +226,32 @@ class TestMetadataManagerGenerate:
         )
         with pytest.raises(ValueError, match="数据文件为空"):
             MetadataManager.generate(empty_pq_dir, category="fields", table_id="t.empty_pq")
+
+    def test_generate_decoupled_dir_name_from_table_id(self, tmp_path):
+        """物理目录名与 table_id 彻底解耦：任意目录名均应正确生成 metadata.json 并可挂载读取"""
+        import polars as pl
+        from cq.data.service.reader import DataReader
+
+        table_dir = tmp_path / "my_external_btc_folder"
+        table_dir.mkdir()
+        pl.DataFrame({
+            "timestamp": [1704067200000, 1704153600000],
+            "datetime": ["2024-01-01T00:00:00.000+00:00", "2024-01-02T00:00:00.000+00:00"],
+            "symbol": ["BTCUSDT", "BTCUSDT"],
+            "close": [42000.0, 44000.0],
+        }).write_parquet(table_dir / "data.parquet")
+
+        meta = MetadataManager.generate(
+            table_dir,
+            category="timeseries",
+            table_id="crypto.kline.1d.raw.binance",
+            attrs={"market": "crypto", "domain": "kline", "freq": "1d", "adj": "raw"},
+            timezone="UTC",
+        )
+        assert meta["table_id"] == "crypto.kline.1d.raw.binance"
+        assert meta["statistics"]["total_rows"] == 2
+        assert (table_dir / "metadata.json").is_file()
+
+        df = DataReader(data_dir=str(tmp_path)).read_series("crypto.kline.1d.raw.binance")
+        assert len(df) == 2
+        assert df["close"].to_list() == [42000.0, 44000.0]

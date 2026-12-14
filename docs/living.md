@@ -61,7 +61,7 @@ living:
     dir: "logs"
     level: "INFO"
 
-  # 数据持久化落盘配置 (默认落盘至 data/living；设为 null 则沿用全局 settings.data_dir)
+  # 数据持久化落盘配置 (默认落盘至 data/living；设为 null 则沿用全局 offline.storage.dir)
   storage:
     enabled: true
     dir: "data/living"
@@ -222,7 +222,7 @@ living:
 | `living.server.token` | `string \| null` | `null` | 可选握手鉴权令牌（支持 `Authorization: Bearer <token>` 或 `?token=<token>`）。 |
 | `living.logs` | `LogsConfig` | 继承顶层 `logs` | 统一日志落盘配置（`dir` 默认 `"logs"`，`level` 默认 `"INFO"`，支持 `console`/`file`/`max_size_mb`/`rotate_daily`/`compress`/`retention_days`）。 |
 | `living.storage.enabled` | `bool` | `true` | 是否启用实时流与定时表的 Parquet 持久化落盘。 |
-| `living.storage.dir` | `string \| null` | `null` | 数据持久化根目录（`null` 时沿用 `settings.data_dir`；`config/cqdata.yaml` 默认显式设为 `"data/living"`）。 |
+| `living.storage.dir` | `string \| null` | `null` | 数据持久化根目录（`null` 时沿用 `offline.storage.dir`；`config/cqdata.yaml` 默认显式设为 `"data/living"`）。 |
 | `living.calendars` | `dict` | `{"cn_stock": ...}` | 市场交易日历定义库（统筹交易日历与交易时段）。 |
 | `calendars.<key>.file` | `string` | `"data/living/trade_calendar.json"` | 本地日历持久化文件路径（纯文件名自动解析至 `storage.dir` 下）。 |
 | `calendars.<key>.update_at` | `string \| null` | `"08:30"` | 每日定时刷新时间（`HH:MM`）；设为 `null` 关闭自动更新。 |
@@ -310,7 +310,7 @@ sources:
 | `symbol` | `string` | 标的代码（如 `sh.600000`） |
 | `datetime` | `string` | ISO8601 带时区偏移字符串（如 `2026-11-24T09:31:00.000+08:00`，仅供展示/调试） |
 | `timestamp`| `int64`  | UTC-0 毫秒时间戳（唯一计算/索引/过滤主键） |
-| `price`, `open`, `high`, `low`, `close`, `pre_close` | `float64` | 最新价与基准量价 |
+| `price`, `open`, `high`, `low`, `close`, `preclose` | `float64` | 最新价与基准量价 |
 | `volume`, `amount` | `float64` | 今日累计成交量（手）与成交额（元） |
 | `bid1` ~ `bid5`, `bid_vol1` ~ `bid_vol5` | `float64` | 买一至买五档位价格与量 |
 | `ask1` ~ `ask5`, `ask_vol1` ~ `ask_vol5` | `float64` | 卖一至卖五档位价格与量 |
@@ -322,7 +322,7 @@ sources:
 | :--- | :--- | :--- |
 | `symbol` | `string` | 指数代码（如 `sh.000001` 上证指数） |
 | `datetime`, `timestamp` | `string` / `int64` | 时间维度字段（`timestamp` 为唯一主键，`datetime` 仅供展示/调试） |
-| `price`, `open`, `high`, `low`, `close`, `pre_close` | `float64` | 指数最新点位与开高低收基准 |
+| `price`, `open`, `high`, `low`, `close`, `preclose` | `float64` | 指数最新点位与开高低收基准 |
 | `volume`, `amount` | `float64` | 全市场成分股汇总成交量（手）与成交额（元） |
 
 ---
@@ -503,7 +503,7 @@ data/living/
   "count": 1,
   "columns": [
     "symbol", "datetime", "timestamp",
-    "price", "open", "high", "low", "close", "pre_close", "volume", "amount"
+    "price", "open", "high", "low", "close", "preclose", "volume", "amount"
   ],
   "data": [
     ["sh.000001", "2026-11-24T09:31:00.000+08:00", 1764034260000, 3380.50, 3375.20, 3385.10, 3370.00, 3380.50, 3372.00, 450000000.0, 620000000000.0]

@@ -14,7 +14,7 @@ def test_settings_default_fallback(monkeypatch):
     """测试无任何配置或环境变量时全自动回退至默认 'data/offline' 与 'logs'"""
     monkeypatch.delenv("CQDATA_CONFIG", raising=False)
     s = Settings()
-    assert s.data_dir == "data/offline"
+    assert s.config.storage.dir == "data/offline"
     assert s.log_dir == "logs"
     assert s.log_level == "INFO"
     assert s.mounts == []
@@ -48,7 +48,7 @@ offline:
     monkeypatch.setenv("TEST_EM_PROXY", "http://127.0.0.1:7890")
     s = Settings()
 
-    assert Path(s.data_dir) == root_dir / "data/offline"
+    assert Path(s.config.storage.dir) == root_dir / "data/offline"
     assert Path(s.log_dir) == root_dir / "logs"
     assert s.log_level == "DEBUG"
     assert [Path(m) for m in s.mounts] == [root_dir / "external_mount"]
@@ -75,7 +75,7 @@ offline:
     monkeypatch.setenv("CQDATA_CONFIG", str(cfg))
 
     s = Settings()
-    assert s.data_dir == "/from/dotenv/offline"
+    assert s.config.storage.dir == "/from/dotenv/offline"
 
 
 def test_cqdata_configure_from_file_and_property_assignment(tmp_path):
@@ -84,10 +84,10 @@ def test_cqdata_configure_from_file_and_property_assignment(tmp_path):
     config_file.write_text("offline:\n  storage:\n    dir: '/path/from/yaml'\n", encoding="utf-8")
 
     cq.data.configure(config_file)
-    assert cq.data.settings.data_dir == "/path/from/yaml"
+    assert cq.data.settings.config.storage.dir == "/path/from/yaml"
 
-    cq.data.settings.data_dir = "data/offline"
-    assert cq.data.settings.data_dir == "data/offline"
+    cq.data.settings.config.storage.dir = "data/offline"
+    assert cq.data.settings.config.storage.dir == "data/offline"
 
 
 def test_configure_non_existent_file_raises():
@@ -150,7 +150,7 @@ def test_mounts_readonly_and_provider_null_sync_guard(tmp_path, monkeypatch):
     unmanaged.mkdir()
     pl.DataFrame({"a": [1]}).write_parquet(unmanaged / "data.parquet")
 
-    monkeypatch.setattr(cq.data.settings, "data_dir", str(primary_dir))
+    monkeypatch.setattr(cq.data.settings.config.storage, "dir", str(primary_dir))
     monkeypatch.setattr(cq.data.settings, "mounts", [str(mount_dir)])
 
     mr = MetadataReader()
@@ -235,7 +235,7 @@ living:
     s = Settings()
     lc = load_living_config(unified_yaml)
 
-    assert Path(s.data_dir) == shared_root / "data/offline"
+    assert Path(s.config.storage.dir) == shared_root / "data/offline"
     assert [Path(m) for m in s.mounts] == [shared_root / "data/offline", shared_root / "data/living"]
     assert Path(s.log_dir) == shared_root / "logs"
     assert s.log_level == "WARNING"
@@ -297,7 +297,7 @@ mounts:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CQDATA_CONFIG", str(ro_yaml))
     s = Settings()
-    assert s.data_dir == str(tmp_path / "data/offline")
+    assert s.config.storage.dir == str(tmp_path / "data/offline")
     assert [Path(m) for m in s.mounts] == [liv_dir]
 
     # 读侧完全独立，仅扫描 mounts，绝不会去扫本地 data/offline

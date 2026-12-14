@@ -148,7 +148,7 @@ class WallstreetcnAShareProvider(_WallstreetcnBaseProvider[AShareSnapshotFrame])
             high=safe_float(row.get("high_px")),
             low=safe_float(row.get("low_px")),
             close=price,
-            pre_close=safe_float(row.get("preclose_px")),
+            preclose=safe_float(row.get("preclose_px")),
             volume=safe_float(row.get("turnover_volume")) / 100.0,
             amount=safe_float(row.get("turnover_value")),
             bids=_parse_order_group(row.get("bid_grp")),
@@ -179,7 +179,7 @@ class WallstreetcnIndexProvider(_WallstreetcnBaseProvider[AIndexSnapshotFrame]):
             high=safe_float(row.get("high_px")),
             low=safe_float(row.get("low_px")),
             close=price,
-            pre_close=safe_float(row.get("preclose_px")),
+            preclose=safe_float(row.get("preclose_px")),
             volume=safe_float(row.get("turnover_volume")) / 100.0,
             amount=safe_float(row.get("turnover_value")),
         )

@@ -110,7 +110,7 @@ def run_cmd(
     resolved_log_dir = cfg.logs.dir
     resolved_log_level = cfg.logs.level
     resolved_storage_enabled = cfg.storage.enabled
-    resolved_data_dir = cfg.storage.dir or settings.data_dir
+    resolved_data_dir = cfg.storage.dir or settings.config.storage.dir
     settings.log_dir = resolved_log_dir
     settings.log_level = resolved_log_level
     configure_logging(service="living", logs=cfg.logs, broadcaster=True)

@@ -1018,14 +1018,22 @@ async def test_events_seed_prev_day_writes_disk_only_and_is_idempotent(tmp_path:
 
     class _PrevDaySource(BaseTableSource):
         name = "em"
+        default_timezone = "Asia/Shanghai"
 
         async def fetch(self, table: str, trade_date: str) -> TableFetchResult:
             fetched_dates.append(trade_date)
+            cols, rows, schema = self._standardize_event_rows(
+                ["symbol", "trade_date", "reason"],
+                [{"symbol": "sh.600000", "trade_date": trade_date, "reason": "涨停"}],
+                None,
+                fallback_trade_date=trade_date,
+            )
             return TableFetchResult(
-                columns=["symbol", "trade_date", "reason"],
-                rows=[{"symbol": "sh.600000", "trade_date": trade_date, "reason": "涨停"}],
+                columns=cols,
+                rows=rows,
                 source="em",
                 trade_date=trade_date,
+                schema=schema,
             )
 
     cfg = EventConfig(
@@ -1202,16 +1210,25 @@ async def test_events_seed_prev_day_error_boundaries(tmp_path: Path):
     calls: List[str] = []
 
     class _FailThenOkSource(BaseTableSource):
+        default_timezone = "Asia/Shanghai"
+
         async def fetch(self, table: str, trade_date: str) -> TableFetchResult:
             src_name = self.config.name
             calls.append(f"{src_name}:{trade_date}")
             if src_name == "bad":
                 raise ConnectionError("upstream down")
+            cols, rows, schema = self._standardize_event_rows(
+                ["symbol", "trade_date"],
+                [{"symbol": "sh.600000", "trade_date": trade_date}],
+                None,
+                fallback_trade_date=trade_date,
+            )
             return TableFetchResult(
-                columns=["symbol", "trade_date"],
-                rows=[{"symbol": "sh.600000", "trade_date": trade_date}],
+                columns=cols,
+                rows=rows,
                 source=src_name,
                 trade_date=trade_date,
+                schema=schema,
             )
 
     cfg_two = EventConfig(
@@ -1277,16 +1294,25 @@ async def test_scheduled_storage_multi_date_events_partition_and_same_day_preser
     """验证跨多年多月的 events 批量写入能按各自 trade_date 分月归档，且保留同日多条合法记录。"""
     import polars as pl
     from cq.data.living.storage import ScheduledStorage
+    from cq.data.living.utils import trade_date_close_ts
+
+    def _ev_row(sym: str, td: str, factor: float) -> dict:
+        return {
+            "symbol": sym,
+            "datetime": f"{td}T15:00:00.000+08:00",
+            "timestamp": trade_date_close_ts(td, "Asia/Shanghai"),
+            "back_adj_factor": factor,
+        }
 
     data_dir = tmp_path / "data"
     storage = ScheduledStorage(data_dir)
     result = TableFetchResult(
-        columns=["symbol", "trade_date", "back_adj_factor"],
+        columns=["symbol", "datetime", "timestamp", "back_adj_factor"],
         rows=[
-            {"symbol": "sh.600000", "trade_date": "1999-11-10", "back_adj_factor": 1.0},
-            {"symbol": "sh.600000", "trade_date": "2026-11-25", "back_adj_factor": 2.5},
-            {"symbol": "sz.000001", "trade_date": "2026-11-25", "back_adj_factor": 2.6},
-            {"symbol": "sz.000001", "trade_date": "2026-12-01", "back_adj_factor": 3.1},
+            _ev_row("sh.600000", "1999-11-10", 1.0),
+            _ev_row("sh.600000", "2026-11-25", 2.5),
+            _ev_row("sz.000001", "2026-11-25", 2.6),
+            _ev_row("sz.000001", "2026-12-01", 3.1),
         ],
         source="baostock",
         trade_date="2026-12-01",
@@ -1307,13 +1333,12 @@ async def test_scheduled_storage_multi_date_events_partition_and_same_day_preser
 
     # 次日增量写入 2026-12-02，同月 2026-12-01 的历史记录完好保留
     inc_result = TableFetchResult(
-        columns=["symbol", "trade_date", "back_adj_factor"],
-        rows=[{"symbol": "sh.600000", "trade_date": "2026-12-02", "back_adj_factor": 2.7}],
+        columns=["symbol", "datetime", "timestamp", "back_adj_factor"],
+        rows=[_ev_row("sh.600000", "2026-12-02", 2.7)],
         source="baostock",
         trade_date="2026-12-02",
     )
     await storage.save_result("ashare.adj_factor", inc_result, kind="events", tz_name="Asia/Shanghai")
-    from cq.data.living.utils import trade_date_close_ts
 
     df_dec = pl.read_parquet(p_2026_12)
     assert "trade_date" not in df_dec.columns
@@ -1327,10 +1352,10 @@ async def test_scheduled_storage_multi_date_events_partition_and_same_day_preser
 
     flat_storage = ScheduledStorage(tmp_path / "flat_data")
     flat_result = TableFetchResult(
-        columns=["symbol", "trade_date", "back_adj_factor"],
+        columns=["symbol", "datetime", "timestamp", "back_adj_factor"],
         rows=[
-            {"symbol": "sh.600000", "trade_date": "1999-11-10", "back_adj_factor": 1.0},
-            {"symbol": "sz.000001", "trade_date": "2026-12-02", "back_adj_factor": 3.2},
+            _ev_row("sh.600000", "1999-11-10", 1.0),
+            _ev_row("sz.000001", "2026-12-02", 3.2),
         ],
         source="baostock",
         trade_date="2026-12-02",
@@ -1489,12 +1514,21 @@ async def test_incremental_events_empty_is_valid_marks_synced_across_new_month(t
 
     cal = _make_calendar(tmp_path, ["2026-11-30", "2026-12-01", "2026-12-02"])
     storage = ScheduledStorage(tmp_path / "data")
+    from cq.data.living.utils import trade_date_close_ts
+
     # 11 月有真实数据归档，生成初始 metadata.json
     await storage.save_result(
         "ashare.xdxr",
         TableFetchResult(
-            columns=["symbol", "trade_date", "info"],
-            rows=[{"symbol": "sh.600000", "trade_date": "2026-11-30", "info": "分红"}],
+            columns=["symbol", "datetime", "timestamp", "info"],
+            rows=[
+                {
+                    "symbol": "sh.600000",
+                    "datetime": "2026-11-30T15:00:00.000+08:00",
+                    "timestamp": trade_date_close_ts("2026-11-30", "Asia/Shanghai"),
+                    "info": "分红",
+                }
+            ],
             source="eastmoney",
             trade_date="2026-11-30",
         ),
@@ -1533,3 +1567,57 @@ async def test_incremental_events_empty_is_valid_marks_synced_across_new_month(t
     assert await runner.seed_prev_day(now=datetime(2026, 12, 2, 9, 0, tzinfo=TZ_SH)) is True
     assert not (tmp_path / "data" / "ashare.xdxr" / "year=2026" / "month=12" / "data.parquet").exists()
     assert storage.has_events_trade_date("ashare.xdxr", "2026-12-01") is True
+
+
+def test_base_table_source_standardize_event_rows_offset_and_boundaries():
+    """验证 BaseTableSource._standardize_event_rows 支持自定义收盘偏移、空白回退、空表列序与非法日期抛错。"""
+
+    class _UsEventSource(BaseTableSource):
+        name = "us_stub"
+        default_timezone = "America/New_York"
+        close_shift_hours = 16
+
+        async def fetch(self, table: str, trade_date: str) -> TableFetchResult:
+            raise NotImplementedError
+
+    src = _UsEventSource()
+
+    # 1. 美股夏令时 16:00 收盘偏移 + None/空白回退到 fallback_trade_date + 剥离 trade_date
+    cols, rows, schema = src._standardize_event_rows(
+        ["val", "trade_date", "symbol"],
+        [
+            {"val": 1.0, "trade_date": None, "symbol": "AAPL"},
+            {"val": 2.0, "trade_date": "   ", "symbol": "MSFT"},
+            {"val": 3.0, "trade_date": " 2024-03-10 00:00:00 ", "symbol": "NVDA"},
+        ],
+        {"val": "Float64", "trade_date": "String", "symbol": "String"},
+        fallback_trade_date="2024-03-11",
+    )
+    assert cols == ["symbol", "datetime", "timestamp", "val"]
+    assert "trade_date" not in schema
+    assert schema["timestamp"] == "Int64" and schema["datetime"] == "String"
+    assert [r["datetime"] for r in rows] == [
+        "2024-03-11T16:00:00.000-04:00",
+        "2024-03-11T16:00:00.000-04:00",
+        "2024-03-10T16:00:00.000-04:00",
+    ]
+
+    # 2. 空行仍返回标准列序与 schema
+    empty_cols, empty_rows, empty_schema = src._standardize_event_rows(
+        ["symbol", "trade_date", "val"],
+        [],
+        {"symbol": "String", "trade_date": "String", "val": "Float64"},
+        fallback_trade_date="2024-03-11",
+    )
+    assert empty_rows == []
+    assert empty_cols == ["symbol", "datetime", "timestamp", "val"]
+    assert empty_schema == {"symbol": "String", "datetime": "String", "timestamp": "Int64", "val": "Float64"}
+
+    # 3. 非法日期显式抛 ValueError
+    with pytest.raises(ValueError, match="Invalid trade_date"):
+        src._standardize_event_rows(
+            ["symbol", "trade_date"],
+            [{"symbol": "AAPL", "trade_date": "bad-date"}],
+            None,
+            fallback_trade_date="2024-03-11",
+        )

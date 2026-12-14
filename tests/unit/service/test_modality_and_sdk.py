@@ -17,7 +17,7 @@ from cq.data.service.writer import DataWriter
 
 def test_timeseries_read_scan_matrix_and_static_adj_precedence(tmp_path, monkeypatch):
     """验证 timeseries.read / scan / matrix 语义寻址、静态 adj 优先直读与动态后复权"""
-    monkeypatch.setattr(settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(settings.config.storage, "dir", str(tmp_path))
     monkeypatch.setattr(settings, "mounts", [str(tmp_path)])
     writer = DataWriter(data_dir=tmp_path)
 
@@ -85,7 +85,7 @@ def test_timeseries_read_scan_matrix_and_static_adj_precedence(tmp_path, monkeyp
 
 def test_timeseries_empty_and_error_branches(tmp_path, monkeypatch):
     """验证 timeseries 空表短路、非法 adj 模式、缺失因子表与模态不匹配报错"""
-    monkeypatch.setattr(settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(settings.config.storage, "dir", str(tmp_path))
     monkeypatch.setattr(settings, "mounts", [str(tmp_path)])
     writer = DataWriter(data_dir=tmp_path)
 
@@ -145,7 +145,7 @@ def test_timeseries_empty_and_error_branches(tmp_path, monkeypatch):
 
 def test_events_and_fields_sdk_and_modality_mismatch(tmp_path, monkeypatch):
     """验证 events.{read, scan, matrix}、fields.{read, scan} 与模态不匹配拦截"""
-    monkeypatch.setattr(settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(settings.config.storage, "dir", str(tmp_path))
     monkeypatch.setattr(settings, "mounts", [str(tmp_path)])
     writer = DataWriter(data_dir=tmp_path)
 
@@ -201,7 +201,7 @@ def test_events_and_fields_sdk_and_modality_mismatch(tmp_path, monkeypatch):
 
 def test_timeseries_scan_adj_is_truly_lazy_and_sort_flag(tmp_path, monkeypatch):
     """验证 timeseries.scan(adj='adj') 真惰性不提前物化、列裁剪生效且 sort=False 跳过排序"""
-    monkeypatch.setattr(settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(settings.config.storage, "dir", str(tmp_path))
     monkeypatch.setattr(settings, "mounts", [str(tmp_path)])
     writer = DataWriter(data_dir=tmp_path)
 
@@ -309,7 +309,7 @@ def test_top_level_scan_sort_false_and_adjust_lazy_edge_cases(tmp_path, monkeypa
     """验证顶层 cq.data.scan(..., sort=False) 与 DataAdjuster.adjust_lazy 边界分支"""
     from cq.data.service.adjuster import DataAdjuster
 
-    monkeypatch.setattr(settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(settings.config.storage, "dir", str(tmp_path))
     monkeypatch.setattr(settings, "mounts", [str(tmp_path)])
     writer = DataWriter(data_dir=tmp_path)
 
@@ -347,7 +347,7 @@ def test_memory_preflight_guard(tmp_path, monkeypatch):
         mem_util.ensure_memory_available(900, operation="test_op")
 
     # 端到端拦截 read_series / read_matrix
-    monkeypatch.setattr(settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(settings.config.storage, "dir", str(tmp_path))
     monkeypatch.setattr(settings, "mounts", [str(tmp_path)])
     writer = DataWriter(data_dir=tmp_path)
     df_raw = pl.DataFrame({
@@ -366,7 +366,7 @@ def test_memory_preflight_guard(tmp_path, monkeypatch):
 
 def test_timeseries_iter_matrix_by_symbols_and_dates(tmp_path, monkeypatch):
     """验证 iter_matrix 按 symbols / dates 流式切分、对齐全局时间轴、动态复权与 step 滑动窗口。"""
-    monkeypatch.setattr(settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(settings.config.storage, "dir", str(tmp_path))
     monkeypatch.setattr(settings, "mounts", [str(tmp_path)])
     writer = DataWriter(data_dir=tmp_path)
 
@@ -503,7 +503,7 @@ def test_review_defect_fixes_and_hive_pruning(tmp_path, monkeypatch):
     from cq.data.storage.resolver import resolve_parquet_scan_source
     from cq.data.utils.time_utils import align_to_day_end
 
-    monkeypatch.setattr(settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(settings.config.storage, "dir", str(tmp_path))
     monkeypatch.setattr(settings, "mounts", [str(tmp_path)])
     writer = DataWriter(data_dir=tmp_path)
 

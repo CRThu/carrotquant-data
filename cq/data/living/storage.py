@@ -5,17 +5,15 @@ Living 实时数据二级 Parquet 存储模块（复用离线 ParquetStorage / M
 - StreamStorage: 盘中按 (symbol, timestamp) 轻量去重缓冲，按 flush.chunk 写入
   year=YYYY/month=MM/day=DD/.staging，盘后按 flush.archive 及启动自愈时原子归档为 data.parquet；
 - ScheduledStorage: events 每日以月度 Hive 分区 (year=YYYY/month=MM/data.parquet) 按 timestamp
-  幂等覆盖落盘（落盘前剥离 trade_date，统一 timestamp + datetime）；fields 每日以平铺文件 (data.parquet) 全量覆盖最新截面。
+  幂等覆盖落盘（要求采集源前置完成 timestamp + datetime 标准化，不落盘 trade_date）；fields 每日以平铺文件 (data.parquet) 全量覆盖最新截面。
 """
 
 from __future__ import annotations
 
 import asyncio
 import threading
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
-from zoneinfo import ZoneInfo
 
 import polars as pl
 from cq.data.logger import get_logger
@@ -23,7 +21,6 @@ from cq.data.logger import get_logger
 logger = get_logger(__name__)
 
 from cq.data.living.model import TableFetchResult
-from cq.data.living.utils import trade_date_close_ts
 from cq.data.storage.metadata import (
     load_metadata,
     parse_polars_schema,
@@ -31,7 +28,7 @@ from cq.data.storage.metadata import (
     save_metadata,
 )
 from cq.data.storage.parquet_storage import ParquetStorage
-from cq.data.utils.time_utils import align_to_day_end, local_day_to_utc_ymds, parse_date_to_ts, ts_to_iso
+from cq.data.utils.time_utils import align_to_day_end, local_day_to_utc_ymds, parse_date_to_ts
 
 SCHEDULED_CATEGORIES = frozenset({"events", "fields", "timeseries"})
 
@@ -338,41 +335,21 @@ class ScheduledStorage:
             mode = "overwrite"
             dedup_keys: Optional[List[str]] = None
         else:
-            trade_date = (result.trade_date or "").strip()
-            if not trade_date and "trade_date" in df.columns and not df.is_empty():
-                raw_td = df["trade_date"][0]
-                if raw_td is not None:
-                    trade_date = str(raw_td).strip()[:10]
-            if not trade_date:
-                trade_date = datetime.now(ZoneInfo(tz_name)).strftime("%Y-%m-%d")
-
-            if "trade_date" in df.columns and df["trade_date"].null_count() > 0:
-                df = df.with_columns(pl.col("trade_date").cast(pl.String).fill_null(trade_date))
-
-            if "timestamp" not in df.columns:
-                if "trade_date" in df.columns and not df.is_empty():
-                    unique_tds = [str(v)[:10] for v in df["trade_date"].unique().to_list() if v is not None]
-                    ts_map = {td: trade_date_close_ts(td, tz_name) for td in unique_tds}
-                    df = df.with_columns(
-                        pl.col("trade_date")
-                        .cast(pl.String)
-                        .str.slice(0, 10)
-                        .replace_strict(ts_map, default=trade_date_close_ts(trade_date, tz_name), return_dtype=pl.Int64)
-                        .alias("timestamp")
-                    )
-                else:
-                    ts = trade_date_close_ts(trade_date, tz_name)
-                    df = df.with_columns(pl.lit(ts, dtype=pl.Int64).alias("timestamp"))
-            if "datetime" not in df.columns:
-                df = df.with_columns(
-                    pl.col("timestamp").map_elements(
-                        lambda v: ts_to_iso(int(v), display_tz=tz_name),
-                        return_dtype=pl.String,
-                    ).alias("datetime")
+            # 纯持久化契约：events / timeseries 必须在采集源侧完成 DataCleaner 清洗，严禁存储层隐式兜底
+            if "timestamp" not in df.columns or "datetime" not in df.columns:
+                raise ValueError(
+                    f"Table '{table}' ({kind}) requires pre-standardized 'timestamp' and 'datetime' columns."
                 )
-            # 统一与离线表 Schema 对齐：生成 timestamp + datetime 后剥离原始 trade_date 列
             if "trade_date" in df.columns:
-                df = df.drop("trade_date")
+                raise ValueError(
+                    f"Table '{table}' ({kind}) must not contain raw 'trade_date' column; standardize at source first."
+                )
+            if df.schema["timestamp"] != pl.Int64:
+                df = df.with_columns(pl.col("timestamp").cast(pl.Int64))
+            lead_cols = [c for c in ("symbol", "datetime", "timestamp") if c in df.columns]
+            if lead_cols:
+                df = df.select(lead_cols + [c for c in df.columns if c not in lead_cols])
+            trade_date = (result.trade_date or "").strip()[:10]
             if result.overwrite:
                 mode = "overwrite"
                 dedup_keys = None

@@ -497,6 +497,81 @@ async def test_xueqiu_token_init_and_refresh_on_401():
     assert frames[0].volume == pytest.approx(52428.23)
 
 
+@pytest.mark.asyncio
+async def test_xueqiu_shared_token_reused_and_missing_cookie_raises():
+    """验证雪球跨实例复用进程级 xq_a_token，以及首页未下发 xq_a_token 时显式报错。"""
+    from cq.data.living.provider.xueqiu import reset_shared_token
+
+    class _CookieJar:
+        def __init__(self) -> None:
+            self._data: Dict[str, str] = {}
+
+        def get(self, key: str) -> Optional[str]:
+            return self._data.get(key)
+
+        def set(self, key: str, value: str, domain: str = "") -> None:
+            self._data[key] = value
+
+    class _CookieSession(FakeAsyncSession):
+        def __init__(self, handler) -> None:
+            super().__init__(handler)
+            self.cookies = _CookieJar()
+
+    reset_shared_token()
+    try:
+        # 1. 首页返回 200 但未下发 xq_a_token -> 显式抛错
+        s_empty = _CookieSession(lambda url, kw: FakeResponse(status_code=200))
+        p_empty = XueqiuAShareProvider(session=s_empty)
+        with pytest.raises(RuntimeError, match="without xq_a_token"):
+            await p_empty.fetch_quotes(["sh.600000"])
+
+        # 2. 首次初始化写入共享 token 后，第二个实例直接复用不再打首页
+        home_calls = {"n": 0}
+
+        def ok_handler(url: str, kw: Dict[str, Any]) -> FakeResponse:
+            if url == "https://xueqiu.com":
+                home_calls["n"] += 1
+                resp = FakeResponse(status_code=200)
+                resp.cookies = {"xq_a_token": "tok_shared_123"}
+                return resp
+            return FakeResponse(
+                status_code=200,
+                json_data={
+                    "error_code": 0,
+                    "data": {
+                        "items": [
+                            {
+                                "quote": {
+                                    "symbol": "SH000001",
+                                    "current": 3300.0,
+                                    "open": 3290.0,
+                                    "high": 3310.0,
+                                    "low": 3280.0,
+                                    "last_close": 3295.0,
+                                    "volume": 100000,
+                                    "amount": 1e9,
+                                    "timestamp": 1795570810390,
+                                }
+                            }
+                        ]
+                    },
+                },
+            )
+
+        s1 = _CookieSession(ok_handler)
+        s2 = _CookieSession(ok_handler)
+        p1 = XueqiuAShareProvider(session=s1)
+        p2 = XueqiuIndexProvider(session=s2)
+        await p1.fetch_quotes(["sh.600000"])
+        frames2 = await p2.fetch_quotes(["sh.000001"])
+
+        assert home_calls["n"] == 1
+        assert s2.cookies.get("xq_a_token") == "tok_shared_123"
+        assert len(frames2) == 1
+    finally:
+        reset_shared_token()
+
+
 # ---------------------------------------------------------------------------
 # 6. 东方财富驱动与防封限流测试
 # ---------------------------------------------------------------------------
@@ -586,7 +661,7 @@ async def test_eastmoney_ulist_clist_and_url_fallback():
     assert frames[0].bids == [(10.64, 0.0)]
     assert frames[1].symbol == "sz.000001"
     assert frames[1].price == 0.0
-    assert frames[1].pre_close == 11.20
+    assert frames[1].preclose == 11.20
 
     # 验证指数 clist 全市场多页拉取 (symbols=None)
     idx_provider = EastMoneyIndexProvider(

@@ -31,7 +31,7 @@ async def api_health_check():
     return {
         "status": "ok",
         "version": __version__,
-        "data_dir": str(settings.data_dir),
+        "data_dir": str(settings.config.storage.dir),
         "log_dir": str(settings.log_dir),
         "log_level": str(settings.log_level),
         "active_tasks": len(sync_runner.get_active_tasks()),
@@ -134,7 +134,7 @@ def api_filesystem_list(
 ):
     """通用本地文件系统探查 API。"""
     try:
-        target = Path(path or settings.data_dir).expanduser().resolve()
+        target = Path(path or settings.config.storage.dir).expanduser().resolve()
         return _scan_directory(target)
     except Exception as e:
         handle_endpoint_exception(e, "GET filesystem list")

@@ -123,7 +123,7 @@ def server_cmd(
         typer.echo(f"[+] 正在准备自动唤醒默认浏览器打开 Web 终端: {url}")
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
 
-    typer.echo(f"[+] Starting cqdata REST API server on http://{host}:{port} (data_dir: {settings.data_dir})")
+    typer.echo(f"[+] Starting cqdata REST API server on http://{host}:{port} (storage.dir: {settings.config.storage.dir})")
     uvicorn.run("cq.data.entrypoints.rest_api:app", host=host, port=port, reload=reload)
 
 
@@ -210,7 +210,7 @@ def info_cmd(
         "本地配置与数据概览",
         format=format,
         header_lines=[
-            f"存储目录 (storage.dir): {settings.data_dir}",
+            f"存储目录 (storage.dir): {settings.config.storage.dir}",
             f"只读挂载 (mounts): {settings.mounts or '[]'}",
             f"日志目录 (logs.dir): {settings.log_dir}",
         ],
@@ -236,7 +236,7 @@ app.add_typer(metadata_app, name="metadata")
 def metadata_generate_cmd(
     table_dir: str = typer.Argument(..., help="目标数据表目录路径"),
     category: str = typer.Option(..., "--category", "-c", help="显式指定表类别 ('timeseries' | 'events' | 'fields')"),
-    table_id: Optional[str] = typer.Option(None, "--table-id", "-t", help="表 ID (默认从目录名推导)"),
+    table_id: Optional[str] = typer.Option(None, "--table-id", "-t", help="表 ID (目录内已有有效 metadata.json 时可省略，否则必填)"),
     provider: Optional[str] = typer.Option(None, "--provider", "-p", help="数据源驱动标识 (默认 null 表示静态/外部表)"),
     market: Optional[str] = typer.Option(None, "--market", help="数据集所属市场维度属性 (如 ashare, aetf, us, crypto)"),
     domain: Optional[str] = typer.Option(None, "--domain", help="数据集所属业务域属性 (如 kline, adj_factor, concept)"),

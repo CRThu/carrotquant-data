@@ -98,7 +98,7 @@ class _LocalAShareProvider(BaseQuoteProvider):
                 high=10.5,
                 low=9.8,
                 close=10.0 + self._step * 0.1,
-                pre_close=9.9,
+                preclose=9.9,
                 volume=1000.0 * self._step,
                 amount=10000.0 * self._step,
                 bids=[(9.99, 100.0)],
@@ -113,7 +113,7 @@ class _LocalAShareProvider(BaseQuoteProvider):
                 high=11.5,
                 low=11.5,
                 close=11.5,
-                pre_close=11.5,
+                preclose=11.5,
                 volume=0.0,
                 amount=0.0,
                 bids=[],
@@ -188,13 +188,17 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         ],
     )
 
+    ts_ev = int(datetime(2026, 11, 27, 15, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
+    ev_schema = {k: v for k, v in LHB_SCHEMA.items() if k != "trade_date"}
+    ev_schema = {"symbol": "String", "datetime": "String", "timestamp": "Int64", **ev_schema}
     ev_res = TableFetchResult(
-        columns=list(LHB_SCHEMA.keys()),
+        columns=list(ev_schema.keys()),
         rows=[
             {
                 "symbol": "sh.600000",
+                "datetime": "2026-11-27T15:00:00.000+08:00",
+                "timestamp": ts_ev,
                 "stock_name": "浦发银行",
-                "trade_date": "2026-11-27",
                 "explain": "买一主买",
                 "close_price": 10.3,
                 "change_rate": 3.0,
@@ -216,7 +220,7 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         ],
         source="eastmoney",
         trade_date="2026-11-27",
-        schema=LHB_SCHEMA,
+        schema=ev_schema,
     )
     fld_res = TableFetchResult(
         columns=["board_code", "board_name", "symbol", "stock_name"],
@@ -225,18 +229,17 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         trade_date="2026-11-27",
     )
     ts_res = TableFetchResult(
-        columns=["symbol", "trade_date", "timestamp", "datetime", "open", "high", "low", "close", "pre_close", "volume", "amount"],
+        columns=["symbol", "datetime", "timestamp", "open", "high", "low", "close", "preclose", "volume", "amount"],
         rows=[
             {
                 "symbol": "sh.600000",
-                "trade_date": "2026-11-27",
-                "timestamp": int(datetime(2026, 11, 27, 15, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000),
                 "datetime": "2026-11-27T15:00:00.000+08:00",
+                "timestamp": ts_ev,
                 "open": 10.2,
                 "high": 10.6,
                 "low": 10.1,
                 "close": 10.5,
-                "pre_close": 10.3,
+                "preclose": 10.3,
                 "volume": 50000.0,
                 "amount": 52000000.0,
             }
@@ -357,10 +360,10 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
     assert rt_recover.cache.get_table_meta("ashare.concept")[0] == 1
 
     # 5. 验证与离线 Python SDK、FastAPI REST 与 Typer CLI 100% 互通（退出前恢复全局 settings）
-    orig_data_dir = settings.data_dir
+    orig_data_dir = settings.config.storage.dir
     orig_mounts = list(settings.mounts)
     try:
-        settings.data_dir = str(tmp_path)
+        settings.config.storage.dir = str(tmp_path)
         settings.mounts = [str(tmp_path)]
 
         tables = {t["table_id"] for t in cq.data.list_tables()}
@@ -392,5 +395,5 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         assert cli_res.exit_code == 0, cli_res.output
         assert "ashare.snapshot" in cli_res.output
     finally:
-        settings.data_dir = orig_data_dir
+        settings.config.storage.dir = orig_data_dir
         settings.mounts = orig_mounts
