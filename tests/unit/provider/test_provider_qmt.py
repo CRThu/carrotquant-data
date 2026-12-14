@@ -826,6 +826,7 @@ def test_qmt_provider_fetch_tick_daily_slicing_and_schema():
                             "askVol": [[15, 25, 35, 45, 55]],
                             "transactionNum": [321],
                             "stockStatus": [2],
+                            "openInt": [13],
                         }
                     }
                 }
@@ -855,7 +856,7 @@ def test_qmt_provider_fetch_tick_daily_slicing_and_schema():
     assert len(mc.downloads) == 2
     assert [d["start_time"] for d in mc.downloads] == ["20261211", "20261214"]
     assert [d["end_time"] for d in mc.downloads] == ["20261211235959", "20261214235959"]
-    assert len(mc.queries[0]["fields"]) == 14
+    assert len(mc.queries[0]["fields"]) == 15
     assert df_stock.height == 2
     assert df_stock["volume"][0] == pytest.approx(120000.0)
     assert df_stock["bid1"][0] == pytest.approx(10.49)
@@ -863,6 +864,7 @@ def test_qmt_provider_fetch_tick_daily_slicing_and_schema():
     assert df_stock["ask_vol5"][0] == pytest.approx(5500.0)
     assert df_stock["transaction_num"][0] == 321
     assert df_stock["stock_status"][0] == 2
+    assert df_stock["trade_phase"][0] == 13
 
     # 同一区间再次拉取另一标的时必须命中交易日历缓存，不重复请求 get_trading_dates
     df_idx_multi = provider.fetch("aindex.tick.raw.qmt", "sh.000001", "2026-12-11", "2026-12-14", download_before_read=False)
@@ -875,6 +877,7 @@ def test_qmt_provider_fetch_tick_daily_slicing_and_schema():
     assert df_idx.height == 1
     assert "bid1" not in df_idx.columns
     assert "ask1" not in df_idx.columns
+    assert "trade_phase" not in df_idx.columns
     assert df_idx["volume"][0] == pytest.approx(50000000.0)
     assert df_idx["transaction_num"][0] == 9999
     assert df_idx["stock_status"][0] == 2

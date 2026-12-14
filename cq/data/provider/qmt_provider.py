@@ -22,7 +22,7 @@
 支持的 table_id：
   - ashare.kline.1d.raw.qmt  (TS) A股个股日线 (不复权)
   - ashare.kline.1m.raw.qmt  (TS) A股个股1分钟线 (不复权)
-  - ashare.tick.raw.qmt      (TS) A股个股 Tick 快照 (按日切片、按日分区，含五档 + 成交笔数/状态码)
+  - ashare.tick.raw.qmt      (TS) A股个股 Tick 快照 (按交易日切片、按日分区，含五档 + 成交笔数/状态码/trade_phase 交易阶段码)
   - aindex.kline.1d.raw.qmt  (TS) 指数日线 (不复权)
   - aindex.kline.1m.raw.qmt  (TS) 指数1分钟线 (不复权)
   - aindex.tick.raw.qmt      (TS) 指数 Tick 快照 (按日切片、按日分区，无五档，含成交笔数/状态码)
@@ -89,6 +89,7 @@ _ASHARE_TICK_REQUEST_FIELDS = (
     "askVol",
     "transactionNum",
     "stockStatus",
+    "openInt",
 )
 
 _AINDEX_TICK_REQUEST_FIELDS = (
@@ -152,6 +153,7 @@ _EMPTY_ASHARE_TICK_SCHEMA: Dict[str, Any] = {
     "ask_vol5": pl.Float64,
     "transaction_num": pl.Int64,
     "stock_status": pl.Int64,
+    "trade_phase": pl.Int64,
 }
 
 _EMPTY_AINDEX_TICK_SCHEMA: Dict[str, Any] = {
@@ -321,7 +323,7 @@ def _extract_depth_columns(
     freq="tick",
     adj="raw",
     name="A股 Tick 快照 (QMT)",
-    description="QMT 历史 L1 Tick 快照（滚动近 1 月，按日切片与按日分区，含五档与成交笔数/状态码，volume 已换算为股）",
+    description="QMT 历史 L1 Tick 快照（滚动近 1 月，按交易日切片与按日分区，含五档与成交笔数/状态码/trade_phase 交易阶段码，volume 已换算为股）",
 )
 @register_table(
     "aindex.kline.1d.raw",
@@ -814,6 +816,11 @@ class QmtProvider(BaseProvider):
 
         data_dict["transaction_num"] = tx_num_vals
         data_dict["stock_status"] = status_vals
+        if not is_index:
+            # 大 QMT 历史个股 tick 将交易阶段状态码复存在 openInt（如 12 集合竞价 / 13 连续竞价 / 15 闭市），统一落盘为 trade_phase
+            data_dict["trade_phase"] = self._extract_optional_list(
+                raw_sym, "openInt", n, symbol=symbol, label="tick"
+            )
 
         schema = _EMPTY_AINDEX_TICK_SCHEMA if is_index else _EMPTY_ASHARE_TICK_SCHEMA
         df = pl.DataFrame(data_dict, schema=schema, strict=False)

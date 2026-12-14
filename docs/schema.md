@@ -122,8 +122,31 @@
 | `preclose` | `pl.Float64` | 前收盘价 (元) | `10.32` |
 | `suspend_flag` | `pl.Int64` | 停牌标记（`0`: 正常交易，`1`: 停牌） | `0` |
 
-> **QMT 历史 L1 Tick 快照 (`ashare.tick.raw.qmt` / `aindex.tick.raw.qmt`)**：强制按自然日切片拉取、默认按日分区（`year=/month=/day=`），包含集合竞价原样落盘；个股表对齐 `AShareSnapshotFrame`（含五档 `bid1..5`/`bid_vol1..5`/`ask1..5`/`ask_vol1..5`）并额外保留 `transaction_num`（成交笔数）与 `stock_status`（市场状态码）；指数表对齐 `AIndexSnapshotFrame`（无五档）+ `transaction_num`/`stock_status`；`volume` 与盘口量均已由手换算为股。
->
+#### 3.2.4 QMT 历史 L1 Tick 快照 (`ashare.tick.raw.qmt` / `aindex.tick.raw.qmt`)
+强制按交易日单日切片拉取、默认按日分区（`year=YYYY/month=MM/day=DD/data.parquet`），包含集合竞价与盘后帧原样落盘；`volume` 与五档盘口量均已由手换算为股。
+
+- **`ashare.tick.raw.qmt`（34 列）**：对齐 `AShareSnapshotFrame` 基础量价与五档深度（`symbol`, `datetime`, `timestamp`, `price`, `open`, `high`, `low`, `close`, `preclose`, `volume`, `amount`, `bid1..5`, `bid_vol1..5`, `ask1..5`, `ask_vol1..5`），额外保留以下 3 个 QMT 专属扩展列；
+- **`aindex.tick.raw.qmt`（13 列）**：对齐 `AIndexSnapshotFrame`（无五档）+ `transaction_num`、`stock_status`（指数实测 `openInt` 全为 `0`，不落盘 `trade_phase`）；
+- **与 Living `ashare.snapshot` 的边界**：Living 实时快照为多源共享通用帧模型，不包含下方 QMT 专属列，以避免专有字段污染通用抽象。
+
+| 字段名 | 类型 | 原始字段 | 适用表 | 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| `transaction_num` | `pl.Int64` | `transactionNum` | 个股 / 指数 | 当日累计成交笔数（个股有真实值，指数实测通常为 `0`） |
+| `stock_status` | `pl.Int64` | `stockStatus` | 个股 / 指数 | QMT 原始市场状态码（正常交易日历史回溯实测通常为 `0`，保留以兼容特殊停牌/熔断或新版填充） |
+| `trade_phase` | `pl.Int64` | `openInt` | 仅个股 | **大 QMT A 股交易阶段状态码**（QMT 原始字段 `openInt` 原属期货持仓量，大 QMT 在 A 股历史 L1 Tick 中将其复用为交易阶段枚举，本系统统一映射为 `trade_phase`，实测含义见下表） |
+
+**`trade_phase` 实测常见枚举值（国金大 QMT，沪深 A 股正常交易日实测）**：
+
+| `trade_phase` 值 | 对应交易阶段 | 实测出现时段（`Asia/Shanghai`） | 备注 |
+| :---: | :--- | :--- | :--- |
+| `12` | 开盘集合竞价 | `09:15:00 ~ 09:24:57` | 沪深一致 |
+| `13` | 连续竞价（正常交易） | `09:30:00 ~ 14:56:57` | 上交所于 `09:25:00` 集合竞价撮合完成即切换为 `13` |
+| `14` | 休市 / 休盘间隔 | `09:25:00`、`11:30:00` | 深交所实测在 `09:25`（集合竞价结束至开盘前）与 `11:30`（午间休市）出现 |
+| `18` | 收盘集合竞价 | `14:57:00 ~ 14:59:57` | 沪深一致 |
+| `15` | 闭市 | `15:00:00`（及盘后闭市快照） | 正常交易收盘 |
+| `22` | 盘后固定价格交易 / 盘后定价交易 | `15:05:00 ~ 15:29:15` | 科创板/创业板/主板盘后申报或定价帧 |
+| `23` | 盘后交易闭市 | `15:30:00` | 盘后时段结束 |
+
 > **QMT 复权与除权表 (`ashare.adj_factor.qmt` / `ashare.xdxr.qmt`)**：`ashare.adj_factor.qmt` 为标准 4 列（`symbol`, `datetime`, `timestamp`, `back_adj_factor`，按 `timestamp` 升序自动 `cumprod(dr)`，可直接驱动 `DataAdjuster`）；`ashare.xdxr.qmt` 保留 QMT 原始 10 列（`symbol`, `datetime`, `timestamp`, `interest`, `stock_bonus`, `stock_gift`, `allot_num`, `allot_price`, `gugai`, `dr`）。
 >
 > **QMT 独立板块表 (`ashare.sector.qmt`)**：`category="fields"`，包含 `sector_path` (`pl.String`)、`sector_name` (`pl.String`)、`symbol` (`pl.String`) 三列，与东财 `ashare.industry` / `ashare.concept` 物理隔离，自动过滤 `我的`/`持仓板块`/`扩展数据`/`过期合约`。
