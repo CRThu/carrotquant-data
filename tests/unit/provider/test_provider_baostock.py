@@ -6,9 +6,13 @@
 3. 空数据防御
 """
 
-import pytest
-import polars as pl
+from datetime import datetime
 from unittest.mock import MagicMock, patch
+from zoneinfo import ZoneInfo
+
+import polars as pl
+import pytest
+
 from cq.data.provider.baostock_provider import BaostockProvider
 
 
@@ -39,20 +43,18 @@ class TestNoneDateDefaults:
         assert call_args[1]["start_date"] == "1970-01-01"
 
     def test_fetch_none_end_date_defaults_to_today(self, provider, mock_baostock):
-        """end_date=None 时应默认为今天日期。"""
-        from datetime import datetime
+        """end_date=None 时应按表级市场时区 (Asia/Shanghai) 默认为今天日期。"""
         provider.fetch("ashare.kline.1d.raw.baostock", "sh.600000", "2024-01-01", None)
         call_args = mock_baostock.query_history_k_data_plus.call_args
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d")
         assert call_args[1]["end_date"] == today
 
     def test_fetch_both_none_dates(self, provider, mock_baostock):
-        """start_date 和 end_date 均为 None 时，应使用默认值。"""
-        from datetime import datetime
+        """start_date 和 end_date 均为 None 时，应使用默认值（end_date 按 Asia/Shanghai 计算）。"""
         provider.fetch("ashare.kline.1d.raw.baostock", "sh.600000", None, None)
         call_args = mock_baostock.query_history_k_data_plus.call_args
         assert call_args[1]["start_date"] == "1970-01-01"
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d")
         assert call_args[1]["end_date"] == today
 
     def test_fetch_int_timestamp_converted(self, provider, mock_baostock):
