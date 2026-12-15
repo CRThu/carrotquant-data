@@ -137,7 +137,9 @@ def run_cmd(
         fg=typer.colors.GREEN,
     )
     for s in active_streams:
-        typer.echo(f"    - [stream]     {s.table} (采样周期: {s.interval}, 驱动源: {len(s.sources)})")
+        typer.echo(
+            f"    - [stream]     {s.table} (轮询周期: {s.interval}, 推送窗口: {s.push_window}, 驱动源: {len(s.sources)})"
+        )
     for e in active_events:
         typer.echo(f"    - [event]      {e.table} (定时: {e.update_at}, 重试: {e.retry_interval})")
     for f in active_fields:

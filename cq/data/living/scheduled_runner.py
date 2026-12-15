@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from cq.data.living.context import LivingContext
 
 ScheduledTableConfig = EventConfig | FieldConfig | TimeseriesConfig
-SnapshotListener = Callable[[str, int], Awaitable[None]]
+ScheduledSnapshotListener = Callable[[str, int], Awaitable[None]]
 ScheduledStatusListener = Callable[[str, bool, Optional[str], str], Awaitable[None]]
 
 
@@ -47,7 +47,7 @@ class ScheduledTableRunner:
         cache: SnapshotCache,
         source_factory: TableSourceFactory,
         context: Optional["LivingContext"] = None,
-        on_snapshot: Optional[SnapshotListener] = None,
+        on_snapshot: Optional[ScheduledSnapshotListener] = None,
         on_status: Optional[ScheduledStatusListener] = None,
         storage: Optional[Any] = None,
         symbol_pool: Optional[Any] = None,

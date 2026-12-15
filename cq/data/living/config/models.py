@@ -6,6 +6,7 @@ Living 模块强类型配置模型体系 (Pydantic v2)。
 """
 
 import copy
+import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, TypeVar, Union
 from urllib.parse import urlsplit
@@ -242,9 +243,10 @@ class StreamConfig(BaseModel):
     symbols: Optional[str] = Field(default=None, description="显式关联的标的代码池标识 (对应顶层 symbols 中的定义)")
     name: Optional[str] = Field(default=None, description="流通道别名 (默认等于 table)")
     sources: List[ProviderConfig] = Field(default_factory=list, description="驱动源顺位列表")
-    interval: str = Field(default="3s", description="轮询采样周期")
+    interval: str = Field(default="3s", description="poll 模式轮询采样周期（push 模式忽略）")
+    push_window: str = Field(default="50ms", description="push 模式固定首帧微批合并窗口（设为 '0s' 关闭合并）")
     close_delay: str = Field(
-        default="5s",
+        default="15s",
         description="交易时段结束后延迟补采最后一帧的缓冲时长；设为 '0s' 关闭",
     )
     flush: FlushConfig = Field(..., description="分级落盘配置")
@@ -278,17 +280,31 @@ class StreamConfig(BaseModel):
                 data["name"] = data["table"]
         return data
 
+    @field_validator("push_window")
+    @classmethod
+    def validate_push_window(cls, value: str) -> str:
+        val = parse_duration(value)
+        if not math.isfinite(val) or val < 0:
+            raise ValueError(f"push_window 必须为非负有限时长: {value!r}")
+        return value
+
     @field_validator("close_delay")
     @classmethod
     def validate_close_delay(cls, value: str) -> str:
-        if parse_duration(value) < 0:
-            raise ValueError(f"close_delay 不能为负数: {value!r}")
+        val = parse_duration(value)
+        if not math.isfinite(val) or val < 0:
+            raise ValueError(f"close_delay 必须为非负有限时长: {value!r}")
         return value
 
     @property
     def interval_seconds(self) -> float:
         """采样周期转换为秒数"""
         return parse_duration(self.interval)
+
+    @property
+    def push_window_seconds(self) -> float:
+        """push 微批合并窗口转换为秒数（>= 0.0）"""
+        return max(0.0, parse_duration(self.push_window))
 
     @property
     def close_delay_seconds(self) -> float:

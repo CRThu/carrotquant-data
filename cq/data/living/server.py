@@ -5,7 +5,7 @@ CarrotQuant Realtime Protocol v1 纯 WebSocket 实时网关实现。
 基于原生 ``websockets`` 异步服务端提供：
 - 握手阶段路径校验与可选 Token 鉴权（Authorization: Bearer <token> 或 ?token=<token>）
 - 多表订阅广播（subscribe / unsubscribe / snapshot / health / ping）
-- 慢消费者有界队列旧帧淘汰保护，防止内存堆积
+- 慢消费者有界队列保护（默认 1024 批，满载按 1008 主动断开重连），防止内存堆积
 """
 
 from __future__ import annotations
@@ -13,11 +13,9 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
-import time
-from collections import deque
 from dataclasses import dataclass, field
 from http import HTTPStatus
-from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 from cq.data.logger import LogSubscription, get_logger, log_broadcaster
@@ -31,74 +29,19 @@ from cq.data.living.cache import now_ms
 from cq.data.living.config.models import ServerConfig
 from cq.data.living.runtime import LivingRuntime, StatusEvent
 
-DEFAULT_MAX_CLIENT_QUEUE = 32
-DEFAULT_INTERVAL_MS = 0
-
-
-@dataclass(slots=True)
-class _QueuedMessage:
-    """客户端发送队列中的待发送消息包装。"""
-
-    payload_text: str
-    is_streaming_snapshot: bool = False
-    table: Optional[str] = None
-
-
-class _BoundedClientQueue:
-    """
-    面向单个 WebSocket 消费者的有界异步发送队列。
-    当消费过慢导致队列满载时，优先淘汰最旧的实时快照帧，保留最新行情与控制/状态响应。
-    """
-
-    def __init__(self, maxsize: int = DEFAULT_MAX_CLIENT_QUEUE) -> None:
-        if maxsize < 1:
-            raise ValueError("max_client_queue 必须大于等于 1")
-        self._maxsize = maxsize
-        self._items: Deque[_QueuedMessage] = deque()
-        self._wakeup = asyncio.Event()
-        self.dropped_count: int = 0
-
-    def __len__(self) -> int:
-        return len(self._items)
-
-    def put(self, item: _QueuedMessage) -> None:
-        """非阻塞入队；满载时先淘汰同表或全局最旧的流式快照帧，再兜底淘汰队头。"""
-        if len(self._items) >= self._maxsize:
-            self._evict_one(preferred_table=item.table if item.is_streaming_snapshot else None)
-        self._items.append(item)
-        self._wakeup.set()
-
-    def _evict_one(self, *, preferred_table: Optional[str]) -> None:
-        self.dropped_count += 1
-        if preferred_table is not None:
-            for idx, existing in enumerate(self._items):
-                if existing.is_streaming_snapshot and existing.table == preferred_table:
-                    del self._items[idx]
-                    return
-        for idx, existing in enumerate(self._items):
-            if existing.is_streaming_snapshot:
-                del self._items[idx]
-                return
-        self._items.popleft()
-
-    async def get(self) -> _QueuedMessage:
-        """阻塞等待直到取出一条待发消息。"""
-        while not self._items:
-            self._wakeup.clear()
-            if self._items:
-                break
-            await self._wakeup.wait()
-        return self._items.popleft()
+DEFAULT_MAX_CLIENT_QUEUE = 1024
 
 
 @dataclass
 class _SubscriptionSpec:
-    """单个客户端在单张表上的订阅参数与定时调度水位。"""
+    """单个客户端在单张表上的订阅过滤参数。"""
 
     table: str
     symbols: Optional[List[str]]
-    interval_ms: int
-    last_pushed_at: float = 0.0
+    symbol_set: Optional[frozenset[str]] = None
+
+    def __post_init__(self) -> None:
+        self.symbol_set = frozenset(self.symbols) if self.symbols else None
 
 
 @dataclass
@@ -107,9 +50,10 @@ class _ClientSession:
 
     client_id: int
     websocket: ServerConnection
-    queue: _BoundedClientQueue
+    queue: asyncio.Queue[str]
     subscriptions: Dict[str, _SubscriptionSpec] = field(default_factory=dict)
-    wakeup_timer: asyncio.Event = field(default_factory=asyncio.Event)
+    closing: bool = False
+    close_task: Optional[asyncio.Task[None]] = None
     log_subscription: Optional[LogSubscription] = None
     log_relay_task: Optional[asyncio.Task] = None
 
@@ -152,6 +96,8 @@ class LivingWSServer:
         max_client_queue: int = DEFAULT_MAX_CLIENT_QUEUE,
         manage_runtime: bool = True,
     ) -> None:
+        if max_client_queue < 1:
+            raise ValueError("max_client_queue 必须大于等于 1")
         self.runtime = runtime
         self.config = config or runtime.config.server
         self._max_client_queue = max_client_queue
@@ -208,67 +154,115 @@ class LivingWSServer:
 
         return None
 
-    def _enqueue_json(
-        self,
-        session: _ClientSession,
-        payload: Dict[str, Any],
-        *,
-        is_streaming_snapshot: bool = False,
-        table: Optional[str] = None,
-    ) -> None:
-        session.queue.put(
-            _QueuedMessage(
-                payload_text=_encode_json(payload),
-                is_streaming_snapshot=is_streaming_snapshot,
-                table=table,
+    @staticmethod
+    def _on_close_done(task: asyncio.Task[None]) -> None:
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None and not isinstance(exc, ConnectionClosed):
+            logger.warning(f"[Living:WS] 慢消费者主动关闭连接异常: {exc}")
+
+    def _enqueue_text(self, session: _ClientSession, payload_text: str) -> None:
+        """非阻塞入队；若慢消费者队列满载，主动以 1008 断开连接交由客户端重连拉基线。"""
+        if session.closing:
+            return
+        try:
+            session.queue.put_nowait(payload_text)
+        except asyncio.QueueFull:
+            session.closing = True
+            logger.warning(
+                f"[Living:WS] 客户端 #{session.client_id} 发送队列满载 ({session.queue.maxsize})，按 1008 断开重连"
             )
-        )
+            task = asyncio.create_task(
+                session.websocket.close(code=1008, reason="slow consumer"),
+                name=f"living-ws-close-{session.client_id}",
+            )
+            task.add_done_callback(self._on_close_done)
+            session.close_task = task
+
+    def _enqueue_json(self, session: _ClientSession, payload: Dict[str, Any]) -> None:
+        self._enqueue_text(session, _encode_json(payload))
 
     def _push_table_snapshot(
         self,
         session: _ClientSession,
         spec: _SubscriptionSpec,
         *,
-        now_mono: Optional[float] = None,
+        changed_symbols: Optional[Sequence[str]] = None,
+        preencoded_all_market: Optional[str] = None,
     ) -> bool:
-        """按客户端订阅参数截取并入队单表快照；空缓冲不重复发送空帧。"""
+        """按客户端订阅过滤截取并入队单表快照（增量更新时仅推变更标的，空结果不发送）。"""
         row_count, _, _ = self.runtime.cache.get_table_meta(spec.table)
         if row_count == 0:
             return False
 
+        if changed_symbols is None:
+            target_symbols: Optional[Sequence[str]] = spec.symbols
+        elif spec.symbol_set is not None:
+            target_symbols = [s for s in changed_symbols if s in spec.symbol_set]
+            if not target_symbols:
+                return False
+        else:
+            if preencoded_all_market is not None:
+                self._enqueue_text(session, preencoded_all_market)
+                return True
+            target_symbols = changed_symbols
+
         payload = self.runtime.cache.format_snapshot_payload(
             spec.table,
-            symbols=spec.symbols,
+            symbols=target_symbols,
             envelope_type="snapshot",
         )
-        self._enqueue_json(
-            session,
-            payload,
-            is_streaming_snapshot=True,
-            table=spec.table,
-        )
-        spec.last_pushed_at = now_mono if now_mono is not None else time.monotonic()
+        if payload["count"] == 0:
+            return False
+        self._enqueue_json(session, payload)
         return True
 
-    async def _on_runtime_snapshot(self, table: str, ts: int) -> None:
+    async def _on_runtime_snapshot(
+        self,
+        table: str,
+        ts: int,
+        symbols: Optional[Sequence[str]] = None,
+    ) -> None:
         """
-        运行时更新缓冲后的广播钩子：
-        - 变更驱动表 (events / fields)：主动推流给所有订阅了该表的客户端；
-        - 盘中快照表 (snapshot)：仅向 ``interval_ms == 0`` 的即时订阅客户端直接推送。
+        运行时更新缓冲后的即时广播钩子：
+        - 实时快照流 (streams)：仅序列化并推送本批更新的标的（全量基线在首次 subscribe / snapshot 点查时获取）；
+        - 变更驱动表 (events / fields / timeseries)：主动推流给所有订阅了该表的客户端。
         """
-        now_mono = time.monotonic()
-        on_change = self.runtime.cache.is_on_change(table)
+        changed_symbols = None if (symbols is None or self.runtime.cache.is_on_change(table)) else symbols
+        if changed_symbols is not None and not changed_symbols:
+            return
+        preencoded_all_market: Optional[str] = None
+        if changed_symbols is not None:
+            has_all_market = any(
+                (spec := s.subscriptions.get(table)) is not None and spec.symbol_set is None
+                for s in self._clients.values()
+            )
+            if has_all_market:
+                payload = self.runtime.cache.format_snapshot_payload(
+                    table,
+                    symbols=changed_symbols,
+                    envelope_type="snapshot",
+                )
+                if payload["count"] > 0:
+                    preencoded_all_market = _encode_json(payload)
+
         for session in list(self._clients.values()):
             spec = session.subscriptions.get(table)
-            if spec is not None and (on_change or spec.interval_ms == 0):
-                self._push_table_snapshot(session, spec, now_mono=now_mono)
+            if spec is not None:
+                self._push_table_snapshot(
+                    session,
+                    spec,
+                    changed_symbols=changed_symbols,
+                    preencoded_all_market=preencoded_all_market,
+                )
 
     async def _on_runtime_status(self, event: StatusEvent) -> None:
         """将主备源切换/恢复/断连事件主动推流至订阅了对应表的客户端。"""
         payload = event.to_ws_dict()
         for session in list(self._clients.values()):
             if event.table in session.subscriptions:
-                self._enqueue_json(session, payload, is_streaming_snapshot=False)
+                self._enqueue_json(session, payload)
 
     def _resolve_tables(self, raw_tables: Any) -> Tuple[Optional[List[str]], Optional[str]]:
         if not isinstance(raw_tables, list) or not raw_tables:
@@ -302,19 +296,6 @@ class LivingWSServer:
             self._enqueue_json(session, _error_ack(req_id, "subscribe", err or "invalid tables"))
             return
 
-        interval_raw = msg.get("interval_ms", DEFAULT_INTERVAL_MS)
-        if isinstance(interval_raw, bool):
-            self._enqueue_json(session, _error_ack(req_id, "subscribe", "'interval_ms' 必须是整数"))
-            return
-        try:
-            interval_ms = int(interval_raw)
-        except (TypeError, ValueError):
-            self._enqueue_json(session, _error_ack(req_id, "subscribe", "'interval_ms' 必须是整数"))
-            return
-        if interval_ms < 0:
-            self._enqueue_json(session, _error_ack(req_id, "subscribe", "'interval_ms' 不能为负数"))
-            return
-
         try:
             symbols = self._parse_symbols(msg.get("symbols"))
         except ValueError as exc:
@@ -333,18 +314,14 @@ class LivingWSServer:
             },
         )
 
-        now_mono = time.monotonic()
         for table in resolved_tables:
             spec = _SubscriptionSpec(
                 table=table,
                 symbols=symbols,
-                interval_ms=interval_ms,
             )
             session.subscriptions[table] = spec
-            # 若内存缓冲已有暖数据，订阅后立即回送首帧消除冷启动等待
-            self._push_table_snapshot(session, spec, now_mono=now_mono)
-
-        session.wakeup_timer.set()
+            # 若内存缓冲已有暖数据，订阅后立即回送全量基线首帧消除冷启动等待
+            self._push_table_snapshot(session, spec)
 
     def _handle_unsubscribe(self, session: _ClientSession, msg: Dict[str, Any], req_id: Optional[str]) -> None:
         raw_tables = msg.get("tables")
@@ -370,7 +347,6 @@ class LivingWSServer:
                 "ts": now_ms(),
             },
         )
-        session.wakeup_timer.set()
 
     def _handle_snapshot(self, session: _ClientSession, msg: Dict[str, Any], req_id: Optional[str]) -> None:
         """处理按需单次截面点查（WS ``snapshot`` 操作）。"""
@@ -442,12 +418,7 @@ class LivingWSServer:
                 entry = await sub.queue.get()
                 if int(entry.get("id", 0)) <= min_exclusive_id:
                     continue
-                self._enqueue_json(
-                    session,
-                    {"type": "log", "data": entry},
-                    is_streaming_snapshot=True,
-                    table="__logs__",
-                )
+                self._enqueue_json(session, {"type": "log", "data": entry})
         except asyncio.CancelledError:
             pass
 
@@ -548,35 +519,8 @@ class LivingWSServer:
 
     async def _sender_loop(self, session: _ClientSession) -> None:
         while True:
-            msg = await session.queue.get()
-            await session.websocket.send(msg.payload_text)
-
-    async def _timer_loop(self, session: _ClientSession) -> None:
-        """为周期订阅（interval_ms > 0）按需唤醒投递最新快照。"""
-        while True:
-            session.wakeup_timer.clear()
-            now_mono = time.monotonic()
-            next_due: Optional[float] = None
-
-            for spec in list(session.subscriptions.values()):
-                if spec.interval_ms <= 0 or self.runtime.cache.is_on_change(spec.table):
-                    continue
-                period_s = spec.interval_ms / 1000.0
-                due_at = spec.last_pushed_at + period_s
-                if now_mono >= due_at:
-                    self._push_table_snapshot(session, spec, now_mono=now_mono)
-                    due_at = now_mono + period_s
-                if next_due is None or due_at < next_due:
-                    next_due = due_at
-
-            if next_due is None:
-                await session.wakeup_timer.wait()
-            else:
-                wait_s = max(0.005, next_due - time.monotonic())
-                try:
-                    await asyncio.wait_for(session.wakeup_timer.wait(), timeout=wait_s)
-                except asyncio.TimeoutError:
-                    pass
+            payload_text = await session.queue.get()
+            await session.websocket.send(payload_text)
 
     async def _handle_connection(self, websocket: ServerConnection) -> None:
         client_id = self._next_client_id
@@ -584,13 +528,12 @@ class LivingWSServer:
         session = _ClientSession(
             client_id=client_id,
             websocket=websocket,
-            queue=_BoundedClientQueue(maxsize=self._max_client_queue),
+            queue=asyncio.Queue(maxsize=self._max_client_queue),
         )
         self._clients[client_id] = session
         logger.info(f"[Living:WS] 客户端 #{client_id} 已连接: remote={websocket.remote_address}")
 
         sender_task = asyncio.create_task(self._sender_loop(session), name=f"living-ws-send-{client_id}")
-        timer_task = asyncio.create_task(self._timer_loop(session), name=f"living-ws-timer-{client_id}")
 
         try:
             async for raw in websocket:
@@ -602,13 +545,13 @@ class LivingWSServer:
         finally:
             self._stop_log_subscription(session)
             self._clients.pop(client_id, None)
-            for task in (sender_task, timer_task):
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(sender_task, timer_task, return_exceptions=True)
-            logger.info(
-                f"[Living:WS] 客户端 #{client_id} 已断开 (dropped_frames={session.queue.dropped_count})"
-            )
+            if not sender_task.done():
+                sender_task.cancel()
+            pending_tasks: List[asyncio.Task[Any]] = [sender_task]
+            if session.close_task is not None:
+                pending_tasks.append(session.close_task)
+            await asyncio.gather(*pending_tasks, return_exceptions=True)
+            logger.info(f"[Living:WS] 客户端 #{client_id} 已断开")
 
     async def start(self) -> None:
         """启动运行时（若由本服务端托管）并监听 WebSocket 端口。"""

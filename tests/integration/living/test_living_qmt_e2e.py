@@ -3,32 +3,43 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import socket
 import threading
 import time
 from datetime import datetime
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 import polars as pl
 import pytest
 import uvicorn
+import websockets
 from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 
 from cq.data.living.cache import SnapshotCache
 from cq.data.living.calendar.service import TradeCalendarService
 from cq.data.living.config.models import (
     CalendarConfig,
+    FallbackConfig,
     FieldConfig,
+    FlushConfig,
     LivingConfig,
     ProviderConfig,
+    ServerConfig,
+    SourceItemConfig,
+    StorageConfig,
+    StreamConfig,
     TimeseriesConfig,
 )
 from cq.data.living.context import LivingContext
 from cq.data.living.fields import FieldSourceRegistry
-from cq.data.living.provider import QmtAIndexProvider, QmtAShareProvider
+from cq.data.living.model import AShareSnapshotFrame
+from cq.data.living.provider import BaseQuoteProvider, ProbeResult, QmtAIndexProvider, QmtAShareProvider
+from cq.data.living.runtime import LivingRuntime
 from cq.data.living.scheduled_runner import ScheduledTableRunner
-from cq.data.living.storage import ScheduledStorage
+from cq.data.living.server import LivingWSServer
+from cq.data.living.storage import ScheduledStorage, StreamStorage
 from cq.data.living.timeseries import TimeseriesSourceRegistry
 
 MOCK_TOKEN = "e2e-quote-secret"
@@ -320,3 +331,538 @@ async def test_living_qmt_ws_shared_stream_and_scheduled_tables_e2e(mock_qmt_gat
     finally:
         await ts_runner.close()
         await fl_runner.close()
+
+
+class _MockGatewayController:
+    """跨线程控制本地真实 FastAPI Mock QMT Gateway（动态推送 Tick、修改 REST 价格与触发 1008 断连）。"""
+
+    def __init__(self) -> None:
+        self.ws_connections: int = 0
+        self.full_tick_calls: int = 0
+        self.reject_ws: bool = False
+        self.ticks: Dict[str, Dict[str, Any]] = {
+            "sh.600000": {
+                "time": MOCK_TS_MS,
+                "lastPrice": 10.50,
+                "open": 10.20,
+                "high": 10.70,
+                "low": 10.10,
+                "lastClose": 10.00,
+                "volume": 50000.0,
+                "amount": 52500000.0,
+                "bidPrice": [10.49, 10.48, 10.47, 10.46, 10.45],
+                "bidVol": [100, 200, 300, 400, 500],
+                "askPrice": [10.50, 10.51, 10.52, 10.53, 10.54],
+                "askVol": [110, 210, 310, 410, 510],
+            },
+            "sz.000001": {
+                "time": MOCK_TS_MS,
+                "lastPrice": 12.80,
+                "open": 12.60,
+                "high": 12.90,
+                "low": 12.50,
+                "lastClose": 12.55,
+                "volume": 32000.0,
+                "amount": 40960000.0,
+                "bidPrice": [12.79, 12.78, 12.77, 12.76, 12.75],
+                "bidVol": [80, 90, 100, 110, 120],
+                "askPrice": [12.80, 12.81, 12.82, 12.83, 12.84],
+                "askVol": [85, 95, 105, 115, 125],
+            },
+            "sh.000001": {
+                "time": MOCK_TS_MS,
+                "lastPrice": 3410.25,
+                "open": 3400.0,
+                "high": 3420.0,
+                "low": 3395.0,
+                "lastClose": 3398.0,
+                "volume": 300000000.0,
+                "amount": 410000000000.0,
+            },
+        }
+        self._lock = threading.Lock()
+        self._ws_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._active_ws: Optional[WebSocket] = None
+
+    def register_ws(self, loop: asyncio.AbstractEventLoop, ws: WebSocket) -> None:
+        with self._lock:
+            self._ws_loop = loop
+            self._active_ws = ws
+
+    def unregister_ws(self, ws: WebSocket) -> None:
+        with self._lock:
+            if self._active_ws is ws:
+                self._active_ws = None
+
+    def push_ticks(self, ticks: Dict[str, Dict[str, Any]], ts: int) -> None:
+        for sym, tick in ticks.items():
+            self.ticks[sym] = dict(tick)
+        with self._lock:
+            loop, ws = self._ws_loop, self._active_ws
+        assert loop is not None and ws is not None, "No active WS connection to push ticks"
+        fut = asyncio.run_coroutine_threadsafe(
+            ws.send_json({"type": "event", "topic": "quote.tick", "ts": ts, "data": {"ticks": ticks}}),
+            loop,
+        )
+        fut.result(timeout=3.0)
+
+    def close_ws(self, code: int = 1008, reason: str = "slow consumer") -> None:
+        with self._lock:
+            loop, ws = self._ws_loop, self._active_ws
+        assert loop is not None and ws is not None, "No active WS connection to close"
+        fut = asyncio.run_coroutine_threadsafe(ws.close(code=code, reason=reason), loop)
+        fut.result(timeout=3.0)
+
+
+@pytest.fixture()
+def controllable_qmt_gateway():
+    controller = _MockGatewayController()
+    app = FastAPI()
+
+    def _check_auth(authorization: str | None) -> None:
+        if authorization != f"Bearer {MOCK_TOKEN}":
+            raise HTTPException(status_code=401, detail="Unauthorized")
+
+    @app.post("/v1/quote/full-tick")
+    async def full_tick(body: Dict[str, Any], authorization: str | None = Header(default=None)) -> Dict[str, Any]:
+        _check_auth(authorization)
+        controller.full_tick_calls += 1
+        symbols = body.get("symbols") or []
+        ticks = {sym: dict(controller.ticks[sym]) for sym in symbols if sym in controller.ticks}
+        return {"ticks": ticks, "timestamp": MOCK_TS_MS}
+
+    @app.websocket("/v1/ws")
+    async def ws_endpoint(websocket: WebSocket) -> None:
+        if websocket.headers.get("authorization") != f"Bearer {MOCK_TOKEN}":
+            await websocket.close(code=4401)
+            return
+        if controller.reject_ws:
+            await websocket.close(code=1013, reason="gateway unavailable")
+            return
+        await websocket.accept()
+        controller.ws_connections += 1
+        controller.register_ws(asyncio.get_running_loop(), websocket)
+        try:
+            while True:
+                msg = await websocket.receive_json()
+                op = msg.get("op")
+                if op == "subscribe":
+                    await websocket.send_json(
+                        {"type": "ack", "req_id": msg.get("req_id"), "topic": msg.get("topic")}
+                    )
+                elif op == "ping":
+                    await websocket.send_json({"type": "pong", "req_id": msg.get("req_id")})
+        except WebSocketDisconnect:
+            return
+        finally:
+            controller.unregister_ws(websocket)
+
+    port = _free_port()
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error", ws="websockets-sansio")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 5.0
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert server.started, "Controllable Mock QMT gateway failed to start"
+
+    yield f"http://127.0.0.1:{port}", controller
+
+    server.should_exit = True
+    thread.join(timeout=5.0)
+
+
+class _AlwaysInSessionCalendar:
+    async def ensure_ready(self, *, save: bool = True) -> bool:
+        return True
+
+    def is_in_session(self, dt: Optional[datetime] = None) -> bool:
+        return True
+
+    def seconds_until_next_session(self, dt: Optional[datetime] = None, max_sleep: float = 60.0) -> float:
+        return 0.05
+
+    def get_status(self) -> Dict[str, Any]:
+        return {"ready": True, "in_session": True}
+
+
+def _write_e2e_calendar(path) -> None:
+    path.write_text(
+        json.dumps(
+            {
+                "market": "cn_stock",
+                "source": "mock",
+                "updated_at": "2025-12-15T08:00:00+08:00",
+                "days": ["2025-12-15"],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.asyncio
+async def test_living_qmt_ws_push_full_chain_e2e(controllable_qmt_gateway, tmp_path) -> None:
+    """链路 1：真实 Mock QMT Gateway -> 共享 WS Push -> LivingRuntime -> LivingWSServer -> 真实客户端增量推流与归档。"""
+    base_url, ctrl = controllable_qmt_gateway
+    cal_file = tmp_path / "cal.json"
+    _write_e2e_calendar(cal_file)
+    storage_dir = tmp_path / "living_data"
+
+    cfg = LivingConfig(
+        providers={"qmt": {"url": base_url, "token": MOCK_TOKEN, "mode": "ws", "timeout": 5.0}},
+        storage=StorageConfig(enabled=True, dir=str(storage_dir)),
+        server=ServerConfig(ws="ws://127.0.0.1:0/ws"),
+        calendars={
+            "cn_stock": CalendarConfig(
+                sources=[SourceItemConfig(name="szse")],
+                sessions=["09:30-11:30", "13:00-15:00"],
+                timezone="Asia/Shanghai",
+                file=str(cal_file),
+                update_at=None,
+            )
+        },
+        streams=[
+            StreamConfig(
+                table="ashare.snapshot",
+                calendar="cn_stock",
+                # 故意设置超大 interval，验证 push 模式完全不受 interval 阻塞
+                interval="60s",
+                push_window="20ms",
+                close_delay="0s",
+                flush=FlushConfig(chunk="10m", archive="15:05"),
+                sources=[ProviderConfig(name="qmt", priority=1)],
+            ),
+            StreamConfig(
+                table="aindex.snapshot",
+                calendar="cn_stock",
+                interval="60s",
+                push_window="20ms",
+                close_delay="0s",
+                flush=FlushConfig(chunk="10m", archive="15:05"),
+                sources=[ProviderConfig(name="qmt", priority=1)],
+            ),
+        ],
+    )
+
+    rt = LivingRuntime(
+        cfg,
+        calendar_factory=lambda *_: _AlwaysInSessionCalendar(),  # type: ignore[arg-type]
+        symbols_override={
+            "ashare.snapshot": ["sh.600000", "sz.000001"],
+            "aindex.snapshot": ["sh.000001"],
+        },
+    )
+    ws_server = LivingWSServer(rt, cfg.server, manage_runtime=True)
+    await ws_server.start()
+    try:
+        # 1) 等待两条 push 流完成冷启动全量基线（不得等 60s）
+        for _ in range(80):
+            s_cnt = rt.cache.get_table_meta("ashare.snapshot")[0]
+            i_cnt = rt.cache.get_table_meta("aindex.snapshot")[0]
+            if s_cnt == 2 and i_cnt == 1:
+                break
+            await asyncio.sleep(0.02)
+        assert rt.cache.get_table_meta("ashare.snapshot")[0] == 2
+        assert rt.cache.get_table_meta("aindex.snapshot")[0] == 1
+        assert ctrl.ws_connections == 1  # 双表严格共享 1 条真实 WS 连接
+
+        async with (
+            websockets.connect(ws_server.ws_url) as ws_all,
+            websockets.connect(ws_server.ws_url) as ws_watch,
+        ):
+            # 2) 订阅立即收到全量基线首帧（含冷门股 sz.000001 REST 预热）
+            await ws_all.send(
+                json.dumps({"op": "subscribe", "req_id": "sub-all", "tables": ["ashare.snapshot", "aindex.snapshot"]})
+            )
+            await ws_watch.send(
+                json.dumps(
+                    {"op": "subscribe", "req_id": "sub-watch", "tables": ["ashare.snapshot"], "symbols": ["sz.000001"]}
+                )
+            )
+
+            assert json.loads(await asyncio.wait_for(ws_all.recv(), timeout=2.0))["type"] == "ack"
+            b1 = json.loads(await asyncio.wait_for(ws_all.recv(), timeout=2.0))
+            b2 = json.loads(await asyncio.wait_for(ws_all.recv(), timeout=2.0))
+            baselines = {b1["table"]: b1, b2["table"]: b2}
+            assert baselines["ashare.snapshot"]["count"] == 2
+            assert baselines["aindex.snapshot"]["count"] == 1
+
+            assert json.loads(await asyncio.wait_for(ws_watch.recv(), timeout=2.0))["type"] == "ack"
+            watch_base = json.loads(await asyncio.wait_for(ws_watch.recv(), timeout=2.0))
+            assert watch_base["count"] == 1
+            assert watch_base["data"][0][0] == "sz.000001"
+
+            # 3) Mock Gateway 推单股 sh.600000 更新 -> ws_all 只收 1 条增量、ws_watch 静默、aindex 不串帧
+            ctrl.push_ticks(
+                {
+                    "sh.600000": {
+                        **ctrl.ticks["sh.600000"],
+                        "time": MOCK_TS_MS + 3000,
+                        "lastPrice": 10.88,
+                        "volume": 55000.0,
+                        "amount": 59840000.0,
+                    }
+                },
+                ts=MOCK_TS_MS + 3000,
+            )
+            delta_stock = json.loads(await asyncio.wait_for(ws_all.recv(), timeout=2.0))
+            assert delta_stock["table"] == "ashare.snapshot"
+            assert delta_stock["count"] == 1
+            assert delta_stock["data"][0][0] == "sh.600000"
+            assert delta_stock["data"][0][3] == pytest.approx(10.88)
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(ws_watch.recv(), timeout=0.08)
+
+            # 4) Mock Gateway 推指数 sh.000001 更新 -> 仅触发 aindex.snapshot 增量
+            ctrl.push_ticks(
+                {
+                    "sh.000001": {
+                        **ctrl.ticks["sh.000001"],
+                        "time": MOCK_TS_MS + 6000,
+                        "lastPrice": 3425.50,
+                    }
+                },
+                ts=MOCK_TS_MS + 6000,
+            )
+            delta_idx = json.loads(await asyncio.wait_for(ws_all.recv(), timeout=2.0))
+            assert delta_idx["table"] == "aindex.snapshot"
+            assert delta_idx["count"] == 1
+            assert delta_idx["data"][0][0] == "sh.000001"
+            assert delta_idx["data"][0][3] == pytest.approx(3425.50)
+
+            # 5) Pull 点查 (op="snapshot") 返回完整 2 条最新截面；health 显示 delivery_mode="push"
+            await ws_all.send(json.dumps({"op": "snapshot", "req_id": "pull-1", "table": "ashare.snapshot"}))
+            pull_msg = json.loads(await asyncio.wait_for(ws_all.recv(), timeout=2.0))
+            assert pull_msg["req_id"] == "pull-1"
+            assert pull_msg["count"] == 2
+
+            await ws_all.send(json.dumps({"op": "health", "req_id": "h-1"}))
+            health_msg = json.loads(await asyncio.wait_for(ws_all.recv(), timeout=2.0))
+            assert health_msg["streams"]["ashare.snapshot"]["delivery_mode"] == "push"
+            assert health_msg["streams"]["aindex.snapshot"]["delivery_mode"] == "push"
+    finally:
+        await ws_server.stop()
+
+    # 6) 归档落盘验证：基线 (2) + 增量 (1) 全部真实持久化为 Parquet
+    ashare_storage = rt._stream_storages["ashare.snapshot"]
+    assert isinstance(ashare_storage, StreamStorage)
+    await ashare_storage.archive()
+    parquet_files = list((storage_dir / "ashare.snapshot").rglob("data.parquet"))
+    assert len(parquet_files) == 1
+    df = pl.read_parquet(parquet_files[0])
+    assert len(df) == 3
+    assert set(df["symbol"].to_list()) == {"sh.600000", "sz.000001"}
+    assert 10.88 in df["price"].to_list()
+
+
+@pytest.mark.asyncio
+async def test_living_qmt_ws_1008_failover_rebaseline_and_recovery_e2e(controllable_qmt_gateway, tmp_path) -> None:
+    """链路 2：QMT WS 1008 断线 -> Failover 降级备源并推 status -> 网关恢复重连 rebaseline 补冷门股 -> 切回 push。"""
+    base_url, ctrl = controllable_qmt_gateway
+    cal_file = tmp_path / "cal.json"
+    _write_e2e_calendar(cal_file)
+
+    class _BackupPollProvider(BaseQuoteProvider[AShareSnapshotFrame]):
+        source_name = "tencent"
+        supported_table = "ashare.snapshot"
+        delivery_mode = "poll"
+        requires_symbols = True
+        supports_full_market = False
+
+        async def probe(self) -> ProbeResult:
+            return ProbeResult(ok=True, latency_ms=1.0, provider=self.name, table=self.supported_table, sample_count=1)
+
+        async def fetch_quotes(self, symbols: Optional[Sequence[str]] = None) -> List[AShareSnapshotFrame]:
+            return [
+                AShareSnapshotFrame(
+                    symbol=s,
+                    timestamp=MOCK_TS_MS + 9000,
+                    datetime="2025-12-15T09:50:09.000+08:00",
+                    price=9.99,
+                    open=10.0,
+                    high=10.0,
+                    low=9.99,
+                    close=9.99,
+                    preclose=10.0,
+                    volume=100.0,
+                    amount=999.0,
+                )
+                for s in (symbols or [])
+            ]
+
+    cfg = LivingConfig(
+        providers={"qmt": {"url": base_url, "token": MOCK_TOKEN, "mode": "ws", "timeout": 5.0}},
+        storage=StorageConfig(enabled=False, dir=str(tmp_path)),
+        server=ServerConfig(ws="ws://127.0.0.1:0/ws"),
+        calendars={
+            "cn_stock": CalendarConfig(
+                sources=[SourceItemConfig(name="szse")],
+                sessions=["09:30-11:30", "13:00-15:00"],
+                timezone="Asia/Shanghai",
+                file=str(cal_file),
+                update_at=None,
+            )
+        },
+        streams=[
+            StreamConfig(
+                table="ashare.snapshot",
+                calendar="cn_stock",
+                interval="0.1s",
+                push_window="20ms",
+                close_delay="0s",
+                flush=FlushConfig(chunk="10m", archive="15:05"),
+                fallback=FallbackConfig(max_failures=1, health_check="0.1s"),
+                sources=[
+                    ProviderConfig(name="qmt", priority=1),
+                    ProviderConfig(name="tencent", priority=2),
+                ],
+            )
+        ],
+    )
+
+    def _factory(pcfg: ProviderConfig, table: str) -> BaseQuoteProvider:
+        if pcfg.name == "qmt":
+            return QmtAShareProvider(config=pcfg)
+        return _BackupPollProvider(config=pcfg)
+
+    rt = LivingRuntime(
+        cfg,
+        provider_factory=_factory,
+        calendar_factory=lambda *_: _AlwaysInSessionCalendar(),  # type: ignore[arg-type]
+        symbols_override={"ashare.snapshot": ["sh.600000", "sz.000001"]},
+    )
+    ws_server = LivingWSServer(rt, cfg.server, manage_runtime=True)
+    runner = rt.runners["ashare.snapshot"]
+    await ws_server.start()
+    try:
+        for _ in range(80):
+            if rt.cache.get_table_meta("ashare.snapshot")[0] == 2 and runner.active_provider_name == "qmt":
+                break
+            await asyncio.sleep(0.02)
+        assert runner.active_provider_name == "qmt"
+        assert runner.active_delivery_mode == "push"
+
+        async with websockets.connect(ws_server.ws_url) as ws:
+            await ws.send(json.dumps({"op": "subscribe", "req_id": "s1", "tables": ["ashare.snapshot"]}))
+            assert json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))["type"] == "ack"
+            assert json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))["type"] == "snapshot"
+
+            # 1) 网关拒绝重连并以 1008 踢掉 WS -> 立即降级至 tencent (poll) 并推 status 事件
+            ctrl.reject_ws = True
+            ctrl.close_ws(code=1008, reason="slow consumer")
+
+            saw_failover_status = False
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
+                if msg.get("type") == "status" and msg.get("active_provider") == "tencent":
+                    saw_failover_status = True
+                    break
+            assert saw_failover_status is True
+            assert runner.active_provider_name == "tencent"
+            assert runner.active_delivery_mode == "poll"
+
+            # 2) 网关恢复接受重连并更新冷门股 sz.000001 价格 -> QMT 自动重连 rebaseline 并恢复切回 push
+            ctrl.ticks["sz.000001"] = {
+                **ctrl.ticks["sz.000001"],
+                "time": MOCK_TS_MS + 15000,
+                "lastPrice": 13.66,
+            }
+            ctrl.reject_ws = False
+
+            saw_recover_status = False
+            saw_rebased_cold_stock = False
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and not (saw_recover_status and saw_rebased_cold_stock):
+                msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=3.0))
+                if msg.get("type") == "status" and msg.get("active_provider") == "qmt":
+                    saw_recover_status = True
+                elif msg.get("type") == "snapshot":
+                    for row in msg.get("data", []):
+                        if row[0] == "sz.000001" and abs(float(row[3]) - 13.66) < 1e-6:
+                            saw_rebased_cold_stock = True
+            assert saw_recover_status is True
+            assert saw_rebased_cold_stock is True
+            assert runner.active_provider_name == "qmt"
+            assert runner.active_delivery_mode == "push"
+            assert ctrl.ws_connections >= 2
+    finally:
+        await ws_server.stop()
+
+
+@pytest.mark.asyncio
+async def test_living_qmt_rest_poll_full_chain_e2e(controllable_qmt_gateway, tmp_path) -> None:
+    """链路 3：QMT REST 模式 (mode='rest' -> delivery_mode='poll') 全链路端到端验证，零 WS 建连。"""
+    base_url, ctrl = controllable_qmt_gateway
+    cal_file = tmp_path / "cal.json"
+    _write_e2e_calendar(cal_file)
+
+    cfg = LivingConfig(
+        providers={"qmt": {"url": base_url, "token": MOCK_TOKEN, "mode": "rest", "timeout": 5.0}},
+        storage=StorageConfig(enabled=False, dir=str(tmp_path)),
+        server=ServerConfig(ws="ws://127.0.0.1:0/ws"),
+        calendars={
+            "cn_stock": CalendarConfig(
+                sources=[SourceItemConfig(name="szse")],
+                sessions=["09:30-11:30", "13:00-15:00"],
+                timezone="Asia/Shanghai",
+                file=str(cal_file),
+                update_at=None,
+            )
+        },
+        streams=[
+            StreamConfig(
+                table="ashare.snapshot",
+                calendar="cn_stock",
+                interval="0.08s",
+                close_delay="0s",
+                flush=FlushConfig(chunk="10m", archive="15:05"),
+                sources=[ProviderConfig(name="qmt", priority=1)],
+            )
+        ],
+    )
+
+    rt = LivingRuntime(
+        cfg,
+        calendar_factory=lambda *_: _AlwaysInSessionCalendar(),  # type: ignore[arg-type]
+        symbols_override={"ashare.snapshot": ["sh.600000", "sz.000001"]},
+    )
+    ws_server = LivingWSServer(rt, cfg.server, manage_runtime=True)
+    await ws_server.start()
+    try:
+        for _ in range(50):
+            if rt.cache.get_table_meta("ashare.snapshot")[0] == 2:
+                break
+            await asyncio.sleep(0.02)
+        assert ctrl.ws_connections == 0
+        assert ctrl.full_tick_calls >= 1
+
+        async with websockets.connect(ws_server.ws_url) as ws:
+            await ws.send(json.dumps({"op": "health", "req_id": "h-rest"}))
+            h = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
+            assert h["streams"]["ashare.snapshot"]["delivery_mode"] == "poll"
+
+            await ws.send(json.dumps({"op": "subscribe", "req_id": "s-rest", "tables": ["ashare.snapshot"]}))
+            assert json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))["type"] == "ack"
+            base = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
+            assert base["count"] == 2
+
+            # 更新 REST 返回价，验证下一轮 poll 自动拉取并推流到下游 WS 客户端
+            ctrl.ticks["sh.600000"] = {
+                **ctrl.ticks["sh.600000"],
+                "time": MOCK_TS_MS + 20000,
+                "lastPrice": 11.22,
+            }
+            saw_updated = False
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and not saw_updated:
+                snap = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
+                if snap.get("type") == "snapshot":
+                    for row in snap.get("data", []):
+                        if row[0] == "sh.600000" and abs(float(row[3]) - 11.22) < 1e-6:
+                            saw_updated = True
+            assert saw_updated is True
+            assert ctrl.ws_connections == 0
+    finally:
+        await ws_server.stop()

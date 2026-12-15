@@ -30,7 +30,12 @@ from cq.data.living.config.models import (
     SymbolsConfig,
     parse_duration,
 )
-from cq.data.living.context import LivingContext, SnapshotListener, StatusEvent, StatusListener
+from cq.data.living.context import (
+    LivingContext,
+    SnapshotListener,
+    StatusEvent,
+    StatusListener,
+)
 from cq.data.living.events import EventSourceRegistry
 from cq.data.living.failover import FailoverChain
 from cq.data.living.fields import FieldSourceRegistry
@@ -52,9 +57,10 @@ SymbolPoolFactory = Callable[[SymbolsConfig, str], SymbolPoolService]
 
 class StreamRunner:
     """
-    单条实时行情流采集执行器。
-    职责严格收敛为：盘中按 interval 采集 → 更新 SnapshotCache → 微批写入 .staging；
-    非交易时段依据 TradeCalendarService 精确计算休眠时长，不再兼管日历刷新与盘后归档。
+    单条实时行情流采集执行器，统一编排 poll（定时轮询）与 push（事件驱动）双采集模式：
+    - poll 模式按 stream.interval 周期拉取全量快照；
+    - push 模式忽略 stream.interval，经可选微批合并窗口等待上游增量推送并原样入缓存/落盘；
+    - 非交易时段依据 TradeCalendarService 精确计算休眠时长，故障时经 FailoverChain 无感切换。
     """
 
     def __init__(
@@ -91,6 +97,8 @@ class StreamRunner:
         self._last_in_session: Optional[bool] = None
         self._last_flush_mono: float = time.monotonic()
         self._flush_task: Optional[asyncio.Task[int]] = None
+        self._last_push_activity_mono: float = time.monotonic()
+        self._push_backoff_seconds: float = 0.0
 
         self.cache.register_table(self.table)
 
@@ -104,6 +112,12 @@ class StreamRunner:
     @property
     def is_connected(self) -> bool:
         return self._chain.is_connected if self._chain is not None else False
+
+    @property
+    def active_delivery_mode(self) -> str:
+        if self._chain is not None and self._chain.is_connected and self._chain.active_slot is not None:
+            return self._chain.active_slot.item.delivery_mode
+        return "poll"
 
     def is_in_session(self) -> bool:
         """当前流是否处于可采集交易时段窗口。"""
@@ -210,11 +224,24 @@ class StreamRunner:
         res = await provider.probe()
         return res.ok, res.error
 
-    async def poll_once(self) -> int:
-        """
-        执行单次采样周期：高优先级探活恢复、必要时获取标的池、行情拉取与缓冲区更新。
-        返回本轮写入缓冲区的记录条数。
-        """
+    async def _resolve_symbols_for_provider(self, provider: BaseQuoteProvider) -> Optional[List[str]]:
+        if not (provider.requires_symbols or not provider.supports_full_market):
+            return None
+        return await self._resolve_symbols()
+
+    async def _commit_frames(self, slot_name: str, frames: Sequence[Any]) -> int:
+        if not frames:
+            return 0
+        update_ts = now_ms()
+        count = self.cache.update(self.table, frames, source=slot_name, ts=update_ts)
+        if self._storage is not None:
+            self._storage.append(frames)
+        if count > 0 and self._on_snapshot is not None:
+            changed_symbols = list(dict.fromkeys(f.symbol for f in frames))
+            await self._on_snapshot(self.table, update_ts, changed_symbols)
+        return count
+
+    async def _ensure_chain_ready(self) -> bool:
         if not self._opened:
             await self.open()
         assert self._chain is not None
@@ -224,10 +251,11 @@ class StreamRunner:
             connected, active_name, reason = recovered
             await self._emit_status(connected=connected, active_provider=active_name, reason=reason)
 
-        if not self._chain.is_connected:
-            return 0
+        return self._chain.is_connected
 
-        tried_indices: set[int] = set()
+    async def _poll_attempt(self, *, exclude_indices: Optional[set[int]] = None) -> int:
+        assert self._chain is not None
+        tried_indices: set[int] = set(exclude_indices) if exclude_indices else set()
         while True:
             attempt = self._chain.next_attempt_slot(tried_indices)
             if attempt is None:
@@ -239,30 +267,116 @@ class StreamRunner:
             if slot.item.cooldown_remaining() > 0:
                 continue
 
-            symbols_arg: Optional[List[str]] = None
-            if slot.item.requires_symbols or not slot.item.supports_full_market:
-                try:
-                    symbols_arg = await self._resolve_symbols()
-                except Exception as exc:
-                    logger.warning(f"[Living:{self.table}] 标的池解析失败 (不计入源故障): {exc}")
-                    return 0
+            try:
+                symbols_arg = await self._resolve_symbols_for_provider(slot.item)
+            except Exception as exc:
+                logger.warning(f"[Living:{self.table}] 标的池解析失败 (不计入源故障): {exc}")
+                return 0
 
             try:
                 frames = await slot.item.fetch_quotes(symbols_arg)
                 self._chain.record_success(slot)
-
-                update_ts = now_ms()
-                count = self.cache.update(self.table, frames, source=slot.name, ts=update_ts)
-                if self._storage is not None and frames:
-                    self._storage.append(frames)
-                if count > 0 and self._on_snapshot is not None:
-                    await self._on_snapshot(self.table, update_ts)
+                count = await self._commit_frames(slot.name, frames)
+                if slot.item.delivery_mode == "push" and self._chain.active_slot is slot:
+                    self._last_push_activity_mono = time.monotonic()
                 return count
             except Exception as exc:
                 _switched, status_change = self._chain.record_failure(slot, str(exc))
                 if status_change is not None:
                     connected, active_name, reason = status_change
                     await self._emit_status(connected=connected, active_provider=active_name, reason=reason)
+
+    async def poll_once(self) -> int:
+        """
+        执行单次 poll 采样周期：高优先级探活恢复、必要时获取标的池、行情拉取与缓冲区更新。
+        返回本轮写入缓冲区的记录条数。
+        """
+        if not await self._ensure_chain_ready():
+            return 0
+        return await self._poll_attempt()
+
+    def _push_error_backoff(self) -> float:
+        """计算 push 异常/瞬断退避时长（带 50ms 下界保护，避免 interval=0s 退化为 CPU 空转）。"""
+        return max(0.05, min(self.stream.interval_seconds, 1.0))
+
+    async def push_once(self, *, timeout: Optional[float] = None) -> int:
+        """
+        执行单次 push 事件等待周期：阻塞等待上游推送（首帧基线由驱动内部原子闭环）并原样入缓冲。
+        若当前激活源不是 push 模式或触发故障切换，立即跳过已失败槽位转由备源兜底。
+        """
+        self._push_backoff_seconds = 0.0
+        if not await self._ensure_chain_ready():
+            self._push_backoff_seconds = self._push_error_backoff()
+            return 0
+        assert self._chain is not None
+
+        slot = self._chain.active_slot
+        if (
+            slot is None
+            or slot.is_tripped
+            or slot.item.delivery_mode != "push"
+            or slot.item.cooldown_remaining() > 0
+        ):
+            cooldown = slot.item.cooldown_remaining() if slot is not None else 0.0
+            count = await self._poll_attempt()
+            # 主源冷却或无可用备源兜底时施加退避，既防止 run() 忙等，也避免冷却期零间隔高频请求 poll 备源
+            if self.active_delivery_mode == "push":
+                if cooldown > 0:
+                    self._push_backoff_seconds = max(0.05, min(cooldown, self.stream.interval_seconds or 1.0))
+                elif count == 0:
+                    self._push_backoff_seconds = self._push_error_backoff()
+            elif count > 0:
+                self._push_backoff_seconds = self.stream.interval_seconds
+            return count
+
+        try:
+            symbols_arg = await self._resolve_symbols_for_provider(slot.item)
+        except Exception as exc:
+            logger.warning(f"[Living:{self.table}] 标的池解析失败 (不计入源故障): {exc}")
+            self._push_backoff_seconds = self._push_error_backoff()
+            return 0
+
+        try:
+            frames = await slot.item.wait_push_quotes(
+                symbols_arg,
+                timeout=timeout,
+                coalesce_seconds=self.stream.push_window_seconds,
+            )
+            if frames:
+                self._chain.record_success(slot)
+                self._last_push_activity_mono = time.monotonic()
+                return await self._commit_frames(slot.name, frames)
+
+            # 静默超时时若超出心跳周期仍无任何推送，主动 probe() 防止半开死链假健康
+            stale_limit = self.stream.fallback.health_check_seconds
+            if stale_limit > 0 and (time.monotonic() - self._last_push_activity_mono) >= stale_limit:
+                ok, err = await self._probe_provider(slot.item)
+                if ok:
+                    self._last_push_activity_mono = time.monotonic()
+                else:
+                    raise RuntimeError(err or "Push provider silent health probe failed")
+            return 0
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            failed_idx = next((i for i, s in enumerate(self._chain.slots) if s is slot), None)
+            _switched, status_change = self._chain.record_failure(slot, str(exc))
+            if status_change is not None:
+                connected, active_name, reason = status_change
+                await self._emit_status(connected=connected, active_provider=active_name, reason=reason)
+            # 跳过刚失败的同一 push 槽位，避免 max_failures=2 下单轮双倍计数或读取陈旧缓存误清零计数
+            exclude = {failed_idx} if failed_idx is not None else None
+            count = await self._poll_attempt(exclude_indices=exclude)
+            if self._chain.active_slot is slot and not slot.is_tripped:
+                # 尚未熔断（如 max_failures=2 第 1 次瞬断）：给后台 WS 重连留出退避窗口，防止 1ms 内连撞 2 次直接熔断
+                self._push_backoff_seconds = self._push_error_backoff()
+            elif count > 0 and self.active_delivery_mode != "push":
+                # 已熔断切换至 poll 备源且本轮兜底已拉取成功：按 interval 正常节拍继续，避免切源瞬间双倍拉取
+                self._push_backoff_seconds = self.stream.interval_seconds
+            elif count == 0:
+                # 切源后备源本轮兜底亦失败：施加退避，避免 max_failures>1 的备源 1ms 内连撞熔断
+                self._push_backoff_seconds = self._push_error_backoff()
+            return count
 
     async def flush_chunk_if_due(self) -> None:
         """按 flush.chunk 周期在后台异步将内存缓冲微批刷入 .staging，不阻塞主采集循环。"""
@@ -307,10 +421,45 @@ class StreamRunner:
                 logger.error(f"[Living:{self.table}] 休市刷盘失败: {exc}")
         return False
 
+    async def _run_cancellable_push(self, stop_event: asyncio.Event, *, timeout: float) -> bool:
+        """在等待 push 推送期间响应 stop_event，停机时毫秒级打断等待。返回 True 表示收到停机信号。"""
+        push_task = asyncio.create_task(self.push_once(timeout=timeout))
+        stop_task = asyncio.create_task(stop_event.wait())
+        try:
+            done, pending = await asyncio.wait(
+                {push_task, stop_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        except BaseException:
+            for t in (push_task, stop_task):
+                t.cancel()
+                try:
+                    await t
+                except BaseException:
+                    pass
+            raise
+
+        for t in pending:
+            t.cancel()
+            try:
+                await t
+            except BaseException:
+                pass
+
+        if stop_event.is_set():
+            if push_task in done and not push_task.cancelled():
+                push_task.exception()
+            return True
+
+        if push_task in done:
+            push_task.result()
+        return False
+
     async def run(self, stop_event: asyncio.Event) -> None:
-        """持续运行盘中采集循环直至收到 stop_event。"""
+        """持续运行盘中采集循环直至收到 stop_event（自动按激活源适配 push / poll 模式）。"""
         await self.open()
         interval_s = self.stream.interval_seconds
+        push_wait_s = min(5.0, max(0.5, parse_duration(self.stream.flush.chunk)))
         self._last_flush_mono = time.monotonic()
 
         while not stop_event.is_set():
@@ -336,6 +485,27 @@ class StreamRunner:
                 except asyncio.TimeoutError:
                     continue
 
+            if self.active_delivery_mode == "push":
+                try:
+                    stopped = await self._run_cancellable_push(stop_event, timeout=push_wait_s)
+                    if stopped:
+                        break
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.exception(f"[Living:{self.table}] Push 采集发生未预期异常: {exc}")
+                    self._push_backoff_seconds = self._push_error_backoff()
+                await self.flush_chunk_if_due()
+                if self._push_backoff_seconds > 0:
+                    backoff_s = self._push_backoff_seconds
+                    self._push_backoff_seconds = 0.0
+                    try:
+                        await asyncio.wait_for(stop_event.wait(), timeout=backoff_s)
+                        break
+                    except asyncio.TimeoutError:
+                        pass
+                continue
+
             tick_start = time.monotonic()
             try:
                 await self.poll_once()
@@ -345,6 +515,10 @@ class StreamRunner:
                 logger.exception(f"[Living:{self.table}] 轮询发生未预期异常: {exc}")
 
             await self.flush_chunk_if_due()
+
+            # 若本轮 poll_once() 刚探测恢复至 push 主源，直接进入 push 事件循环，不空睡 interval_s
+            if self.active_delivery_mode == "push":
+                continue
 
             elapsed = time.monotonic() - tick_start
             wait_s = max(0.0, interval_s - elapsed)
@@ -361,6 +535,7 @@ class StreamRunner:
         return {
             "connected": self.is_connected,
             "active_provider": self.active_provider_name or source,
+            "delivery_mode": self.active_delivery_mode,
             "symbols": row_count if row_count > 0 else len(self._symbols),
             "in_session": self.is_in_session(),
             "last_update_ts": last_ts,

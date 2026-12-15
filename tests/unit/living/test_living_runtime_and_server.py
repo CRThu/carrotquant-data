@@ -34,7 +34,7 @@ from cq.data.living.config.models import (
 from cq.data.living.model.frame import AIndexSnapshotFrame, AShareSnapshotFrame
 from cq.data.living.provider.base import BaseQuoteProvider, ProbeResult
 from cq.data.living.runtime import LivingRuntime, StatusEvent, StreamRunner
-from cq.data.living.server import LivingWSServer, _BoundedClientQueue, _QueuedMessage
+from cq.data.living.server import DEFAULT_MAX_CLIENT_QUEUE, LivingWSServer
 from cq.data.living.cache import SnapshotCache
 from cq.data.living.symbols import SymbolPoolService
 from cq.data.living.utils import should_refresh_daily_cache
@@ -393,17 +393,13 @@ async def test_stream_runner_sleeps_outside_session():
     assert provider.fetch_calls == 0
 
 
-def test_bounded_client_queue_drops_oldest_snapshot_for_slow_consumer():
-    """验证慢消费者有界队列优先淘汰最旧快照帧且保留控制与最新行情帧。"""
-    q = _BoundedClientQueue(maxsize=3)
-    q.put(_QueuedMessage(payload_text="ack-1", is_streaming_snapshot=False))
-    q.put(_QueuedMessage(payload_text="snap-1", is_streaming_snapshot=True, table="ashare.snapshot"))
-    q.put(_QueuedMessage(payload_text="snap-2", is_streaming_snapshot=True, table="ashare.snapshot"))
-    # 第 4 条新快照进入时应丢弃 snap-1，保留 ack-1、snap-2 与 snap-3
-    q.put(_QueuedMessage(payload_text="snap-3", is_streaming_snapshot=True, table="ashare.snapshot"))
-
-    assert q.dropped_count == 1
-    assert [item.payload_text for item in q._items] == ["ack-1", "snap-2", "snap-3"]
+def test_default_max_client_queue_is_1024_and_rejects_non_positive():
+    """验证 WS 默认客户端队列容量为 1024 批，且拒绝非法 <= 0 容量。"""
+    assert DEFAULT_MAX_CLIENT_QUEUE == 1024
+    cfg = _build_test_config(port=0)
+    rt = LivingRuntime(cfg)
+    with pytest.raises(ValueError, match="max_client_queue"):
+        LivingWSServer(rt, cfg.server, max_client_queue=0, manage_runtime=False)
 
 
 @pytest.mark.asyncio
@@ -519,7 +515,6 @@ async def test_ws_server_auth_queries_subscriptions_and_status_push():
                         "req_id": "sub-1",
                         "tables": ["ashare.snapshot"],
                         "symbols": ["sh.600000"],
-                        "interval_ms": 0,
                     }
                 )
             )
@@ -549,25 +544,21 @@ async def test_ws_server_auth_queries_subscriptions_and_status_push():
             assert unsub_ack["type"] == "ack"
             assert unsub_ack["op"] == "unsubscribe"
 
-            # 4. 周期推流 (interval_ms > 0) 与非法操作显式错误 ack 校验
+            # 4. 增量订阅首帧全量基线 + 按需 snapshot (Pull) + 非法操作显式错误 ack 校验
             await ws2.send(
                 json.dumps(
                     {
                         "op": "subscribe",
-                        "req_id": "sub-periodic",
+                        "req_id": "sub-index",
                         "tables": ["aindex.snapshot"],
-                        "interval_ms": 40,
                     }
                 )
             )
             p_ack = json.loads(await asyncio.wait_for(ws2.recv(), timeout=2.0))
             assert p_ack["ok"] is True
             p_first = json.loads(await asyncio.wait_for(ws2.recv(), timeout=2.0))
-            p_second = json.loads(await asyncio.wait_for(ws2.recv(), timeout=2.0))
             assert p_first["table"] == "aindex.snapshot"
-            assert p_second["table"] == "aindex.snapshot"
 
-            # 退订周期推流后再校验错误 ack，避免 40ms 周期帧抢占响应顺序
             await ws2.send(json.dumps({"op": "unsubscribe", "req_id": "u-2", "tables": ["*"]}))
             while True:
                 msg = json.loads(await asyncio.wait_for(ws2.recv(), timeout=2.0))
@@ -1049,8 +1040,8 @@ async def test_runtime_start_rollback_and_server_serve_forever_cleanup(tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_runtime_health_prepare_order_force_stop_and_ws_bool_interval(tmp_path):
-    """验证 health 分类/archive_error、prepare 自愈顺序、强杀刷盘、跨日补偿不提前拉取及 WS 拒绝 bool interval_ms。"""
+async def test_runtime_health_prepare_order_force_stop_and_push_config(tmp_path):
+    """验证 health 分类/archive_error、prepare 自愈顺序、强杀刷盘、跨日补偿不提前拉取及 push_window 校验。"""
     from datetime import datetime
     from zoneinfo import ZoneInfo
     from cq.data.living.config.models import EventConfig, FieldConfig, TimeseriesConfig
@@ -1210,14 +1201,15 @@ async def test_runtime_health_prepare_order_force_stop_and_ws_bool_interval(tmp_
     assert ev_runner._pending_save is None
     assert fetch_count == 0
 
-    # 5) WS subscribe 拒绝布尔值 interval_ms
-    server = LivingWSServer(rt, cfg.server, manage_runtime=False)
-    async with server:
-        ws_uri = f"ws://127.0.0.1:{server.bound_port}/ws"
-        async with websockets.connect(ws_uri) as ws:
-            await ws.send(json.dumps({"op": "subscribe", "req_id": "sub-bool", "tables": ["aindex.snapshot"], "interval_ms": True}))
-            ack = json.loads(await ws.recv())
-            assert ack["type"] == "ack" and ack["req_id"] == "sub-bool" and ack["ok"] is False
+    # 5) 校验 push_window 负值拒绝与 health 包含 delivery_mode
+    with pytest.raises(ValueError, match="push_window"):
+        StreamConfig(
+            table="aindex.snapshot",
+            calendar="cn_stock",
+            push_window="-10ms",
+            flush=FlushConfig(archive="15:05"),
+        )
+    assert rt.get_health()["streams"]["aindex.snapshot"]["delivery_mode"] == "poll"
 
 
 @pytest.mark.asyncio
@@ -1582,3 +1574,592 @@ async def test_stream_runner_flush_failure_updates_cooldown_and_close_still_flus
     await runner.close()
     assert flaky.calls == 2
     assert flaky.pending == 0
+
+
+@pytest.mark.asyncio
+async def test_stream_runner_push_poll_failover_and_incremental_ws(tmp_path) -> None:
+    """验证 StreamRunner push/poll 双模式切换、忽略 interval、主备恢复与 WS 增量推送契约。"""
+    from cq.data.living.storage import StreamStorage
+
+    class _PushPrimaryProvider(BaseQuoteProvider[AShareSnapshotFrame]):
+        source_name = "push_src"
+        supported_table = "ashare.snapshot"
+        delivery_mode = "push"
+        requires_symbols = True
+        supports_full_market = False
+
+        def __init__(self, cfg: ProviderConfig) -> None:
+            super().__init__(cfg)
+            self.queue: asyncio.Queue[List[AShareSnapshotFrame] | Exception] = asyncio.Queue()
+            self.healthy = True
+            self.fetch_calls = 0
+
+        async def probe(self) -> ProbeResult:
+            return ProbeResult(
+                ok=self.healthy,
+                latency_ms=1.0,
+                provider=self.name,
+                table=self.supported_table,
+                sample_count=1 if self.healthy else 0,
+                error=None if self.healthy else "push down",
+            )
+
+        async def fetch_quotes(self, symbols=None):
+            self.fetch_calls += 1
+            if not self.healthy:
+                raise RuntimeError("push baseline down")
+            return [
+                AShareSnapshotFrame(
+                    symbol=s,
+                    timestamp=1797318000000,
+                    datetime="2026-12-15T15:00:00.000+08:00",
+                    price=10.0,
+                    open=10.0,
+                    high=10.0,
+                    low=10.0,
+                    close=10.0,
+                    preclose=10.0,
+                    volume=100.0,
+                    amount=1000.0,
+                )
+                for s in (symbols or [])
+            ]
+
+        async def wait_push_quotes(self, symbols=None, *, timeout=None, coalesce_seconds=0.05):
+            if self.fetch_calls == 0:
+                return await self.fetch_quotes(symbols)
+            item = await asyncio.wait_for(self.queue.get(), timeout=timeout)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+    class _PollBackupProvider(_MockQuoteProvider):
+        pass
+
+    # 非 push 驱动默认 wait_push_quotes 必须显式抛出 NotImplementedError
+    poll_backup = _PollBackupProvider("tencent", "ashare.snapshot")
+    with pytest.raises(NotImplementedError):
+        await poll_backup.wait_push_quotes(["sh.600000"])
+
+    push_primary = _PushPrimaryProvider(ProviderConfig(name="push_src", priority=1))
+    cal_file = tmp_path / "cal.json"
+    _write_valid_calendar_cache(cal_file, ["2026-12-15"])
+    cfg = LivingConfig(
+        storage=StorageConfig(enabled=True, dir=str(tmp_path)),
+        server=ServerConfig(ws="ws://127.0.0.1:0/ws"),
+        calendars={
+            "cn_stock": CalendarConfig(
+                sources=[SourceItemConfig(name="szse")],
+                sessions=["09:30-11:30", "13:00-15:00"],
+                timezone="Asia/Shanghai",
+                file=str(cal_file),
+                update_at=None,
+            )
+        },
+        streams=[
+            StreamConfig(
+                table="ashare.snapshot",
+                calendar="cn_stock",
+                # 故意把 interval 设很大，验证 push 模式完全不受 interval 控制
+                interval="60s",
+                push_window="0ms",
+                flush=FlushConfig(chunk="10m", archive="15:05"),
+                fallback=FallbackConfig(max_failures=1, health_check="0.01s"),
+                sources=[
+                    ProviderConfig(name="push_src", priority=1),
+                    ProviderConfig(name="tencent", priority=2),
+                ],
+            )
+        ],
+    )
+
+    def _factory(pcfg: ProviderConfig, table: str) -> BaseQuoteProvider:
+        if pcfg.name == "push_src":
+            return push_primary
+        return poll_backup
+
+    rt = LivingRuntime(
+        cfg,
+        provider_factory=_factory,
+        calendar_factory=lambda *_: _StubCalendar(in_session=True),
+        symbols_override={"ashare.snapshot": ["sh.600000", "sz.000001"]},
+        max_idle_sleep_seconds=0.05,
+    )
+    server = LivingWSServer(rt, cfg.server, manage_runtime=True)
+    runner = rt.runners["ashare.snapshot"]
+    storage = rt._stream_storages["ashare.snapshot"]
+    assert isinstance(storage, StreamStorage)
+
+    await server.start()
+    try:
+        # 1) 等待 push 冷启动基线完成（不应等待 interval=60s）
+        for _ in range(40):
+            if runner.active_provider_name == "push_src" and runner.active_delivery_mode == "push" and push_primary.fetch_calls >= 1:
+                row_cnt, _, _ = rt.cache.get_table_meta("ashare.snapshot")
+                if row_cnt == 2:
+                    break
+            await asyncio.sleep(0.02)
+        assert rt.cache.get_table_meta("ashare.snapshot")[0] == 2
+
+        # 2) WS 客户端全市场订阅先收 2 条基线，随后 push 1 条变更帧只增量推 1 条（不重发全量 2 条）
+        async with websockets.connect(f"{server.ws_url}") as ws_all, websockets.connect(f"{server.ws_url}") as ws_watch:
+            await ws_all.send(json.dumps({"op": "subscribe", "req_id": "all", "tables": ["ashare.snapshot"]}))
+            await ws_watch.send(json.dumps({"op": "subscribe", "req_id": "w", "tables": ["ashare.snapshot"], "symbols": ["sz.000001"]}))
+
+            assert json.loads(await asyncio.wait_for(ws_all.recv(), timeout=2.0))["type"] == "ack"
+            baseline_all = json.loads(await asyncio.wait_for(ws_all.recv(), timeout=2.0))
+            assert baseline_all["count"] == 2
+
+            assert json.loads(await asyncio.wait_for(ws_watch.recv(), timeout=2.0))["type"] == "ack"
+            baseline_watch = json.loads(await asyncio.wait_for(ws_watch.recv(), timeout=2.0))
+            assert baseline_watch["count"] == 1
+
+            # 仅推送 sh.600000 更新帧 -> ws_all 只收 1 条增量，ws_watch 订阅 sz.000001 不应被无效推送
+            await push_primary.queue.put(
+                [
+                    AShareSnapshotFrame(
+                        symbol="sh.600000",
+                        timestamp=1797318003000,
+                        datetime="2026-12-15T15:00:03.000+08:00",
+                        price=10.55,
+                        open=10.0,
+                        high=10.55,
+                        low=10.0,
+                        close=10.55,
+                        preclose=10.0,
+                        volume=200.0,
+                        amount=2110.0,
+                    )
+                ]
+            )
+            delta_msg = json.loads(await asyncio.wait_for(ws_all.recv(), timeout=2.0))
+            assert delta_msg["count"] == 1
+            assert delta_msg["data"][0][0] == "sh.600000"
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(ws_watch.recv(), timeout=0.08)
+
+            # op="snapshot" (Pull) 仍返回全市场 2 条截面，且原样保留到内存缓冲
+            await ws_all.send(json.dumps({"op": "snapshot", "req_id": "pull-1", "table": "ashare.snapshot"}))
+            pull_msg = json.loads(await asyncio.wait_for(ws_all.recv(), timeout=2.0))
+            assert pull_msg["req_id"] == "pull-1"
+            assert pull_msg["count"] == 2
+            assert storage.pending_count() == 3  # 2 基线 + 1 增量原样入内存缓冲
+
+            # 3) push 故障立即触发降级到 poll 备源 tencent，随后恢复主源 push_src 并切回 push
+            push_primary.healthy = False
+            await push_primary.queue.put(RuntimeError("ws channel lost"))
+            for _ in range(40):
+                if runner.active_provider_name == "tencent" and runner.active_delivery_mode == "poll":
+                    break
+                await asyncio.sleep(0.02)
+            assert runner.active_provider_name == "tencent"
+            assert runner.active_delivery_mode == "poll"
+
+            # 恢复 push_src 后显式触发一次 poll_once（模拟 poll 周期探活恢复）
+            push_primary.healthy = True
+            await runner.poll_once()
+            assert runner.active_provider_name == "push_src"
+            assert runner.active_delivery_mode == "push"
+    finally:
+        await server.stop()
+        await rt.stop()
+
+
+@pytest.mark.asyncio
+async def test_stream_runner_run_push_silent_probe_max_failures_2_recovery_and_stop(tmp_path) -> None:
+    """验证 max_failures=2 下静默探活失败不重置计数、poll->push 恢复不空睡 interval、及 stop_event 即时打断 push 等待。"""
+    import time as _time
+
+    class _SilentProbePushProvider(BaseQuoteProvider[AShareSnapshotFrame]):
+        source_name = "push_src"
+        supported_table = "ashare.snapshot"
+        delivery_mode = "push"
+        requires_symbols = True
+        supports_full_market = False
+
+        def __init__(self, cfg: ProviderConfig) -> None:
+            super().__init__(cfg)
+            self.healthy = True
+            self.fetch_calls = 0
+            self.waiting = asyncio.Event()
+
+        async def probe(self) -> ProbeResult:
+            return ProbeResult(
+                ok=self.healthy,
+                latency_ms=1.0,
+                provider=self.name,
+                table=self.supported_table,
+                sample_count=1 if self.healthy else 0,
+                error=None if self.healthy else "silent dead link",
+            )
+
+        async def fetch_quotes(self, symbols=None):
+            self.fetch_calls += 1
+            return [
+                AShareSnapshotFrame(
+                    symbol=s,
+                    timestamp=1797318000000,
+                    datetime="2026-12-15T15:00:00.000+08:00",
+                    price=10.0,
+                    open=10.0,
+                    high=10.0,
+                    low=10.0,
+                    close=10.0,
+                    preclose=10.0,
+                    volume=100.0,
+                    amount=1000.0,
+                )
+                for s in (symbols or [])
+            ]
+
+        async def wait_push_quotes(self, symbols=None, *, timeout=None, coalesce_seconds=0.05):
+            if self.fetch_calls == 0:
+                return await self.fetch_quotes(symbols)
+            self.waiting.set()
+            await asyncio.sleep(timeout if timeout is not None else 0.01)
+            return []
+
+    push_src = _SilentProbePushProvider(ProviderConfig(name="push_src", priority=1))
+    poll_backup = _MockQuoteProvider("tencent", "ashare.snapshot")
+    cfg = StreamConfig(
+        table="ashare.snapshot",
+        calendar="cn_stock",
+        interval="60s",
+        push_window="0ms",
+        flush=FlushConfig(chunk="10m", archive="15:05"),
+        fallback=FallbackConfig(max_failures=2, health_check="0.01s"),
+        sources=[
+            ProviderConfig(name="push_src", priority=1),
+            ProviderConfig(name="tencent", priority=2),
+        ],
+    )
+    runner = StreamRunner(
+        cfg,
+        _StubCalendar(in_session=True),
+        SnapshotCache(),
+        provider_factory=lambda pcfg, _: push_src if pcfg.name == "push_src" else poll_backup,
+        initial_symbols=["sh.600000"],
+    )
+
+    # 1) 基线预热
+    assert await runner.push_once(timeout=0.01) == 1
+    assert push_src.fetch_calls == 1
+
+    # 2) 静默探活第 1 次失败：不重置也不双倍计数，且由备源兜底采回 1 帧
+    push_src.healthy = False
+    runner._last_push_activity_mono -= 1.0
+    assert await runner.push_once(timeout=0.005) == 1
+    assert runner.active_provider_name == "push_src"
+    assert runner._chain.slots[0].consecutive_failures == 1
+    assert poll_backup.fetch_calls == 1
+
+    # 3) 静默探活第 2 次失败：达到 max_failures=2 熔断切换至 tencent (poll)
+    runner._last_push_activity_mono -= 1.0
+    assert await runner.push_once(timeout=0.005) == 1
+    assert runner.active_provider_name == "tencent"
+    assert runner.active_delivery_mode == "poll"
+    assert runner._chain.slots[0].is_tripped is True
+
+    # 4) 在 run() 主循环中恢复 push_src：保持 interval=60s，待 health_check(0.01s) 到期后
+    # 验证首轮 poll_once 触发 try_recover 立即切回 push（不得空睡 60s）且不得重复拉取第 2 次基线
+    push_src.healthy = True
+    push_src.waiting.clear()
+    await asyncio.sleep(0.02)
+    prev_fetch_calls = push_src.fetch_calls
+    stop_ev = asyncio.Event()
+    t_recover = _time.monotonic()
+    run_task = asyncio.create_task(runner.run(stop_ev))
+
+    # 等待首轮 poll_once 触发 try_recover 并立即切回 push 进入 wait_push_quotes 阻塞等待
+    for _ in range(40):
+        if runner.active_delivery_mode == "push" and push_src.waiting.is_set():
+            break
+        await asyncio.sleep(0.02)
+    assert (_time.monotonic() - t_recover) < 0.5
+    assert runner.active_provider_name == "push_src"
+    assert runner.active_delivery_mode == "push"
+    assert push_src.waiting.is_set()
+    assert push_src.fetch_calls == prev_fetch_calls + 1
+
+    # 5) stop_event 必须在百毫秒内打断 push 等待，不能等 5s 超时
+    t0 = _time.monotonic()
+    stop_ev.set()
+    await asyncio.wait_for(run_task, timeout=0.5)
+    assert (_time.monotonic() - t0) < 0.3
+    await runner.close()
+
+
+@pytest.mark.asyncio
+async def test_stream_runner_push_backoff_and_config_non_finite_validation() -> None:
+    """验证 push 模式异常/瞬断退避不空转 CPU，且 push_window / close_delay 拒绝 NaN 与 inf。"""
+    for bad in ("nan", "inf", "-1s"):
+        with pytest.raises(ValueError):
+            StreamConfig(table="ashare.snapshot", calendar="cn_stock", push_window=bad)
+        with pytest.raises(ValueError):
+            StreamConfig(table="ashare.snapshot", calendar="cn_stock", close_delay=bad)
+
+    class _FlakyPushProvider(BaseQuoteProvider[AShareSnapshotFrame]):
+        source_name = "push_src"
+        supported_table = "ashare.snapshot"
+        delivery_mode = "push"
+        requires_symbols = True
+        supports_full_market = False
+
+        def __init__(self, cfg: ProviderConfig) -> None:
+            super().__init__(cfg)
+            self.wait_calls = 0
+
+        async def probe(self) -> ProbeResult:
+            return ProbeResult(ok=True, latency_ms=1.0, provider=self.name, table=self.supported_table, sample_count=1)
+
+        async def fetch_quotes(self, symbols=None):
+            return [
+                AShareSnapshotFrame(
+                    symbol=s,
+                    timestamp=1797318000000,
+                    datetime="2026-12-15T15:00:00.000+08:00",
+                    price=10.0,
+                    open=10.0,
+                    high=10.0,
+                    low=10.0,
+                    close=10.0,
+                    preclose=10.0,
+                    volume=100.0,
+                    amount=1000.0,
+                )
+                for s in (symbols or [])
+            ]
+
+        async def wait_push_quotes(self, symbols=None, *, timeout=None, coalesce_seconds=0.05):
+            self.wait_calls += 1
+            raise RuntimeError("transient ws disconnect")
+
+    push_src = _FlakyPushProvider(ProviderConfig(name="push_src", priority=1))
+    poll_backup = _MockQuoteProvider("tencent", "ashare.snapshot")
+    cfg = StreamConfig(
+        table="ashare.snapshot",
+        calendar="cn_stock",
+        interval="0.2s",
+        push_window="0ms",
+        flush=FlushConfig(chunk="10m", archive="15:05"),
+        fallback=FallbackConfig(max_failures=2, health_check="10s"),
+        sources=[
+            ProviderConfig(name="push_src", priority=1),
+            ProviderConfig(name="tencent", priority=2),
+        ],
+    )
+    runner = StreamRunner(
+        cfg,
+        _StubCalendar(in_session=True),
+        SnapshotCache(),
+        provider_factory=lambda pcfg, _: push_src if pcfg.name == "push_src" else poll_backup,
+        initial_symbols=["sh.600000"],
+    )
+    stop_ev = asyncio.Event()
+    run_task = asyncio.create_task(runner.run(stop_ev))
+    # 80ms 内第 1 次瞬断后应处于 0.2s 退避窗，绝不能在 1ms 内连撞 2 次直接熔断
+    await asyncio.sleep(0.08)
+    assert push_src.wait_calls == 1
+    assert runner.active_provider_name == "push_src"
+    assert runner._chain.slots[0].is_tripped is False
+    stop_ev.set()
+    await asyncio.wait_for(run_task, timeout=0.5)
+    await runner.close()
+
+
+@pytest.mark.asyncio
+async def test_ws_server_slow_consumer_closes_with_1008(tmp_path) -> None:
+    """验证慢消费者发送队列满载时服务端主动按 1008 (slow consumer) 断开连接，零静默丢增量。"""
+    cal_file = tmp_path / "cal.json"
+    _write_valid_calendar_cache(cal_file, ["2026-12-15"])
+    cfg = LivingConfig(
+        storage=StorageConfig(enabled=False, dir=str(tmp_path)),
+        server=ServerConfig(ws="ws://127.0.0.1:0/ws"),
+        calendars={
+            "cn_stock": CalendarConfig(
+                sources=[SourceItemConfig(name="szse")],
+                sessions=["09:30-11:30", "13:00-15:00"],
+                timezone="Asia/Shanghai",
+                file=str(cal_file),
+                update_at=None,
+            )
+        },
+        streams=[],
+    )
+    rt = LivingRuntime(cfg)
+    rt.cache.register_table("ashare.snapshot")
+    rt.cache.update(
+        "ashare.snapshot",
+        [
+            AShareSnapshotFrame(
+                symbol="sh.600000",
+                timestamp=1797318000000,
+                datetime="2026-12-15T15:00:00.000+08:00",
+                price=10.0,
+                open=10.0,
+                high=10.0,
+                low=10.0,
+                close=10.0,
+                preclose=10.0,
+                volume=100.0,
+                amount=1000.0,
+            ),
+        ],
+        source="qmt",
+        ts=1797318000000,
+    )
+    server = LivingWSServer(rt, cfg.server, max_client_queue=2, manage_runtime=False)
+    from cq.data.living.server import _ClientSession
+
+    closed_with: List[tuple[int, str]] = []
+
+    class _DummyWS:
+        async def close(self, code: int = 1000, reason: str = "") -> None:
+            closed_with.append((code, reason))
+
+    session = _ClientSession(client_id=1, websocket=_DummyWS(), queue=asyncio.Queue(maxsize=2))  # type: ignore[arg-type]
+    server._clients[1] = session
+
+    # 订阅入队 ack (1) + 全量基线 (2)，队列已满
+    server._handle_subscribe(session, {"tables": ["ashare.snapshot"]}, req_id="sub-1")
+    assert session.queue.qsize() == 2
+    assert session.closing is False
+
+    # 第 3 帧到来触发 QueueFull -> 立即标记 closing 并按 1008 关闭连接（不重复派发）
+    await server._on_runtime_snapshot("ashare.snapshot", 1797318001000, ["sh.600000"])
+    await server._on_runtime_snapshot("ashare.snapshot", 1797318002000, ["sh.600000"])
+    assert session.close_task is not None
+    await session.close_task
+    assert session.closing is True
+    assert closed_with == [(1008, "slow consumer")]
+
+
+@pytest.mark.asyncio
+async def test_ws_server_slow_consumer_e2e_closes_real_connection_with_1008(tmp_path) -> None:
+    """端到端验证真实 websockets 客户端在队列满载时收到 1008 (slow consumer) 关闭码。"""
+    cal_file = tmp_path / "cal.json"
+    _write_valid_calendar_cache(cal_file, ["2026-12-15"])
+    cfg = LivingConfig(
+        storage=StorageConfig(enabled=False, dir=str(tmp_path)),
+        server=ServerConfig(ws="ws://127.0.0.1:0/ws"),
+        calendars={
+            "cn_stock": CalendarConfig(
+                sources=[SourceItemConfig(name="szse")],
+                sessions=["09:30-11:30", "13:00-15:00"],
+                timezone="Asia/Shanghai",
+                file=str(cal_file),
+                update_at=None,
+            )
+        },
+        streams=[],
+    )
+    rt = LivingRuntime(cfg)
+    rt.cache.register_table("ashare.snapshot")
+    rt.cache.update(
+        "ashare.snapshot",
+        [
+            AShareSnapshotFrame(
+                symbol="sh.600000",
+                timestamp=1797318000000,
+                datetime="2026-12-15T15:00:00.000+08:00",
+                price=10.0,
+                open=10.0,
+                high=10.0,
+                low=10.0,
+                close=10.0,
+                preclose=10.0,
+                volume=100.0,
+                amount=1000.0,
+            ),
+        ],
+        source="qmt",
+        ts=1797318000000,
+    )
+    server = LivingWSServer(rt, cfg.server, max_client_queue=2, manage_runtime=False)
+    await server.start()
+    try:
+        async with websockets.connect(server.ws_url) as ws:
+            await ws.send(json.dumps({"op": "subscribe", "req_id": "sub-e2e", "tables": ["ashare.snapshot"]}))
+            # 消费完 ack 和首帧基线，确保订阅已生效
+            assert json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))["type"] == "ack"
+            assert json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))["type"] == "snapshot"
+
+            # 空变更列表 symbols=[] 必须直接忽略，绝不可误广播为全表快照
+            await server._on_runtime_snapshot("ashare.snapshot", 1797318000500, [])
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(ws.recv(), timeout=0.05)
+
+            # 同一个事件循环 tick 内连续压入 3 批快照（> max_client_queue=2），触发真实 1008 断连
+            for i in range(3):
+                await server._on_runtime_snapshot("ashare.snapshot", 1797318001000 + i, ["sh.600000"])
+
+            closed_exc: Optional[websockets.exceptions.ConnectionClosed] = None
+            try:
+                for _ in range(10):
+                    await asyncio.wait_for(ws.recv(), timeout=2.0)
+            except websockets.exceptions.ConnectionClosed as exc:
+                closed_exc = exc
+
+            assert closed_exc is not None
+            assert closed_exc.rcvd is not None
+            assert closed_exc.rcvd.code == 1008
+            assert closed_exc.rcvd.reason == "slow consumer"
+        for _ in range(20):
+            if server.client_count == 0:
+                break
+            await asyncio.sleep(0.01)
+        assert server.client_count == 0
+    finally:
+        await server.stop()
+
+
+@pytest.mark.asyncio
+async def test_stream_runner_push_failover_to_poll_does_not_double_fetch() -> None:
+    """验证 push 主源熔断切换至 poll 备源瞬间遵守 interval 节拍，不零间隔双倍拉取备源。"""
+    class _FailingPushProvider(BaseQuoteProvider[AShareSnapshotFrame]):
+        source_name = "push_src"
+        supported_table = "ashare.snapshot"
+        delivery_mode = "push"
+        requires_symbols = True
+        supports_full_market = False
+
+        async def probe(self) -> ProbeResult:
+            return ProbeResult(ok=False, latency_ms=1.0, provider=self.name, table=self.supported_table, sample_count=0, error="down")
+
+        async def fetch_quotes(self, symbols=None):
+            raise RuntimeError("push down")
+
+        async def wait_push_quotes(self, symbols=None, *, timeout=None, coalesce_seconds=0.05):
+            raise RuntimeError("push down")
+
+    push_src = _FailingPushProvider(ProviderConfig(name="push_src", priority=1))
+    poll_backup = _MockQuoteProvider("tencent", "ashare.snapshot")
+    cfg = StreamConfig(
+        table="ashare.snapshot",
+        calendar="cn_stock",
+        interval="5s",
+        push_window="0ms",
+        flush=FlushConfig(chunk="10m", archive="15:05"),
+        fallback=FallbackConfig(max_failures=1, health_check="10s"),
+        sources=[
+            ProviderConfig(name="push_src", priority=1),
+            ProviderConfig(name="tencent", priority=2),
+        ],
+    )
+    runner = StreamRunner(
+        cfg,
+        _StubCalendar(in_session=True),
+        SnapshotCache(),
+        provider_factory=lambda pcfg, _: push_src if pcfg.name == "push_src" else poll_backup,
+        initial_symbols=["sh.600000"],
+    )
+    stop_ev = asyncio.Event()
+    run_task = asyncio.create_task(runner.run(stop_ev))
+    await asyncio.sleep(0.1)
+    assert runner.active_provider_name == "tencent"
+    assert runner.active_delivery_mode == "poll"
+    # 切源瞬间备源必须只被拉取 1 次（随后按 interval=5s 等待），绝不能零间隔双倍拉取
+    assert poll_backup.fetch_calls == 1
+    stop_ev.set()
+    await asyncio.wait_for(run_task, timeout=0.5)
+    await runner.close()

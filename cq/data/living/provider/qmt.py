@@ -22,7 +22,7 @@ from cq.data.living.provider._utils import (
     normalize_symbol,
     safe_float,
 )
-from cq.data.living.provider.base import BaseQuoteProvider, ProbeResult, TFrame
+from cq.data.living.provider.base import BaseQuoteProvider, DeliveryMode, ProbeResult, TFrame
 from cq.data.living.provider.registry import register_living_provider
 from cq.data.provider.qmt_client import (
     DEFAULT_QMT_GATEWAY_URL,
@@ -32,6 +32,7 @@ from cq.data.provider.qmt_client import (
     QmtChannelUnavailableError,
     QmtWsTickCache,
     QmtWsTickCacheHub,
+    QmtWsTickSubscription,
     _parse_full_tick_payload,
     extract_tick_time_ms,
 )
@@ -154,8 +155,16 @@ class _QmtBaseLivingProvider(BaseQuoteProvider[TFrame]):
         self._injected_ws_cache = ws_cache
         self._rest_client: Optional[AsyncQmtRestClient] = rest_client
         self._ws_cache: Optional[QmtWsTickCache] = ws_cache
+        self._ws_sub: Optional[QmtWsTickSubscription] = None
+        self._ws_sub_symbols_key: Optional[Tuple[str, ...]] = None
+        self._ws_baseline_ready: bool = False
         self._owns_hub_lease: bool = False
         self._opened: bool = False
+
+    @property
+    def delivery_mode(self) -> DeliveryMode:
+        """mode='ws' 走事件驱动 push，mode='rest' 走定时 poll。"""
+        return "push" if self.mode == "ws" else "poll"
 
     def _convert_tick(self, symbol: str, tick: Dict[str, Any]) -> TFrame:
         raise NotImplementedError
@@ -199,6 +208,11 @@ class _QmtBaseLivingProvider(BaseQuoteProvider[TFrame]):
     async def close(self) -> None:
         self._opened = False
         if self.mode == "ws":
+            if self._ws_cache is not None and self._ws_sub is not None:
+                self._ws_cache.unsubscribe_updates(self._ws_sub)
+            self._ws_sub = None
+            self._ws_sub_symbols_key = None
+            self._ws_baseline_ready = False
             if self._owns_hub_lease:
                 self._owns_hub_lease = False
                 self._ws_cache = None
@@ -208,6 +222,37 @@ class _QmtBaseLivingProvider(BaseQuoteProvider[TFrame]):
                 client = self._rest_client
                 self._rest_client = None
                 await client.close()
+
+    def _ensure_ws_subscription(self, normalized: List[str]) -> bool:
+        """
+        确保 WS 订阅句柄已按目标标的注册/同步，并在预热前完成注册以消除冷启动丢包窗口。
+        返回 True 表示本次为新订阅或标的集合发生变更，需要产出一次全量基线。
+        """
+        assert self._ws_cache is not None
+        sym_key = tuple(normalized)
+        if self._ws_sub is None:
+            self._ws_sub = self._ws_cache.subscribe_updates(normalized)
+            self._ws_sub_symbols_key = sym_key
+            self._ws_baseline_ready = False
+            return True
+        if self._ws_sub_symbols_key != sym_key:
+            self._ws_cache.update_subscription_symbols(self._ws_sub, normalized)
+            self._ws_sub_symbols_key = sym_key
+            self._ws_baseline_ready = False
+            return True
+        return False
+
+    async def _warm_and_read_ws_baseline(self, normalized: List[str]) -> List[TFrame]:
+        """预热目标标的并在无 await 临界区内清空已覆盖的待推送集合，原子返回全量基线。"""
+        assert self._ws_cache is not None
+        await self._ws_cache.warm_symbols(normalized, batch_size=self.batch_size)
+        if self._ws_sub is not None:
+            self._ws_sub.pending_symbols.clear()
+            self._ws_sub.state_changed = False
+            self._ws_sub.event.clear()
+        self._ws_baseline_ready = True
+        ticks = self._ws_cache.get_ticks(normalized)
+        return [self._convert_tick(sym, ticks[sym]) for sym in normalized if sym in ticks]
 
     async def fetch_quotes(
         self,
@@ -223,9 +268,8 @@ class _QmtBaseLivingProvider(BaseQuoteProvider[TFrame]):
                 raise QmtChannelUnavailableError(
                     self._ws_cache.last_error or "QMT WS tick cache is disconnected or unhealthy"
                 )
-            await self._ws_cache.warm_symbols(normalized, batch_size=self.batch_size)
-            ticks = self._ws_cache.get_ticks(normalized)
-            return [self._convert_tick(sym, ticks[sym]) for sym in normalized if sym in ticks]
+            self._ensure_ws_subscription(normalized)
+            return await self._warm_and_read_ws_baseline(normalized)
 
         assert self._rest_client is not None
         frames: List[TFrame] = []
@@ -237,6 +281,40 @@ class _QmtBaseLivingProvider(BaseQuoteProvider[TFrame]):
                 if tick is not None:
                     frames.append(self._convert_tick(sym, tick))
         return frames
+
+    async def wait_push_quotes(
+        self,
+        symbols: Optional[Sequence[str]] = None,
+        *,
+        timeout: Optional[float] = None,
+        coalesce_seconds: float = 0.05,
+    ) -> List[TFrame]:
+        """仅在 mode='ws' 下阻塞等待 WS 增量推送，并仅转换本批发生更新的标的。"""
+        if self.mode != "ws":
+            return await super().wait_push_quotes(
+                symbols, timeout=timeout, coalesce_seconds=coalesce_seconds
+            )
+        normalized = self._validate_symbols(symbols)
+        if not self._opened:
+            await self.open()
+        assert self._ws_cache is not None
+        if not self._ws_cache.is_healthy():
+            raise QmtChannelUnavailableError(
+                self._ws_cache.last_error or "QMT WS tick cache is disconnected or unhealthy"
+            )
+        if self._ensure_ws_subscription(normalized) or not self._ws_baseline_ready:
+            return await self._warm_and_read_ws_baseline(normalized)
+
+        assert self._ws_sub is not None
+        changed = await self._ws_cache.wait_updates(
+            self._ws_sub,
+            timeout=timeout,
+            coalesce_seconds=coalesce_seconds,
+        )
+        if not changed:
+            return []
+        ticks = self._ws_cache.get_ticks(changed)
+        return [self._convert_tick(sym, ticks[sym]) for sym in changed if sym in ticks]
 
     async def probe(self) -> ProbeResult:
         t0 = time.perf_counter()

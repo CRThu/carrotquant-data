@@ -1239,3 +1239,331 @@ living:
     fb_payload = await fallback_svc.sync(save=False)
     assert fb_payload["source"] == "sina"
     assert fallback_svc.symbols == ["sh.000001", "sh.000300"]
+
+
+@pytest.mark.asyncio
+async def test_qmt_ws_push_coalescing_isolation_and_disconnect() -> None:
+    """验证 QMT WS push 模式能力声明、50ms 固定窗微批聚合、跨表标的隔离、probe 不污染推送与断线即时唤醒。"""
+    from cq.data.provider.qmt_client import QmtChannelUnavailableError
+
+    provider_ws = QmtAShareProvider(config=ProviderConfig(name="qmt", url="http://127.0.0.1:18800", token="t", mode="ws"))
+    provider_rest = QmtAShareProvider(config=ProviderConfig(name="qmt", url="http://127.0.0.1:18800", token="t", mode="rest"))
+    assert provider_ws.delivery_mode == "push"
+    assert provider_rest.delivery_mode == "poll"
+
+    # rest 模式调用 wait_push_quotes 必须显式抛出 NotImplementedError
+    with pytest.raises(NotImplementedError):
+        await provider_rest.wait_push_quotes(["sh.600000"])
+
+    rest_mock = AsyncMock(spec=AsyncQmtRestClient)
+    rest_mock.get_full_tick.return_value = {
+        "ticks": {
+            "sh.600000": {"time": 1797318000000, "lastPrice": 10.0, "volume": 10, "amount": 1000.0},
+            "sz.000001": {"time": 1797318000000, "lastPrice": 12.0, "volume": 20, "amount": 2400.0},
+            "sh.000001": {"time": 1797318000000, "lastPrice": 3500.0, "volume": 100, "amount": 350000.0},
+        }
+    }
+    cache = QmtWsTickCache(base_url="http://127.0.0.1:18800", token="t", rest_client=rest_mock)
+    cache._connected = True
+    cache._quote_channel_state = "ready"
+
+    ashare = QmtAShareProvider(
+        config=ProviderConfig(name="qmt", url="http://127.0.0.1:18800", token="t", mode="ws"),
+        ws_cache=cache,
+    )
+    aindex = QmtAIndexProvider(
+        config=ProviderConfig(name="qmt", url="http://127.0.0.1:18800", token="t", mode="ws"),
+        ws_cache=cache,
+    )
+    ashare._opened = True
+    aindex._opened = True
+
+    # 1) probe(force=True) 触发 warm_symbols，不得往 push 订阅里注入虚假增量更新
+    probe_res = await ashare.probe()
+    assert probe_res.ok is True
+
+    # 首次 wait_push_quotes 自动建立订阅并返回全量基线
+    ashare_baseline = await ashare.wait_push_quotes(["sh.600000", "sz.000001"], timeout=1.0, coalesce_seconds=0.04)
+    assert [f.symbol for f in ashare_baseline] == ["sh.600000", "sz.000001"]
+    aindex_baseline = await aindex.wait_push_quotes(["sh.000001"], timeout=1.0, coalesce_seconds=0.01)
+    assert [f.symbol for f in aindex_baseline] == ["sh.000001"]
+
+    # 后续 wait_push_quotes 进入纯增量阻塞等待
+    push_task = asyncio.create_task(
+        ashare.wait_push_quotes(["sh.600000", "sz.000001"], timeout=1.0, coalesce_seconds=0.04)
+    )
+    idx_task = asyncio.create_task(
+        aindex.wait_push_quotes(["sh.000001"], timeout=0.06, coalesce_seconds=0.01)
+    )
+    await asyncio.sleep(0.01)
+
+    # 连续两个交易所分包在 40ms 窗口内到达，均只含股票（无指数）
+    cache._handle_message(
+        json.dumps(
+            {
+                "type": "event",
+                "topic": "quote.tick",
+                "data": {"ticks": {"sh.600000": {"time": 1797318003000, "lastPrice": 10.2, "volume": 12, "amount": 1224.0}}},
+            }
+        )
+    )
+    await asyncio.sleep(0.015)
+    cache._handle_message(
+        json.dumps(
+            {
+                "type": "event",
+                "topic": "quote.tick",
+                "data": {"ticks": {"sz.000001": {"time": 1797318003000, "lastPrice": 12.3, "volume": 25, "amount": 3075.0}}},
+            }
+        )
+    )
+
+    frames = await push_task
+    assert [f.symbol for f in frames] == ["sh.600000", "sz.000001"]
+    assert frames[0].price == pytest.approx(10.2)
+    assert frames[1].price == pytest.approx(12.3)
+
+    # aindex 未收到指数 Tick，应超时返回空列表，不被股票 Tick 误唤醒
+    assert await idx_task == []
+
+    # 2) 上游通道断连/不健康必须立即唤醒阻塞中的 wait_push_quotes 并抛 QmtChannelUnavailableError
+    wait_err_task = asyncio.create_task(
+        ashare.wait_push_quotes(["sh.600000", "sz.000001"], timeout=5.0, coalesce_seconds=0.02)
+    )
+    await asyncio.sleep(0.01)
+    cache._handle_message(
+        json.dumps(
+            {
+                "type": "event",
+                "topic": "gateway.state",
+                "data": {"channel": "quote", "state": "disconnected", "reason": "ipc down"},
+            }
+        )
+    )
+    with pytest.raises(QmtChannelUnavailableError, match="disconnected"):
+        await asyncio.wait_for(wait_err_task, timeout=1.0)
+    # 断连异常路径已清空 stale pending_symbols，重连恢复后不会吐出断线前旧标的
+    cache._connected = True
+    cache._quote_channel_state = "ready"
+    assert await ashare.wait_push_quotes(["sh.600000", "sz.000001"], timeout=0.03, coalesce_seconds=0.0) == []
+
+    await ashare.close()
+    await aindex.close()
+
+
+@pytest.mark.asyncio
+async def test_qmt_ws_open_does_not_leak_cross_table_symbols() -> None:
+    """验证经由真实 open() 建连共享 QmtWsTickCache 时，空档期推送不会造成 ashare/aindex 跨表串数据。"""
+    rest_mock = AsyncMock(spec=AsyncQmtRestClient)
+    rest_mock.get_full_tick.return_value = {
+        "ticks": {
+            "sh.600000": {"time": 1797318000000, "lastPrice": 10.0, "volume": 10, "amount": 1000.0},
+            "sh.000001": {"time": 1797318000000, "lastPrice": 3500.0, "volume": 100, "amount": 350000.0},
+        }
+    }
+    cache = QmtWsTickCache(base_url="http://127.0.0.1:18800", token="t", rest_client=rest_mock)
+    cache._connected = True
+    cache._quote_channel_state = "ready"
+
+    async def _noop_start() -> None:
+        return None
+
+    cache.start = _noop_start  # type: ignore[method-assign]
+
+    ashare = QmtAShareProvider(
+        config=ProviderConfig(name="qmt", url="http://127.0.0.1:18800", token="t", mode="ws"),
+        ws_cache=cache,
+    )
+    aindex = QmtAIndexProvider(
+        config=ProviderConfig(name="qmt", url="http://127.0.0.1:18800", token="t", mode="ws"),
+        ws_cache=cache,
+    )
+
+    await ashare.open()
+    await aindex.open()
+    # open() 阶段未绑定表级标的集合前，不注册全市场订阅
+    assert ashare._ws_sub is None
+    assert aindex._ws_sub is None
+
+    # 模拟 open() 后、首轮 wait_push_quotes 前收到混合推送
+    cache._handle_message(
+        json.dumps(
+            {
+                "type": "event",
+                "topic": "quote.tick",
+                "data": {
+                    "ticks": {
+                        "sh.600000": {"time": 1797318001000, "lastPrice": 10.1, "volume": 11, "amount": 1111.0},
+                        "sh.000001": {"time": 1797318001000, "lastPrice": 3501.0, "volume": 101, "amount": 353601.0},
+                    }
+                },
+            }
+        )
+    )
+
+    # 首次 wait_push_quotes 仅订阅自身标的并返回自身基线，不得把之前混发的跨表标的带入
+    idx_baseline = await aindex.wait_push_quotes(["sh.000001"], timeout=0.2, coalesce_seconds=0.01)
+    assert [f.symbol for f in idx_baseline] == ["sh.000001"]
+
+    idx_wait = asyncio.create_task(
+        aindex.wait_push_quotes(["sh.000001"], timeout=0.2, coalesce_seconds=0.01)
+    )
+    await asyncio.sleep(0.01)
+    cache._handle_message(
+        json.dumps(
+            {
+                "type": "event",
+                "topic": "quote.tick",
+                "data": {
+                    "ticks": {
+                        "sh.600000": {"time": 1797318003000, "lastPrice": 10.2, "volume": 12, "amount": 1224.0},
+                        "sh.000001": {"time": 1797318003000, "lastPrice": 3502.0, "volume": 102, "amount": 357204.0},
+                    }
+                },
+            }
+        )
+    )
+    idx_frames = await idx_wait
+    assert [f.symbol for f in idx_frames] == ["sh.000001"]
+
+    # update_subscription_symbols 收缩标的集合时同步裁剪 pending_symbols
+    sub = cache.subscribe_updates(None)
+    cache._notify_tick_updates(["sh.600000", "sh.000001"])
+    cache.update_subscription_symbols(sub, ["sh.000001"])
+    assert sub.pending_symbols == {"sh.000001"}
+    cache.unsubscribe_updates(sub)
+
+    await ashare.close()
+    await aindex.close()
+
+
+@pytest.mark.asyncio
+async def test_qmt_ws_fetch_quotes_eliminates_cold_start_gap_and_rebaseline_notifies_push() -> None:
+    """验证 fetch_quotes 提前注册订阅消除冷启动丢包与残留重复，且重连 _schedule_rebaseline 主动通知 push 订阅者。"""
+    rest_mock = AsyncMock(spec=AsyncQmtRestClient)
+    rest_mock.get_full_tick.return_value = {
+        "ticks": {
+            "sh.600000": {"time": 1797318000000, "lastPrice": 10.0, "volume": 10, "amount": 1000.0},
+            "sz.000001": {"time": 1797318000000, "lastPrice": 12.0, "volume": 20, "amount": 2400.0},
+        }
+    }
+    cache = QmtWsTickCache(base_url="http://127.0.0.1:18800", token="t", rest_client=rest_mock)
+    cache._connected = True
+    cache._quote_channel_state = "ready"
+
+    ashare = QmtAShareProvider(
+        config=ProviderConfig(name="qmt", url="http://127.0.0.1:18800", token="t", mode="ws"),
+        ws_cache=cache,
+    )
+    ashare._opened = True
+
+    # 1) 冷启动 fetch_quotes 返回全量基线并已完成订阅注册、清空已覆盖的 pending_symbols
+    baseline = await ashare.fetch_quotes(["sh.600000", "sz.000001"])
+    assert [f.symbol for f in baseline] == ["sh.600000", "sz.000001"]
+    assert ashare._ws_sub is not None
+    assert ashare._ws_sub.pending_symbols == set()
+
+    # 2) fetch_quotes 结束到首次 wait_push_quotes 之前的空档期到达 Tick，不得丢失
+    cache._handle_message(
+        json.dumps(
+            {
+                "type": "event",
+                "topic": "quote.tick",
+                "data": {"ticks": {"sh.600000": {"time": 1797318001000, "lastPrice": 10.15, "volume": 15, "amount": 1522.5}}},
+            }
+        )
+    )
+    delta = await ashare.wait_push_quotes(["sh.600000", "sz.000001"], timeout=0.5, coalesce_seconds=0.0)
+    assert [f.symbol for f in delta] == ["sh.600000"]
+    assert delta[0].price == pytest.approx(10.15)
+
+    # 3) 午休/休市后再次 fetch_quotes 必须清空此前残留的 pending_symbols，防止重复投递
+    cache._handle_message(
+        json.dumps(
+            {
+                "type": "event",
+                "topic": "quote.tick",
+                "data": {"ticks": {"sz.000001": {"time": 1797318002000, "lastPrice": 12.25, "volume": 25, "amount": 3062.5}}},
+            }
+        )
+    )
+    assert "sz.000001" in ashare._ws_sub.pending_symbols
+    reopen_baseline = await ashare.fetch_quotes(["sh.600000", "sz.000001"])
+    assert len(reopen_baseline) == 2
+    assert await ashare.wait_push_quotes(["sh.600000", "sz.000001"], timeout=0.03, coalesce_seconds=0.0) == []
+
+    # 4) 后台重连 _schedule_rebaseline 补齐冷门股最新快照时，必须通知 push 订阅者
+    rest_mock.get_full_tick.return_value = {
+        "ticks": {
+            "sh.600000": {"time": 1797318005000, "lastPrice": 10.50, "volume": 30, "amount": 3150.0},
+            "sz.000001": {"time": 1797318005000, "lastPrice": 12.50, "volume": 40, "amount": 5000.0},
+        }
+    }
+    cache._schedule_rebaseline()
+    assert cache._rebaseline_task is not None
+    await cache._rebaseline_task
+    rebased = await ashare.wait_push_quotes(["sh.600000", "sz.000001"], timeout=0.5, coalesce_seconds=0.0)
+    assert [f.symbol for f in rebased] == ["sh.600000", "sz.000001"]
+    assert rebased[1].price == pytest.approx(12.50)
+
+    await ashare.close()
+
+
+@pytest.mark.asyncio
+async def test_qmt_ws_wait_push_retries_baseline_after_warm_failure_and_on_symbol_change() -> None:
+    """验证首次 wait_push_quotes 预热失败后重试仍补齐全量基线，且标的池动态变更时重建基线。"""
+    call_cnt = [0]
+
+    async def _flaky_full_tick(symbols: List[str]) -> Dict[str, Any]:
+        call_cnt[0] += 1
+        if call_cnt[0] == 1:
+            raise TimeoutError("transient rest full-tick timeout")
+        return {
+            "ticks": {
+                s: {"time": 1797318000000 + call_cnt[0] * 1000, "lastPrice": 10.0 + call_cnt[0], "volume": 10, "amount": 1000.0}
+                for s in symbols
+            }
+        }
+
+    rest_mock = AsyncMock(spec=AsyncQmtRestClient)
+    rest_mock.get_full_tick.side_effect = _flaky_full_tick
+    cache = QmtWsTickCache(base_url="http://127.0.0.1:18800", token="t", rest_client=rest_mock)
+    cache._connected = True
+    cache._quote_channel_state = "ready"
+
+    ashare = QmtAShareProvider(
+        config=ProviderConfig(name="qmt", url="http://127.0.0.1:18800", token="t", mode="ws"),
+        ws_cache=cache,
+    )
+    ashare._opened = True
+
+    # 1) 首次预热失败抛错：_ws_baseline_ready 必须保持 False
+    with pytest.raises(TimeoutError, match="transient rest"):
+        await ashare.wait_push_quotes(["sh.600000", "sz.000001"], timeout=0.5, coalesce_seconds=0.0)
+    assert ashare._ws_baseline_ready is False
+
+    # 2) 重试 wait_push_quotes 必须补齐并返回完整 2 只标的基线，绝不可跳过直接阻塞等增量
+    baseline = await ashare.wait_push_quotes(["sh.600000", "sz.000001"], timeout=0.5, coalesce_seconds=0.0)
+    assert [f.symbol for f in baseline] == ["sh.600000", "sz.000001"]
+    assert ashare._ws_baseline_ready is True
+
+    # 3) 标的池动态新增标的：必须触发新基线返回全部 3 只标的
+    expanded = await ashare.wait_push_quotes(
+        ["sh.600000", "sz.000001", "sh.600036"], timeout=0.5, coalesce_seconds=0.0
+    )
+    assert [f.symbol for f in expanded] == ["sh.600000", "sz.000001", "sh.600036"]
+    assert ashare._ws_baseline_ready is True
+
+    # 4) 阻塞中的 wait_updates 必须能被 cache.stop() 即时唤醒并抛 QmtChannelUnavailableError
+    from cq.data.provider.qmt_client import QmtChannelUnavailableError
+
+    wait_stop_task = asyncio.create_task(
+        ashare.wait_push_quotes(["sh.600000", "sz.000001", "sh.600036"], timeout=5.0, coalesce_seconds=0.0)
+    )
+    await asyncio.sleep(0.01)
+    await cache.stop()
+    with pytest.raises(QmtChannelUnavailableError):
+        await asyncio.wait_for(wait_stop_task, timeout=1.0)
+
+    await ashare.close()
+    assert ashare._ws_baseline_ready is False

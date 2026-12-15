@@ -273,7 +273,6 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
                         "op": "subscribe",
                         "req_id": "sub-e2e",
                         "tables": ["ashare.snapshot"],
-                        "interval_ms": 0,
                     }
                 )
             )

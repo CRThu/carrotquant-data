@@ -260,8 +260,9 @@ living:
 | `streams[].calendar` | `string` | `"cn_stock"` | 显式绑定的市场交易日历标识（对应 `calendars` 中的键）。 |
 | `streams[].symbols` | `string \| null` | `null` | 显式绑定的标的代码池标识（对应 `symbols` 中的键）。 |
 | `streams[].sources` | `list` | `[]` | 数据源顺位列表。支持字符串或展开字典混写，顺序即为优先级。 |
-| `streams[].interval` | `string` | `"3s"` | 轮询采样周期。支持人性化时间字符串（如 `3s`, `1s`）或浮点数。 |
-| `streams[].close_delay` | `string` | `"5s"` | 交易时段结束（如 `11:30`/`15:00`）后延迟补采 1 帧收尾快照的缓冲时长；设为 `"0s"` 关闭。 |
+| `streams[].interval` | `string` | `"3s"` | `poll` 模式轮询采样周期（`push` 模式如 `qmt` `mode: ws` 自动忽略该参数）。支持时间跨度字符串（如 `3s`, `1s`）。 |
+| `streams[].push_window` | `string` | `"50ms"` | `push` 模式固定首帧微批合并窗口（设为 `"0s"` 关闭合并，避免高频分包刷屏与饥饿阻塞）。 |
+| `streams[].close_delay` | `string` | `"15s"` | 交易时段结束（如 `11:30`/`15:00`）后延迟补采 1 帧收尾快照的缓冲时长；设为 `"0s"` 关闭。 |
 | `streams[].flush.chunk` | `string` | `"10m"` | 盘中微批后台异步写入 `.staging/` 的刷新周期（不阻塞主采样循环）。 |
 | `streams[].flush.archive` | `string` | `"15:05"` | 每日收盘后触发 `.staging` 原子合并归档为 `data.parquet` 的挂钟时间。 |
 | `streams[].fallback.max_failures` | `int` | `2` | 主力源连续请求失败触发顺位回退的容错阈值。 |
@@ -313,7 +314,7 @@ sources:
 
 > **QMT (`qmt-gateway`) Living 接入说明**：
 > - `symbols`（`cn_ashare` / `cn_aindex`）：支持配置 `- qmt` 作为标的池主源（自动继承顶层 `providers.qmt`），分别读取 QMT `沪深京A股` 与 `沪深指数 + 京市指数`（含北证 50），毫秒级返回且不受公网分页限流影响；为避免数千次逐股详情 RPC，QMT 发现源仅返回标的代码（缓存 `names` 值为 `""`）；若网关未启动自动顺位回退 `sina` / `eastmoney`；
-> - `ashare.snapshot` 与 `aindex.snapshot`：默认 `mode: "ws"`，通过 `QmtWsTickCacheHub` 按 `(ws_url, token)` 共享单条 `WS /v1/ws` 长连接（订阅 `quote.tick` 与 `gateway.state`），自动处理 `1008` 慢消费者断线重连与冷门股 REST `full-tick` 基线预热，100% 复用既有 `AShareSnapshotFrame`（五档盘口，成交量与盘口量单位统一为股）与 `AIndexSnapshotFrame`；
+> - `ashare.snapshot` 与 `aindex.snapshot`：默认 `mode: "ws"`，采集模式声明为 `delivery_mode="push"`（忽略 `streams[].interval`，由上游推送事件直接驱动，按 `push_window` 默认 `50ms` 微批合并并仅转换/入库/推流本批变更标的），通过 `QmtWsTickCacheHub` 按 `(ws_url, token)` 共享单条 `WS /v1/ws` 长连接（订阅 `quote.tick` 与 `gateway.state`），自动处理 `1008` 慢消费者断线重连与冷门股 REST `full-tick` 基线预热，100% 复用既有 `AShareSnapshotFrame`（五档盘口，成交量与盘口量单位统一为股）与 `AIndexSnapshotFrame`；若配置 `mode: "rest"` 则退回 `delivery_mode="poll"` 按 `interval` 定时轮询；
 > - `ashare.kline.1d`（盘后 `timeseries`）：复用 `POST /v1/quote/full-tick` 与共享 `frames_to_daily_result()` 输出标准日线；
 > - `ashare.sector`（缓变 `fields`）：独立于东财 `ashare.industry` / `ashare.concept`，Schema 为 `(sector_path, sector_name, symbol)`，自动排除 `{"我的", "持仓板块", "扩展数据", "过期合约"}` 个人/杂项根节点；
 > - `ashare.adj_factor.qmt` 与 `ashare.xdxr.qmt`（`events`）：独立 QMT 复权因子（4 列，`cumprod(dr)`）与原始除权明细（10 列）定时事件表，`overwrite=True` 全量覆盖平铺 `data.parquet`（全市场 ~25s），与 Baostock `ashare.adj_factor`、东财 `ashare.xdxr` 物理隔离。实测大 QMT 无需重启即可在 `08:30~08:45` 完成盘前切日（推荐配置 `update_at: "09:00"`），采集前自动对单只哨兵股执行一次 `download_history_data(period="1d")`（~15ms）触发全市场除权缓存即时同步落盘。
@@ -422,16 +423,17 @@ data/living/
 
 对外在 `server.ws`（默认 `ws://127.0.0.1:8765/ws`）提供统一纯 WebSocket 长连接入口：
 - **路径与握手鉴权**：路径不匹配时握手直接返回 HTTP `404`；若配置了 `server.token`，客户端需通过 Header `Authorization: Bearer <token>` 或查询参数 `?token=<token>` 传递令牌，校验失败在握手阶段返回 HTTP `401`。
-- **推流模式**：
-  - **实时快照流 (`streams`)**：订阅后若内存缓冲已有暖数据会立即回送首帧；随后按 `interval_ms`（默认 `3000`）周期推流，若设为 `0` 则每轮采集完成即时推流。
-  - **变更驱动表 (`events` / `fields`)**：订阅后回送当前有效截面，后续仅在每日定时更新或内容发生变更时主动广播，不按 `interval_ms` 重复推流。
-- **慢消费者保护**：每个客户端维护有界发送队列（默认 32 帧），消费慢时优先丢弃同表或全局最旧未发的流式 `snapshot` 帧，保留控制响应（`ack` / `pong` / `health`）、状态事件（`status`）与最新行情，防止内存堆积。
+- **纯 `Push` / `Pull` 消费模型**：
+  - **订阅推流 (`subscribe` — `Push`)**：订阅后若内存缓冲已有暖数据立即回送当前全量基线首帧；随后采集端每次产生新帧立即按本批更新标的增量推流（`push` 源仅序列化并推送本批更新的标的，`poll` 源推本轮全量帧），零服务端定时轮询器（协议已移除历史 `subscribe.interval_ms` 字段）。首帧基线与后续增量帧共用 `type="snapshot"`，客户端按 `symbol` 执行 upsert 即可维护完整截面。
+  - **按需点查 (`snapshot` — `Pull`)**：客户端按自身需要的节奏主动发送 `snapshot` 请求拉取最新全市场（或指定 `symbols`）截面。
+  - **变更驱动表 (`events` / `fields` / `timeseries`)**：订阅后回送当前有效截面，后续仅在每日定时更新或内容发生变更时主动广播。
+- **慢消费者保护**：每个客户端维护有界发送队列（默认 1024 批，按 `50ms` 满频可缓冲 ~51 秒、正常 3s 节奏可缓冲数十分钟），零静默丢帧；若客户端持续卡死导致队列满载，服务端主动以标准状态码 `1008` (`slow consumer`) 断开连接，由客户端自动重连并重新 `subscribe` 获取最新全量基线。
 
 ### 1. 操作指令总览
 
 | 上行操作 (`op`) | 下行响应/推送 (`type`) | 说明 |
 | :--- | :--- | :--- |
-| `subscribe` | `ack` + `snapshot` / `status` | 支持 `tables`（或 `["*"]`）、`symbols`、`interval_ms`（`0` 为每帧即时推流，默认 `3000`） |
+| `subscribe` | `ack` + `snapshot` / `status` | 支持 `tables`（或 `["*"]`）、`symbols`（省略为全市场），订阅后立即回送基线，后续变更即时推送 |
 | `unsubscribe` | `ack` | 取消指定表或全部（`["*"]`）订阅推流 |
 | `snapshot` | `snapshot` | 按 `table`（单表）或 `tables`（多表 `results` 字典）执行一次性截面点查，与 `/api/v1/{timeseries,events,fields}` 及 `/api/v1/tables/{table_id}/data` 历史查询正交 |
 | `health` | `health` | 返回服务状态、版本、在线 WS 客户端数、运行时长及 `streams` / `events` / `fields` / `timeseries` / `calendars` / `symbols` 运行状态 |
@@ -442,25 +444,23 @@ data/living/
 所有交互统一通过 JSON 文本帧触发（`tables` 支持多表或 `["*"]`，`symbols` 省略或为空 `[]` 表示全市场）：
 
 ```json
-// 1. 订阅多表全市场 3s 自动广播 (发送后若缓冲有暖数据立即回送首帧)
+// 1. 订阅多表全市场实时推流 (发送后若缓冲有暖数据立即回送全量基线首帧，后续按更新增量推流)
 {
   "op": "subscribe",
   "req_id": "sub-1",
   "tables": ["ashare.snapshot", "aindex.snapshot"],
-  "symbols": [],
-  "interval_ms": 3000
+  "symbols": []
 }
 
-// 2. 订阅指定自选标的并按每帧即时推送 (interval_ms = 0)
+// 2. 订阅指定自选标的即时推送
 {
   "op": "subscribe",
   "req_id": "sub-2",
   "tables": ["ashare.snapshot", "ashare.dragon_tiger"],
-  "symbols": ["sh.600000", "sz.000001"],
-  "interval_ms": 0
+  "symbols": ["sh.600000", "sz.000001"]
 }
 
-// 3. 按需单次截面点查 (单表 "table" 或多表 "tables")
+// 3. 按需单次截面点查 (Pull 模式：单表 "table" 或多表 "tables")
 {
   "op": "snapshot",
   "req_id": "snap-1",
@@ -478,7 +478,7 @@ data/living/
 
 ### 3. 服务端下行推送与响应帧 (Server ➔ Client)
 
-统一采用 `columns` + 二维 `data` 矩阵，包含目标表完整字段（`AShareSnapshotFrame` 33 列 / `AIndexSnapshotFrame` 13 列），零裁剪透传：
+统一采用 `columns` + 二维 `data` 矩阵，包含目标表完整字段（`AShareSnapshotFrame` 31 列 / `AIndexSnapshotFrame` 11 列），零裁剪透传：
 
 ```json
 // 1. 订阅/退订确认、错误响应与心跳响应 (校验失败或非法 JSON 返回 ok: false 与 error)
@@ -497,7 +497,7 @@ data/living/
   "ws_clients": 2,
   "uptime_s": 362.4,
   "streams": {
-    "ashare.snapshot": { "connected": true, "active_provider": "tencent", "symbols": 5350, "in_session": true, "last_update_ts": 1764034253000, "consecutive_failures": 0, "last_error": null }
+    "ashare.snapshot": { "connected": true, "active_provider": "qmt", "delivery_mode": "push", "symbols": 5350, "in_session": true, "last_update_ts": 1764034253000, "consecutive_failures": 0, "last_error": null }
   },
   "events": {
     "ashare.dragon_tiger": { "kind": "events", "ready": true, "fetching": false, "fetching_started_at": null, "progress": null, "active_source": "eastmoney", "row_count": 42, "updated_at": "2026-11-26T17:30:02.000+08:00", "last_update_ts": 1764063000000, "last_error": null }

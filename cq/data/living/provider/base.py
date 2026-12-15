@@ -10,7 +10,7 @@ import abc
 import asyncio
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Generic, List, Optional, Self, Sequence, Tuple, TypeVar
+from typing import Any, Callable, Generic, List, Literal, Optional, Self, Sequence, Tuple, TypeVar
 
 from curl_cffi import CurlHttpVersion
 from curl_cffi.requests import AsyncSession
@@ -20,6 +20,7 @@ from cq.data.living.provider._utils import normalize_symbol
 from cq.data.living.utils import AsyncHttpSessionMixin
 
 TFrame = TypeVar("TFrame")
+DeliveryMode = Literal["poll", "push"]
 
 
 @dataclass(slots=True, frozen=True)
@@ -36,7 +37,7 @@ class ProbeResult:
 
 class BaseQuoteProvider(abc.ABC, Generic[TFrame]):
     """
-    通用轮询快照驱动抽象基类。
+    通用实时快照驱动抽象基类，支持 poll（定时轮询）与 push（事件推送）两种采集模式。
 
     设计约束:
     - 每个子类专注单一 (source_name, supported_table) 物理映射与单一 Frame 类型。
@@ -46,6 +47,7 @@ class BaseQuoteProvider(abc.ABC, Generic[TFrame]):
 
     source_name: str = ""
     supported_table: str = ""
+    delivery_mode: DeliveryMode = "poll"
     requires_symbols: bool = True
     supports_full_market: bool = False
     default_batch_size: int = 800
@@ -112,7 +114,7 @@ class BaseQuoteProvider(abc.ABC, Generic[TFrame]):
         symbols: Optional[Sequence[str]] = None,
     ) -> List[TFrame]:
         """
-        拉取最新实时快照。
+        拉取最新实时快照（poll 模式用于周期拉取，push 模式用于冷启动基线读取）。
 
         Args:
             symbols: 标准化标的代码序列 (如 ['sh.600000', 'sz.000001'])。
@@ -122,6 +124,21 @@ class BaseQuoteProvider(abc.ABC, Generic[TFrame]):
         Returns:
             List[TFrame]: 强类型数据帧列表。
         """
+
+    async def wait_push_quotes(
+        self,
+        symbols: Optional[Sequence[str]] = None,
+        *,
+        timeout: Optional[float] = None,
+        coalesce_seconds: float = 0.05,
+    ) -> List[TFrame]:
+        """
+        可选 push 驱动扩展契约：阻塞等待上游推送事件并返回本批增量更新帧；
+        超时无新数据时返回空列表，非 push 驱动默认显式抛出 NotImplementedError。
+        """
+        raise NotImplementedError(
+            f"Provider '{self.name}' ({self.supported_table}) does not support push delivery"
+        )
 
     @abc.abstractmethod
     async def probe(self) -> ProbeResult:

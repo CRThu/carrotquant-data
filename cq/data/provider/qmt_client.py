@@ -13,8 +13,8 @@ import json
 import math
 import threading
 import weakref
-from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 from urllib.parse import quote, urlsplit, urlunsplit
 
 import websockets
@@ -906,6 +906,16 @@ class AsyncQmtRestClient:
 _UNHEALTHY_QUOTE_STATES = frozenset({"disconnected", "error", "stopped", "down", "unavailable"})
 
 
+@dataclass(eq=False)
+class QmtWsTickSubscription:
+    """QmtWsTickCache 增量推送订阅句柄，按可选标的集合过滤并唤醒等待协程。"""
+
+    symbols: Optional[frozenset[str]] = None
+    pending_symbols: Set[str] = field(default_factory=set)
+    state_changed: bool = False
+    event: asyncio.Event = field(default_factory=asyncio.Event)
+
+
 class QmtWsTickCache:
     """
     qmt-gateway WS /v1/ws 共享实时全推内存缓存。
@@ -962,6 +972,7 @@ class QmtWsTickCache:
         self._ready_event: Optional[asyncio.Event] = None
         self._task: Optional[asyncio.Task[None]] = None
         self._rebaseline_task: Optional[asyncio.Task[None]] = None
+        self._subscriptions: Set[QmtWsTickSubscription] = set()
 
     @property
     def connected(self) -> bool:
@@ -1030,11 +1041,133 @@ class QmtWsTickCache:
         self._task = None
         self._rebaseline_task = None
         self._connected = False
+        self._notify_state_change()
         if self._owns_rest:
             await self._rest.close()
 
-    def _merge_ticks(self, incoming: Dict[str, Dict[str, Any]], *, preserve_newer: bool = False) -> int:
+    def subscribe_updates(self, symbols: Optional[Sequence[str]] = None) -> QmtWsTickSubscription:
+        """注册增量 Tick 推送订阅句柄（支持按标的集合过滤）。"""
+        norm_set = (
+            frozenset(str(s).strip().lower() for s in symbols if str(s).strip())
+            if symbols is not None
+            else None
+        )
+        sub = QmtWsTickSubscription(symbols=norm_set)
+        self._subscriptions.add(sub)
+        return sub
+
+    def update_subscription_symbols(
+        self,
+        sub: QmtWsTickSubscription,
+        symbols: Optional[Sequence[str]],
+    ) -> None:
+        """动态更新订阅句柄关心的标的集合，并同步裁剪待消费队列防止跨表串帧。"""
+        sub.symbols = (
+            frozenset(str(s).strip().lower() for s in symbols if str(s).strip())
+            if symbols is not None
+            else None
+        )
+        if sub.symbols is not None and sub.pending_symbols:
+            sub.pending_symbols.intersection_update(sub.symbols)
+            if not sub.pending_symbols and not sub.state_changed:
+                sub.event.clear()
+
+    def unsubscribe_updates(self, sub: QmtWsTickSubscription) -> None:
+        """注销增量 Tick 推送订阅句柄。"""
+        self._subscriptions.discard(sub)
+
+    def _notify_tick_updates(self, updated_symbols: Sequence[str]) -> None:
+        if not updated_symbols or not self._subscriptions:
+            return
+        updated_set = set(updated_symbols)
+        for sub in list(self._subscriptions):
+            matched = updated_set if sub.symbols is None else (updated_set & sub.symbols)
+            if matched:
+                sub.pending_symbols.update(matched)
+                sub.event.set()
+
+    def _notify_state_change(self) -> None:
+        for sub in list(self._subscriptions):
+            sub.state_changed = True
+            sub.event.set()
+
+    async def wait_updates(
+        self,
+        sub: QmtWsTickSubscription,
+        *,
+        timeout: Optional[float] = None,
+        coalesce_seconds: float = 0.05,
+    ) -> List[str]:
+        """
+        等待并返回自上次消费以来发生更新的标的代码列表。
+        - 采用固定首帧时间窗（coalesce_seconds）聚合同一波次先后到达的交易所分包，不重置防抖避免饥饿；
+        - 当连接断开或上游通道不健康时立即唤醒并抛出 QmtChannelUnavailableError。
+        """
+        loop = asyncio.get_running_loop()
+        deadline = None if timeout is None else (loop.time() + max(0.0, float(timeout)))
+
+        while True:
+            if not self.is_healthy():
+                sub.pending_symbols.clear()
+                sub.state_changed = False
+                sub.event.clear()
+                raise QmtChannelUnavailableError(
+                    self._last_error or "QMT WS tick cache is disconnected or unhealthy"
+                )
+            if sub.pending_symbols:
+                break
+
+            sub.event.clear()
+
+            if deadline is None:
+                await sub.event.wait()
+            else:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    return []
+                try:
+                    await asyncio.wait_for(sub.event.wait(), timeout=remaining)
+                except asyncio.TimeoutError:
+                    return []
+
+            if sub.state_changed:
+                sub.state_changed = False
+                if not self.is_healthy():
+                    sub.pending_symbols.clear()
+                    sub.event.clear()
+                    raise QmtChannelUnavailableError(
+                        self._last_error or "QMT WS tick cache is disconnected or unhealthy"
+                    )
+
+        if coalesce_seconds > 0:
+            sleep_s = coalesce_seconds
+            if deadline is not None:
+                sleep_s = min(sleep_s, max(0.0, deadline - loop.time()))
+            if sleep_s > 0:
+                await asyncio.sleep(sleep_s)
+                if not self.is_healthy():
+                    sub.pending_symbols.clear()
+                    sub.state_changed = False
+                    sub.event.clear()
+                    raise QmtChannelUnavailableError(
+                        self._last_error or "QMT WS tick cache is disconnected or unhealthy"
+                    )
+
+        batch = sorted(sub.pending_symbols)
+        sub.pending_symbols.clear()
+        sub.state_changed = False
+        sub.event.clear()
+        return batch
+
+    def _merge_ticks(
+        self,
+        incoming: Dict[str, Dict[str, Any]],
+        *,
+        preserve_newer: bool = False,
+        notify: bool = False,
+    ) -> int:
         updated = 0
+        updated_symbols: List[str] = []
         for sym, tick in incoming.items():
             if not isinstance(tick, dict):
                 continue
@@ -1049,6 +1182,10 @@ class QmtWsTickCache:
             if ts > self._last_tick_ts:
                 self._last_tick_ts = ts
             updated += 1
+            if notify:
+                updated_symbols.append(norm_sym)
+        if notify and updated_symbols:
+            self._notify_tick_updates(updated_symbols)
         return updated
 
     async def _fetch_full_tick_batched(
@@ -1057,6 +1194,7 @@ class QmtWsTickCache:
         *,
         batch_size: Optional[int] = None,
         mark_warmed: bool = True,
+        notify: bool = False,
     ) -> int:
         """按分批上限串行调用 REST full-tick 并以不回退时间戳合入缓存，每批前响应停机信号。"""
         step = max(1, int(self._batch_size if batch_size is None else batch_size))
@@ -1069,7 +1207,7 @@ class QmtWsTickCache:
             ticks = _parse_full_tick_payload(resp)
             if mark_warmed:
                 self._warmed_symbols.update(batch)
-            total_updated += self._merge_ticks(ticks, preserve_newer=True)
+            total_updated += self._merge_ticks(ticks, preserve_newer=True, notify=notify)
         return total_updated
 
     async def warm_symbols(
@@ -1124,6 +1262,7 @@ class QmtWsTickCache:
                     symbols_snapshot,
                     batch_size=self._batch_size,
                     mark_warmed=True,
+                    notify=True,
                 )
             except asyncio.CancelledError:
                 raise
@@ -1154,7 +1293,7 @@ class QmtWsTickCache:
             if topic == "quote.tick":
                 ticks = data.get("ticks")
                 if isinstance(ticks, dict):
-                    self._merge_ticks(ticks, preserve_newer=False)
+                    self._merge_ticks(ticks, preserve_newer=False, notify=True)
             elif topic == "gateway.state":
                 if str(data.get("channel") or "").lower() == "quote":
                     new_state = str(data.get("state") or "").strip().lower()
@@ -1165,6 +1304,7 @@ class QmtWsTickCache:
                             f" ({reason})" if reason else ""
                         )
                         logger.warning(f"[QMT:WS] {self._last_error}")
+                        self._notify_state_change()
                     elif new_state in ("connected", "ready", "ok", "online"):
                         self._last_error = None
                         self._schedule_rebaseline()
@@ -1267,6 +1407,7 @@ class QmtWsTickCache:
                     await self._recv_loop(ws, stop_event)
             except asyncio.CancelledError:
                 self._connected = False
+                self._notify_state_change()
                 raise
             except ConnectionClosed as exc:
                 self._connected = False
@@ -1278,10 +1419,12 @@ class QmtWsTickCache:
                 else:
                     self._last_error = f"QMT WS connection closed (code={code}): {exc}"
                     logger.warning(f"[QMT:WS] {self._last_error}")
+                self._notify_state_change()
             except Exception as exc:
                 self._connected = False
                 self._last_error = f"QMT WS error: {exc}"
                 logger.warning(f"[QMT:WS] 连接异常: {exc}")
+                self._notify_state_change()
 
             if stop_event.is_set():
                 break

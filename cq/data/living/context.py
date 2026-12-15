@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence
 
 from cq.data.living.cache import SnapshotCache, now_ms
 from cq.data.living.calendar.service import TradeCalendarService
@@ -18,7 +18,7 @@ from cq.data.living.config.models import LivingConfig
 from cq.data.living.limiter import LimiterManager
 from cq.data.living.symbols.service import SymbolPoolService
 
-SnapshotListener = Callable[[str, int], Awaitable[None]]
+SnapshotListener = Callable[[str, int, Optional[Sequence[str]]], Awaitable[None]]
 StatusListener = Callable[["StatusEvent"], Awaitable[None]]
 
 
@@ -109,9 +109,14 @@ class LivingContext:
     def add_status_listener(self, listener: StatusListener) -> None:
         self._status_listeners.append(listener)
 
-    async def emit_snapshot(self, table: str, ts: int) -> None:
+    async def emit_snapshot(
+        self,
+        table: str,
+        ts: int,
+        symbols: Optional[Sequence[str]] = None,
+    ) -> None:
         for listener in list(self._snapshot_listeners):
-            await listener(table, ts)
+            await listener(table, ts, symbols)
 
     async def emit_status(self, event: StatusEvent) -> None:
         for listener in list(self._status_listeners):
