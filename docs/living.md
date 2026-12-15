@@ -87,6 +87,7 @@ living:
       file: "symbols_ashare.json"
       update_at: "09:15"
       sources:
+        # - qmt                       # 需配置顶层 providers.qmt（沪深京A股，毫秒级无公网限流）
         - sina
         - eastmoney
 
@@ -96,6 +97,7 @@ living:
       file: "symbols_aindex.json"
       update_at: "09:15"
       sources:
+        # - qmt                       # 需配置顶层 providers.qmt（沪深指数 + 京市指数，覆盖北证50）
         - sina
         - eastmoney
 
@@ -184,6 +186,19 @@ living:
       # retry_interval: "15m"
       sources:
         - baostock
+
+    # QMT 独立复权因子与除权明细（08:30~08:45 完成盘前切日，推荐 09:00 触发）
+    # - table: ashare.adj_factor.qmt
+    #   calendar: cn_stock
+    #   update_at: "09:00"
+    #   sources:
+    #     - qmt
+    #
+    # - table: ashare.xdxr.qmt
+    #   calendar: cn_stock
+    #   update_at: "09:00"
+    #   sources:
+    #     - qmt
 
   # 每日盘后定时时序表 (Timeseries - 按 symbol+timestamp 年度分区落盘，变更驱动 WS 广播)
   timeseries:
@@ -297,10 +312,11 @@ sources:
 ```
 
 > **QMT (`qmt-gateway`) Living 接入说明**：
+> - `symbols`（`cn_ashare` / `cn_aindex`）：支持配置 `- qmt` 作为标的池主源（自动继承顶层 `providers.qmt`），分别读取 QMT `沪深京A股` 与 `沪深指数 + 京市指数`（含北证 50），毫秒级返回且不受公网分页限流影响；为避免数千次逐股详情 RPC，QMT 发现源仅返回标的代码（缓存 `names` 值为 `""`）；若网关未启动自动顺位回退 `sina` / `eastmoney`；
 > - `ashare.snapshot` 与 `aindex.snapshot`：默认 `mode: "ws"`，通过 `QmtWsTickCacheHub` 按 `(ws_url, token)` 共享单条 `WS /v1/ws` 长连接（订阅 `quote.tick` 与 `gateway.state`），自动处理 `1008` 慢消费者断线重连与冷门股 REST `full-tick` 基线预热，100% 复用既有 `AShareSnapshotFrame`（五档盘口，成交量与盘口量单位统一为股）与 `AIndexSnapshotFrame`；
 > - `ashare.kline.1d`（盘后 `timeseries`）：复用 `POST /v1/quote/full-tick` 与共享 `frames_to_daily_result()` 输出标准日线；
 > - `ashare.sector`（缓变 `fields`）：独立于东财 `ashare.industry` / `ashare.concept`，Schema 为 `(sector_path, sector_name, symbol)`，自动排除 `{"我的", "持仓板块", "扩展数据", "过期合约"}` 个人/杂项根节点；
-> - `ashare.adj_factor.qmt` 与 `ashare.xdxr.qmt`（`events`）：独立 QMT 复权因子（4 列，`cumprod(dr)`）与原始除权明细（10 列）定时事件表，`overwrite=True` 全量覆盖平铺 `data.parquet`（全市场 ~25s，支持盘前刷新），与 Baostock `ashare.adj_factor`、东财 `ashare.xdxr` 物理隔离。
+> - `ashare.adj_factor.qmt` 与 `ashare.xdxr.qmt`（`events`）：独立 QMT 复权因子（4 列，`cumprod(dr)`）与原始除权明细（10 列）定时事件表，`overwrite=True` 全量覆盖平铺 `data.parquet`（全市场 ~25s），与 Baostock `ashare.adj_factor`、东财 `ashare.xdxr` 物理隔离。实测大 QMT 无需重启即可在 `08:30~08:45` 完成盘前切日（推荐配置 `update_at: "09:00"`），采集前自动对单只哨兵股执行一次 `download_history_data(period="1d")`（~15ms）触发全市场除权缓存即时同步落盘。
 
 ---
 

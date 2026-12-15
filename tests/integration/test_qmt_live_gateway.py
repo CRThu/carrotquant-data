@@ -31,6 +31,7 @@ from cq.data.living.config.models import ProviderConfig, SourceItemConfig
 from cq.data.living.events import QmtAdjFactorEventSource, QmtXdxrEventSource
 from cq.data.living.fields import QmtSectorFieldSource
 from cq.data.living.provider import QmtAIndexProvider, QmtAShareProvider
+from cq.data.living.symbols import QmtAShareSymbolSource, QmtIndexSymbolSource
 from cq.data.living.timeseries import QmtDailyKlineSource
 from cq.data.living.timeseries._utils import DAILY_KLINE_COLUMNS
 from cq.data.provider.qmt_client import (
@@ -82,12 +83,16 @@ def _load_live_qmt_env() -> Tuple[str, str]:
 
 
 def _recent_trading_window(client: QmtRestClient, *, days_back: int = 30) -> Tuple[str, str, str]:
-    """基于交易所真实历史交易日历计算近期有效交易窗口，避免节假日/周末导致空区间。"""
-    end_dt = datetime.now(ZoneInfo("Asia/Shanghai")).date()
+    """基于交易所真实历史交易日历计算近期已完成交易窗口，避免节假日/周末或盘前切日后尚未开盘导致空区间。"""
+    now_sh = datetime.now(ZoneInfo("Asia/Shanghai"))
+    end_dt = now_sh.date()
     start_compact = (end_dt - timedelta(days=days_back)).strftime("%Y%m%d")
     end_compact = end_dt.strftime("%Y%m%d")
     dates = client.get_trading_dates(market="SH", start_date=start_compact, end_date=end_compact)
-    assert len(dates) >= 2, f"近 {days_back} 天内交易日不足: {dates}"
+    # QMT 在 08:30~08:45 盘前切日后即包含当日交易日，盘前/盘中尚未收盘时排除当日以保证 1d/1m/tick 均已完整落盘
+    if dates and dates[-1] == end_compact and now_sh.hour < 15:
+        dates = dates[:-1]
+    assert len(dates) >= 2, f"近 {days_back} 天内已完成交易日不足: {dates}"
     start_iso = f"{dates[-min(len(dates), 5)][:4]}-{dates[-min(len(dates), 5)][4:6]}-{dates[-min(len(dates), 5)][6:8]}"
     end_iso = f"{dates[-1][:4]}-{dates[-1][4:6]}-{dates[-1][6:8]}"
     return start_iso, end_iso, dates[-1]
@@ -211,7 +216,7 @@ async def test_qmt_live_async_client_and_living_providers() -> None:
     """验证异步 AsyncQmtRestClient 全量接口及 Living 个股/指数驱动的 REST 与 WS 双模式。"""
     url, token = _load_live_qmt_env()
 
-    # 1. AsyncQmtRestClient 全量 5 个接口
+    # 1. AsyncQmtRestClient 全量接口（health/status/full-tick/sectors/stocks/download/divid）
     async with AsyncQmtRestClient(url=url, token=token, timeout=15.0) as client:
         assert (await client.health()).get("status") == "ok"
         assert isinstance(await client.status(), dict)
@@ -221,6 +226,9 @@ async def test_qmt_live_async_client_and_living_providers() -> None:
         assert len(filter_public_sectors(sectors)) > 100
         stocks = await client.get_stock_list_in_sector("沪深京A股")
         assert len(stocks) > 4000
+        today_compact = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d")
+        dl_resp = await client.download_history_data("sh.600000", period="1d", start_time=today_compact, end_time=today_compact)
+        assert dl_resp.get("done") is True
         divid = await client.get_divid_factors("sh.600000")
         assert isinstance(divid, dict) and len(divid) > 10
 
@@ -334,6 +342,21 @@ async def test_qmt_live_living_daily_kline_and_sector_fields() -> None:
     finally:
         await adj_src.close()
         await xdxr_src.close()
+
+    # 4. Living 标的池发现源：QmtAShareSymbolSource & QmtIndexSymbolSource
+    async with QmtAShareSymbolSource(
+        config=SourceItemConfig(name="qmt", url=url, token=token, timeout=10.0)
+    ) as sym_ashare:
+        ashare_map = await sym_ashare.fetch_symbols()
+        assert len(ashare_map) > 5000
+        assert "sh.600000" in ashare_map and "sz.000001" in ashare_map
+
+    async with QmtIndexSymbolSource(
+        config=SourceItemConfig(name="qmt", url=url, token=token, timeout=10.0)
+    ) as sym_aindex:
+        aindex_map = await sym_aindex.fetch_symbols()
+        assert len(aindex_map) > 500
+        assert {"sh.000001", "sh.000300", "bj.899050"}.issubset(aindex_map)
 
 
 @pytest.mark.asyncio

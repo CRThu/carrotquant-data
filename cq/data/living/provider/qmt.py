@@ -43,15 +43,21 @@ def build_qmt_rest_client(
     config: Optional[SourceItemConfig | ProviderConfig],
     *,
     rest_client: Optional[AsyncQmtRestClient] = None,
+    timeout: Optional[float] = None,
 ) -> Tuple[AsyncQmtRestClient, bool, str, str, float]:
-    """统一解析 Living QMT 配置并装配异步 REST 客户端（供定时表源复用，消除重复解析）。"""
+    """统一解析 Living QMT 配置并装配异步 REST 客户端（供定时表源与标的源复用，消除重复解析）。"""
     url = str((config.get("url") if config is not None else None) or DEFAULT_QMT_GATEWAY_URL).strip()
     token = str((config.get("token") if config is not None else None) or "").strip()
-    raw_timeout = config.get("timeout") if config is not None else None
-    timeout = parse_duration(raw_timeout) if raw_timeout is not None else DEFAULT_QMT_TIMEOUT_SECONDS
+    if timeout is not None:
+        resolved_timeout = float(timeout)
+    else:
+        raw_timeout = config.get("timeout") if config is not None else None
+        resolved_timeout = (
+            parse_duration(raw_timeout) if raw_timeout is not None else DEFAULT_QMT_TIMEOUT_SECONDS
+        )
     owns_client = rest_client is None
-    client = rest_client or AsyncQmtRestClient(url=url, token=token, timeout=timeout)
-    return client, owns_client, url, token, timeout
+    client = rest_client or AsyncQmtRestClient(url=url, token=token, timeout=resolved_timeout)
+    return client, owns_client, url, token, resolved_timeout
 
 
 def _parse_qmt_depth(prices: Any, vols: Any) -> List[Tuple[float, float]]:

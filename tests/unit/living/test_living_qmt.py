@@ -25,10 +25,18 @@ from cq.data.living.model.frame import AIndexSnapshotFrame, AShareSnapshotFrame
 from cq.data.living.provider import LivingProviderRegistry, QmtAIndexProvider, QmtAShareProvider
 from cq.data.living.provider.qmt import tick_to_aindex_frame, tick_to_ashare_frame
 from cq.data.living.storage import ScheduledStorage
+from cq.data.living.symbols import (
+    QmtAShareSymbolSource,
+    QmtIndexSymbolSource,
+    SymbolPoolService,
+    SymbolSourceRegistry,
+)
 from cq.data.living.timeseries import QmtDailyKlineSource, TimeseriesSourceRegistry
 from cq.data.living.timeseries._utils import DAILY_KLINE_COLUMNS
 from cq.data.provider.qmt_client import (
     QMT_ADJ_FACTOR_COLUMNS,
+    QMT_AINDEX_UNIVERSE_SECTORS,
+    QMT_ASHARE_UNIVERSE_SECTOR,
     QMT_SECTOR_COLUMNS,
     QMT_XDXR_COLUMNS,
     AsyncQmtRestClient,
@@ -1031,3 +1039,203 @@ async def test_qmt_ws_provider_probe_bypasses_stale_cache_and_passes_batch_size(
     calls.clear()
     await provider.fetch_quotes(["sh.600001", "sh.600002", "sh.600003"])
     assert [len(c) for c in calls] == [2, 1]
+
+
+@pytest.mark.asyncio
+async def test_qmt_divid_event_sources_trigger_single_sentinel_download() -> None:
+    """Living QmtAdjFactorEventSource/QmtXdxrEventSource 每次 fetch 前必须先触发 1 次单股哨兵 1d 下载。"""
+    call_order: List[str] = []
+
+    def _handler(req: Dict[str, Any]) -> _FakeResponse:
+        url = str(req["url"])
+        if url.endswith("/v1/quote/download-history"):
+            call_order.append(
+                f"download:{req['json']['symbol']}:{req['json']['period']}:"
+                f"{req['json']['start_time']}:{req['json']['end_time']}"
+            )
+            return _FakeResponse(200, {"symbol": req["json"]["symbol"], "period": "1d", "done": True})
+        if url.endswith("/divid-factors"):
+            sym = url.split("/")[-2]
+            call_order.append(f"divid:{sym}")
+            return _FakeResponse(
+                200,
+                {
+                    "factors": {
+                        "1797264000000": [0.18, 0.0, 0.0, 0.0, 0.0, 0.0, 1.019543],
+                    }
+                },
+            )
+        raise AssertionError(f"Unexpected request: {req}")
+
+    session = _FakeAsyncSession(_handler)
+    rest = AsyncQmtRestClient("http://127.0.0.1:18800", token="tok", session=session)
+    cfg = SourceItemConfig(
+        name="qmt",
+        url="http://127.0.0.1:18800",
+        token="tok",
+        symbols=["sh.600826", "sz.000791"],
+    )
+
+    adj_src = QmtAdjFactorEventSource(config=cfg, rest_client=rest)
+    adj_res = await adj_src.fetch("ashare.adj_factor.qmt", "2026-12-15")
+    assert adj_res.overwrite is True
+    assert len(adj_res.rows) == 2
+    assert call_order == [
+        "download:sh.600000:1d:20261215:20261215",
+        "divid:sh.600826",
+        "divid:sz.000791",
+    ]
+
+    call_order.clear()
+    xdxr_src = QmtXdxrEventSource(config=cfg, rest_client=rest)
+    xdxr_res = await xdxr_src.fetch("ashare.xdxr.qmt", "2026-12-15")
+    assert xdxr_res.overwrite is True
+    assert len(xdxr_res.rows) == 2
+    assert call_order[0] == "download:sh.600000:1d:20261215:20261215"
+
+    # 非法 trade_date 强校验抛错，不触发全历史下载
+    with pytest.raises(ValueError, match="Invalid date string"):
+        await adj_src.fetch("ashare.adj_factor.qmt", "")
+    with pytest.raises(ValueError, match="Invalid date string"):
+        await adj_src.fetch("ashare.adj_factor.qmt", "2026/12/15")
+
+    # AsyncQmtRestClient.download_history_data 入参空校验
+    with pytest.raises(ValueError, match="symbol"):
+        await rest.download_history_data("")
+    with pytest.raises(ValueError, match="period"):
+        await rest.download_history_data("sh.600000", period="")
+
+
+@pytest.mark.asyncio
+async def test_qmt_living_symbol_sources_and_provider_inheritance(tmp_path) -> None:
+    """验证 Living 标的池 QMT 发现源注册、去重合并、超时透传、异常回退、生命周期与 providers.qmt 继承。"""
+    assert SymbolSourceRegistry.get_class("qmt", "ashare") is QmtAShareSymbolSource
+    assert SymbolSourceRegistry.get_class("qmt", "aindex") is QmtIndexSymbolSource
+
+    sector_map = {
+        QMT_ASHARE_UNIVERSE_SECTOR: ["sz.000001", "sh.600000", "sh.600000", "bj.920001", " ", None],
+        QMT_AINDEX_UNIVERSE_SECTORS[0]: ["sh.000300", "sh.000001"],
+        QMT_AINDEX_UNIVERSE_SECTORS[1]: ["bj.899050", "sh.000001"],
+    }
+    rest_mock = AsyncMock(spec=AsyncQmtRestClient)
+    rest_mock.get_stock_list_in_sector.side_effect = lambda sec: list(sector_map[sec])
+
+    ashare_src = QmtAShareSymbolSource(
+        config=SourceItemConfig(name="qmt", url="http://127.0.0.1:18800", token="tok"),
+        rest_client=rest_mock,
+    )
+    async with ashare_src:
+        ashare_syms = await ashare_src.fetch_symbols()
+    assert ashare_syms == {"bj.920001": "", "sh.600000": "", "sz.000001": ""}
+    # 外部注入 rest_client 不归属当前源，async with 退出不得关闭外部客户端
+    rest_mock.close.assert_not_awaited()
+
+    aindex_src = QmtIndexSymbolSource(
+        config=SourceItemConfig(name="qmt", url="http://127.0.0.1:18800", token="tok"),
+        rest_client=rest_mock,
+    )
+    async with aindex_src:
+        aindex_syms = await aindex_src.fetch_symbols()
+    assert aindex_syms == {"bj.899050": "", "sh.000001": "", "sh.000300": ""}
+
+    # 显式 timeout_seconds 必须透传至底层 AsyncQmtRestClient（SSOT）
+    override_src = QmtAShareSymbolSource(
+        config=SourceItemConfig(name="qmt", url="http://127.0.0.1:18800", token="tok", timeout=12),
+        timeout_seconds=5.0,
+    )
+    assert override_src.timeout_seconds == pytest.approx(5.0)
+    assert override_src._client.timeout == pytest.approx(5.0)
+    await override_src.close()
+    await override_src.close()  # 幂等二次 close
+
+    # SymbolPoolService 落盘与二次 load 闭环
+    cfg_file = tmp_path / "cqdata.yaml"
+    cfg_file.write_text(
+        f"""
+providers:
+  qmt:
+    url: "http://127.0.0.1:18800"
+    token: "sym-secret"
+    timeout: 12
+
+living:
+  storage:
+    dir: "{tmp_path.as_posix()}"
+  calendars:
+    cn_stock:
+      timezone: "Asia/Shanghai"
+      update_at: null
+      sources: [baostock]
+      sessions: ["09:30-11:30", "13:00-15:00"]
+  symbols:
+    cn_ashare:
+      kind: "ashare"
+      calendar: cn_stock
+      file: "symbols_ashare.json"
+      update_at: "09:15"
+      sources: [qmt, sina]
+    cn_aindex:
+      kind: "aindex"
+      calendar: cn_stock
+      file: "symbols_aindex.json"
+      update_at: "09:15"
+      sources: [qmt, sina]
+""",
+        encoding="utf-8",
+    )
+    living_cfg = load_living_config(cfg_file)
+    for pool_key in ("cn_ashare", "cn_aindex"):
+        sym_qmt = living_cfg.symbols[pool_key].sources[0]
+        assert sym_qmt.name == "qmt"
+        assert sym_qmt.get("url") == "http://127.0.0.1:18800"
+        assert sym_qmt.get("token") == "sym-secret"
+        assert sym_qmt.get("timeout") == 12
+        built = SymbolSourceRegistry.create(sym_qmt, living_cfg.symbols[pool_key].kind)
+        assert built.timeout_seconds == pytest.approx(12.0)
+        assert built._client.timeout == pytest.approx(12.0)
+        await built.close()
+
+    svc = SymbolPoolService(
+        living_cfg.symbols["cn_ashare"],
+        pool_name="cn_ashare",
+        sources=[ashare_src],
+    )
+    payload = await svc.sync(save=True)
+    assert payload["source"] == "qmt"
+    assert payload["total_symbols"] == 3
+    assert svc.symbols == ["bj.920001", "sh.600000", "sz.000001"]
+    assert svc.names == {}
+
+    svc_reloaded = SymbolPoolService(living_cfg.symbols["cn_ashare"], pool_name="cn_ashare")
+    assert svc_reloaded.load() is True
+    assert svc_reloaded.symbols == ["bj.920001", "sh.600000", "sz.000001"]
+    assert svc_reloaded.names == {}
+    assert svc_reloaded.active_source == "qmt"
+
+    # 多板块部分失败必须整体抛错（不返回残缺列表），由 SymbolPoolService 自动顺位回退备源
+    partial_fail_rest = AsyncMock(spec=AsyncQmtRestClient)
+
+    async def _partial_fail(sector: str) -> List[str]:
+        if sector == QMT_AINDEX_UNIVERSE_SECTORS[1]:
+            raise QmtChannelUnavailableError("gateway down", status_code=503)
+        return ["sh.000001"]
+
+    partial_fail_rest.get_stock_list_in_sector.side_effect = _partial_fail
+    broken_qmt_idx = QmtIndexSymbolSource(
+        config=SourceItemConfig(name="qmt", url="http://127.0.0.1:18800", token="tok"),
+        rest_client=partial_fail_rest,
+    )
+    with pytest.raises(QmtChannelUnavailableError):
+        await broken_qmt_idx.fetch_symbols()
+
+    backup_src = AsyncMock()
+    backup_src.name = "sina"
+    backup_src.fetch_symbols.return_value = {"sh.000001": "上证指数", "sh.000300": "沪深300"}
+    fallback_svc = SymbolPoolService(
+        living_cfg.symbols["cn_aindex"],
+        pool_name="cn_aindex",
+        sources=[broken_qmt_idx, backup_src],
+    )
+    fb_payload = await fallback_svc.sync(save=False)
+    assert fb_payload["source"] == "sina"
+    assert fallback_svc.symbols == ["sh.000001", "sh.000300"]

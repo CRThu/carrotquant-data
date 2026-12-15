@@ -39,10 +39,15 @@ DEFAULT_QMT_MAX_RETRIES = 3
 DEFAULT_QMT_WS_MAX_SIZE = 16 * 1024 * 1024
 # full-tick 统一分批上限：每批 ~150ms / <0.5MB，避免单次大包阻塞大 QMT 主线程或逼近 16MB 帧上限
 DEFAULT_QMT_TICK_BATCH_SIZE = 1000
+# 盘前切日后触发 QMT 全市场除权缓存同步落盘的默认单股哨兵（~15ms，Offline 与 Living 共享 SSOT）
+DEFAULT_QMT_DIVID_SENTINEL_SYMBOL = "sh.600000"
+# Offline 长驻单例复用时的单股哨兵去重 TTL（秒）：覆盖单次全市场同步(~25s)与紧邻双表同步，同时避免跨时段/跨日缓存永不失效
+DEFAULT_QMT_DIVID_REFRESH_TTL_SECONDS = 120.0
 
 # QMT 板块树中属于个人/杂项/非公共维度的根节点，Offline 与 Living 共享过滤规则 (SSOT)
 EXCLUDED_SECTOR_ROOTS = frozenset({"我的", "持仓板块", "扩展数据", "过期合约"})
 QMT_ASHARE_UNIVERSE_SECTOR = "沪深京A股"
+QMT_AINDEX_UNIVERSE_SECTORS: Tuple[str, ...] = ("沪深指数", "京市指数")
 QMT_SECTOR_COLUMNS = ("sector_path", "sector_name", "symbol")
 QMT_SECTOR_SCHEMA: Dict[str, str] = {
     "sector_path": "String",
@@ -207,7 +212,7 @@ def _parse_sector_stocks_payload(resp: Dict[str, Any], sector_name: str) -> List
         raise QmtGatewayError(
             f"Invalid sector stocks payload for '{sector_name}': {type(symbols).__name__}"
         )
-    return [str(s).strip() for s in symbols if str(s).strip()]
+    return [str(s or "").strip() for s in symbols if str(s or "").strip()]
 
 
 def _parse_trading_dates_payload(resp: Dict[str, Any]) -> List[str]:
@@ -275,6 +280,14 @@ def http_to_ws_url(base_url: str, ws_path: str = "/v1/ws") -> str:
     else:
         full_path = f"{base_path}{norm_ws_path}"
     return urlunsplit((ws_scheme, parsed.netloc, full_path, "", ""))
+
+
+def format_qmt_compact_date(date_str: str) -> str:
+    """将 YYYY-MM-DD 或 YYYYMMDD 强校验并归一化为 QMT 8 位紧凑日期（SSOT，Offline 与 Living 共享）。"""
+    compact = str(date_str or "").strip().replace("-", "")
+    if len(compact) != 8 or not compact.isdigit():
+        raise ValueError(f"Invalid date string for QMT request: {date_str!r}")
+    return compact
 
 
 def extract_tick_time_ms(tick: Dict[str, Any]) -> Optional[int]:
@@ -830,6 +843,35 @@ class AsyncQmtRestClient:
         params = {"real_timetag": int(real_timetag)} if real_timetag != -1 else None
         resp = await self._request("GET", f"/v1/quote/sectors/{encoded}/stocks", params=params)
         return _parse_sector_stocks_payload(resp, cleaned)
+
+    async def download_history_data(
+        self,
+        symbol: str,
+        *,
+        period: str = "1d",
+        start_time: str = "",
+        end_time: str = "",
+        timeout: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """异步触发大 QMT 单股历史 K 线本地缓存下载（盘前切日后亦用于哨兵预热全市场除权缓存）。"""
+        cleaned_sym = str(symbol or "").strip()
+        cleaned_period = str(period or "").strip()
+        if not cleaned_sym:
+            raise ValueError("symbol must be a non-empty string.")
+        if not cleaned_period:
+            raise ValueError("period must be a non-empty string.")
+        payload = {
+            "symbol": cleaned_sym,
+            "period": cleaned_period,
+            "start_time": str(start_time or "").strip(),
+            "end_time": str(end_time or "").strip(),
+        }
+        return await self._request(
+            "POST",
+            "/v1/quote/download-history",
+            json_body=payload,
+            timeout=timeout,
+        )
 
     async def get_divid_factors(self, symbol: str, *, date: str = "") -> Dict[str, Any]:
         """异步获取单标的全历史除权除息原始因子字典。"""

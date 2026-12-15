@@ -61,6 +61,7 @@ living:
       file: "symbols_ashare.json"
       update_at: "09:15"
       sources:
+        # - qmt                    # 需配置顶层 providers.qmt（~45ms 全市场沪深京A股，无公网限流）
         - sina
         - eastmoney
 
@@ -70,6 +71,7 @@ living:
       file: "symbols_aindex.json"
       update_at: "09:15"
       sources:
+        # - qmt                    # 需配置顶层 providers.qmt（沪深指数 + 京市指数，含北证50）
         - sina
         - eastmoney
 
@@ -117,13 +119,26 @@ living:
       # interval: 3s
       # close_delay: "5s"        # 交易时段结束后延迟补采 1 帧；设为 "0s" 关闭
 
-  # 每日强时效事件表（跨日清空）
+  # 每日强时效事件表（跨日清空，按触发时间升序）
   events:
     - table: ashare.xdxr
       calendar: cn_stock
       update_at: "08:15"
       sources:
         - eastmoney
+
+    # QMT 独立复权因子与除权明细（需配置顶层 providers.qmt；QMT 盘前切日窗口 08:30~08:45，推荐 09:00 拉取，内置单股哨兵预热）
+    # - table: ashare.adj_factor.qmt
+    #   calendar: cn_stock
+    #   update_at: "09:00"
+    #   sources:
+    #     - qmt
+    #
+    # - table: ashare.xdxr.qmt
+    #   calendar: cn_stock
+    #   update_at: "09:00"
+    #   sources:
+    #     - qmt
 
     - table: ashare.dragon_tiger
       calendar: cn_stock
@@ -154,7 +169,7 @@ living:
         - sina
         - eastmoney
 
-  # 每日缓变维度映射表（跨日沿用旧值至新截面就绪）
+  # 每日缓变维度映射表（跨日沿用旧值至新截面就绪，按触发时间升序）
   fields:
     - table: ashare.concept
       calendar: cn_stock
@@ -168,8 +183,8 @@ living:
       sources:
         - eastmoney
 
-    # - table: ashare.sector       # QMT 独立板块映射表（与东财 concept/industry 隔离，需配置 providers.qmt）
+    # - table: ashare.sector       # QMT 独立板块映射表（与东财 concept/industry 隔离，需配置 providers.qmt，盘前切日后 09:05 拉取）
     #   calendar: cn_stock
-    #   update_at: "15:30"
+    #   update_at: "09:05"
     #   sources:
     #     - qmt

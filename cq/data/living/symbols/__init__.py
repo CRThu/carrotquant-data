@@ -9,6 +9,8 @@ from .service import SymbolPoolService
 from .sources import (
     EastMoneyAShareSymbolSource,
     EastMoneyIndexSymbolSource,
+    QmtAShareSymbolSource,
+    QmtIndexSymbolSource,
     SinaAShareSymbolSource,
     SinaIndexSymbolSource,
     SymbolSourceRegistry,
@@ -19,6 +21,8 @@ __all__ = [
     "BaseSymbolSource",
     "EastMoneyAShareSymbolSource",
     "EastMoneyIndexSymbolSource",
+    "QmtAShareSymbolSource",
+    "QmtIndexSymbolSource",
     "SinaAShareSymbolSource",
     "SinaIndexSymbolSource",
     "SymbolPoolService",

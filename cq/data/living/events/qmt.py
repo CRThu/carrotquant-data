@@ -1,8 +1,10 @@
 """QMT 独立复权因子 (ashare.adj_factor.qmt) 与除权明细 (ashare.xdxr.qmt) 定时事件源。
 
-物理隔离设计：
+物理隔离与盘前更新契约（2026-12-15 国金大 QMT 实机验证）：
 - 与 Baostock `ashare.adj_factor`、东财 `ashare.xdxr` 独立建表，杜绝不同复权锚点混写导致价格阶跃；
-- 基于 QMT `get_divid_factors`（全市场 ~25s，支持盘前刷新），每次全量覆盖写入平铺 `data.parquet` (`overwrite=True`)。
+- QMT 客户端无需重启即可接收当日新增除权因子，盘前切日窗口为 08:30~08:45（推荐 `update_at: "09:00"`）；
+- 每次 `fetch()` 前先对单只哨兵股执行一次 `download_history_data(period="1d")`（~15ms），
+  触发沪/深/北全市场除权缓存即时同步落盘，再遍历全市场 `get_divid_factors`（~25s）全量覆盖写入平铺 `data.parquet` (`overwrite=True`)。
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from cq.data.living.model import TableFetchResult
 from cq.data.living.provider.qmt import build_qmt_rest_client
 from cq.data.living.table_source import BaseTableSource
 from cq.data.provider.qmt_client import (
+    DEFAULT_QMT_DIVID_SENTINEL_SYMBOL,
     QMT_ADJ_FACTOR_COLUMNS,
     QMT_ADJ_FACTOR_SCHEMA,
     QMT_ASHARE_UNIVERSE_SECTOR,
@@ -22,6 +25,7 @@ from cq.data.provider.qmt_client import (
     QMT_XDXR_SCHEMA,
     AsyncQmtRestClient,
     compute_qmt_divid_rows,
+    format_qmt_compact_date,
 )
 
 
@@ -61,9 +65,22 @@ class _QmtDividEventBaseSource(BaseTableSource):
 
     async def fetch(self, table: str, trade_date: str) -> TableFetchResult:
         tz = self.timezone
+        compact_date = format_qmt_compact_date(trade_date)
         symbols = await self._resolve_symbols()
         total = len(symbols)
         rows: List[Dict[str, Any]] = []
+
+        if self.should_stop():
+            raise InterruptedError(f"{self.__class__.__name__} aborted by stop signal")
+
+        # 盘前切日后先触发一次单股哨兵 1d 下载（~15ms），确保 QMT 全市场除权本地缓存已刷新至当日
+        if symbols:
+            await self._client.download_history_data(
+                DEFAULT_QMT_DIVID_SENTINEL_SYMBOL,
+                period="1d",
+                start_time=compact_date,
+                end_time=compact_date,
+            )
 
         for idx, sym in enumerate(symbols, start=1):
             if self.should_stop():

@@ -888,28 +888,93 @@ def test_qmt_provider_adj_factor_xdxr_and_data_adjuster_e2e():
     import polars as pl
 
     class _DividMockClient:
+        def __init__(self) -> None:
+            self.downloads: List[Dict[str, Any]] = []
+
+        def download_history_data(
+            self,
+            symbol: str,
+            *,
+            period: str = "1d",
+            start_time: str = "",
+            end_time: str = "",
+            timeout=None,
+        ) -> Dict[str, Any]:
+            self.downloads.append(
+                {"symbol": symbol, "period": period, "start_time": start_time, "end_time": end_time}
+            )
+            return {"symbol": symbol, "period": period, "done": True}
+
         def get_divid_factors(self, symbol: str, *, date: str = "") -> Dict[str, Any]:
             return {
                 "20240718": {"interest": 0.32, "stockBonus": 0.0, "stockGift": 0.0, "allotNum": 0.0, "allotPrice": 0.0, "gugai": 0.0, "dr": 1.05},
                 "20250718": {"interest": 0.41, "stockBonus": 0.0, "stockGift": 0.0, "allotNum": 0.0, "allotPrice": 0.0, "gugai": 0.0, "dr": 1.04},
             }
 
-    provider = QmtProvider(client=_DividMockClient())  # type: ignore[arg-type]
+    mc = _DividMockClient()
+    provider = QmtProvider(client=mc)  # type: ignore[arg-type]
 
     # 仅请求 2025 年窗口时，back_adj_factor 必须仍包含 2024 年的历史累乘 (1.05 * 1.04 = 1.092)
     df_adj_2025 = provider.fetch("ashare.adj_factor.qmt", "sh.600000", "2025-01-01", "2025-12-31")
     assert df_adj_2025.columns == ["symbol", "datetime", "timestamp", "back_adj_factor"]
     assert df_adj_2025.height == 1
     assert df_adj_2025["back_adj_factor"][0] == pytest.approx(1.05 * 1.04)
+    # 首次同步触发 1 次单股哨兵 1d 预热下载
+    assert len(mc.downloads) == 1
+    assert mc.downloads[0] == {
+        "symbol": "sh.600000",
+        "period": "1d",
+        "start_time": "20251231",
+        "end_time": "20251231",
+    }
 
-    # 全量 xdxr 表 10 列
-    df_xdxr = provider.fetch("ashare.xdxr.qmt", "sh.600000", "2024-01-01", "2025-12-31")
+    # 全量 xdxr 表 10 列（同一截止日 2025-12-31 不重复触发哨兵下载）
+    df_xdxr = provider.fetch("ashare.xdxr.qmt", "sz.000001", "2024-01-01", "2025-12-31")
     assert df_xdxr.columns == list(QMT_XDXR_COLUMNS)
     assert df_xdxr.height == 2
     assert df_xdxr["interest"].to_list() == pytest.approx([0.32, 0.41])
+    assert len(mc.downloads) == 1
+
+    # download_before_read=False 时不触发哨兵下载（即便更换截止日）
+    provider.fetch("ashare.xdxr.qmt", "sh.600000", "2020-01-01", "2026-12-31", download_before_read=False)
+    assert len(mc.downloads) == 1
 
     # 端到端驱动 DataAdjuster：除权前为 1.0，2024-07-18 起为 1.05，2025-07-18 起为 1.092
     df_adj_all = provider.fetch("ashare.adj_factor.qmt", "sh.600000", "2020-01-01", "2026-12-31")
+    # 更换截止日 2026-12-31 且默认 download_before_read=True 时必须触发第 2 次哨兵下载
+    assert len(mc.downloads) == 2
+    assert mc.downloads[1] == {
+        "symbol": "sh.600000",
+        "period": "1d",
+        "start_time": "20261231",
+        "end_time": "20261231",
+    }
+
+    # TTL 过期后，同一截止日再次同步必须重新触发哨兵下载（防止长驻单例跨时段/跨日缓存永不失效）
+    provider._divid_refreshed_at["20261231"] -= provider._divid_refresh_ttl + 1.0
+    provider.fetch("ashare.adj_factor.qmt", "sh.600000", "2020-01-01", "2026-12-31")
+    assert len(mc.downloads) == 3
+
+    # 哨兵下载抛异常时不得污染缓存，下次调用必须正常重试
+    class _FlakyDividMockClient(_DividMockClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.should_fail = True
+
+        def download_history_data(self, symbol: str, **kwargs: Any) -> Dict[str, Any]:
+            if self.should_fail:
+                self.should_fail = False
+                raise QmtGatewayError("transient gateway error")
+            return super().download_history_data(symbol, **kwargs)
+
+    flaky_mc = _FlakyDividMockClient()
+    flaky_provider = QmtProvider(client=flaky_mc)  # type: ignore[arg-type]
+    with pytest.raises(QmtGatewayError, match="transient gateway error"):
+        flaky_provider.fetch("ashare.adj_factor.qmt", "sh.600000", "2025-01-01", "2025-12-31")
+    assert "20251231" not in flaky_provider._divid_refreshed_at
+    flaky_provider.fetch("ashare.adj_factor.qmt", "sh.600000", "2025-01-01", "2025-12-31")
+    assert len(flaky_mc.downloads) == 1
+
     df_kline = pl.DataFrame(
         {
             "symbol": ["sh.600000", "sh.600000", "sh.600000"],

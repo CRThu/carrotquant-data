@@ -3,12 +3,15 @@
 经由 qmt-gateway REST API（只读 QUOTE_KEY）拉取多周期历史 K 线、L1 Tick 快照 (tick)、
 复权因子、除权明细与板块成分映射。
 
-实机验证物理约束与有效回溯边界（国金证券大 QMT 2.1.19.0，截至 2026-12-14）：
+实机验证物理约束与有效回溯边界（国金证券大 QMT 2.1.19.0，截至 2026-12-15）：
   - 1d   : 全历史（上市首日至今，例如 sh.600000 1999-11-10 ~ 至今），单股下载 ~180ms
   - 1m   : 滚动近 1 年（例如 2025-12-12 ~ 2026-12-14），每日 241 根 (09:30~15:00)，单股下载 ~1.0s
   - tick : 滚动近 1 个自然月（约 30 天），含集合竞价 (09:15:01~15:30:27) 原样落盘；
            强制按自然日（1 天）切片拉取并显式限定 fields，防止单次多日大包阻塞大 QMT 主线程
-  - 除权 : get_divid_factors 无需预下载，单股 ~1-6ms，全市场 ~25s；
+  - 除权 : 全历史，单股 get_divid_factors ~1-6ms，全市场 ~25s；无需重启 QMT 客户端即可接收当日新增除权因子。
+           盘前更新窗口（2026-12-15 实测）：08:30~08:45 完成盘前切日（get_trading_dates 与 PreClose 同步切换）；
+           切日前调用 download_history_data 无效，切日后对单只哨兵股（默认 sh.600000）执行一次
+           download_history_data(period="1d")（~15ms）即可触发沪/深/北全市场除权缓存即时同步落盘。
            按 timestamp 升序累乘 dr 得到的 back_adj_factor 6 位小数精确对齐 QMT back_ratio/none
   - 板块 : 无需 download_history_data，直接查询即可（全量 2,784 个展平板块）
 
@@ -34,6 +37,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from datetime import date, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -43,14 +47,18 @@ from cq.data.logger import get_logger
 from cq.data.provider.base import BaseProvider
 from cq.data.provider.provider_manager import ProviderManager, register_provider, register_table
 from cq.data.provider.qmt_client import (
+    DEFAULT_QMT_DIVID_REFRESH_TTL_SECONDS,
+    DEFAULT_QMT_DIVID_SENTINEL_SYMBOL,
     DEFAULT_QMT_GATEWAY_URL,
     DEFAULT_QMT_MAX_RETRIES,
     DEFAULT_QMT_TIMEOUT_SECONDS,
+    QMT_AINDEX_UNIVERSE_SECTORS,
     QMT_ASHARE_UNIVERSE_SECTOR,
     QmtGatewayError,
     QmtRestClient,
     compute_qmt_divid_rows,
     filter_public_sectors,
+    format_qmt_compact_date,
 )
 from cq.data.utils.time_utils import align_to_day_end, parse_date_to_ts, ts_to_iso
 
@@ -59,8 +67,6 @@ logger = get_logger(__name__)
 _SHANGHAI_TZ = "Asia/Shanghai"
 _CLOSE_SHIFT_MS = 15 * 3600 * 1000
 _VOLUME_HAND_TO_SHARE = 100.0
-
-_AINDEX_UNIVERSE_SECTORS = ("沪深指数", "京市指数")
 
 _KLINE_REQUEST_FIELDS = (
     "time",
@@ -221,9 +227,7 @@ def _empty_sector_df() -> pl.DataFrame:
 
 def _date_to_qmt_bound(date_str: str, *, is_end: bool, is_intraday: bool) -> str:
     """将 YYYY-MM-DD 转为 QMT 入参格式；日内周期的 end_time 补全 235959 以覆盖当日全天。"""
-    compact = date_str.replace("-", "").strip()
-    if len(compact) != 8 or not compact.isdigit():
-        raise ValueError(f"Invalid date string for QMT request: {date_str!r}")
+    compact = format_qmt_compact_date(date_str)
     if is_intraday and is_end:
         return f"{compact}235959"
     return compact
@@ -393,9 +397,11 @@ class QmtProvider(BaseProvider):
         max_retries: int = DEFAULT_QMT_MAX_RETRIES,
         download_before_read: bool = True,
         *,
+        divid_refresh_ttl: float = DEFAULT_QMT_DIVID_REFRESH_TTL_SECONDS,
         client: Optional[QmtRestClient] = None,
     ) -> None:
         self._download_before_read = bool(download_before_read)
+        self._divid_refresh_ttl = max(0.0, float(divid_refresh_ttl))
         self._owns_client = client is None
         self._client = (
             client
@@ -411,6 +417,8 @@ class QmtProvider(BaseProvider):
         self._sector_cache: Optional[Dict[str, str]] = None
         self._trading_dates_lock = threading.Lock()
         self._trading_dates_cache: Dict[Tuple[str, str], List[str]] = {}
+        self._divid_refresh_lock = threading.Lock()
+        self._divid_refreshed_at: Dict[str, float] = {}
 
     def close(self) -> None:
         """释放内部自建的 QmtRestClient。"""
@@ -449,7 +457,7 @@ class QmtProvider(BaseProvider):
 
         if market == "aindex":
             merged: set[str] = set()
-            for sec_name in _AINDEX_UNIVERSE_SECTORS:
+            for sec_name in QMT_AINDEX_UNIVERSE_SECTORS:
                 merged.update(self._client.get_stock_list_in_sector(sec_name))
             symbols = sorted(merged)
             logger.info(f"[QMT] Discovered {len(symbols)} aindex symbols for {table_id}")
@@ -514,6 +522,7 @@ class QmtProvider(BaseProvider):
                 domain=domain,
                 start_date=start_str,
                 end_date=end_str,
+                download_before_read=should_download,
             )
 
         raise ValueError(f"Unsupported domain '{domain}' for table '{table_id}' in QmtProvider.")
@@ -541,6 +550,22 @@ class QmtProvider(BaseProvider):
             schema=_EMPTY_SECTOR_SCHEMA,
         )
 
+    def _ensure_divid_cache_fresh(self, *, end_date: str) -> None:
+        """在 TTL 窗口内按目标截止日仅执行 1 次单股哨兵 1d 下载（~15ms），触发 QMT 全市场除权缓存同步落盘。"""
+        compact_end = _date_to_qmt_bound(end_date, is_end=False, is_intraday=False)
+        with self._divid_refresh_lock:
+            now_mono = time.monotonic()
+            last_ts = self._divid_refreshed_at.get(compact_end)
+            if last_ts is not None and (now_mono - last_ts) < self._divid_refresh_ttl:
+                return
+            self._client.download_history_data(
+                DEFAULT_QMT_DIVID_SENTINEL_SYMBOL,
+                period="1d",
+                start_time=compact_end,
+                end_time=compact_end,
+            )
+            self._divid_refreshed_at[compact_end] = time.monotonic()
+
     def _fetch_divid(
         self,
         *,
@@ -549,9 +574,12 @@ class QmtProvider(BaseProvider):
         domain: str,
         start_date: str,
         end_date: str,
+        download_before_read: bool,
     ) -> pl.DataFrame:
         """拉取全历史除权因子并先累乘计算 back_adj_factor，再按目标时间窗口裁剪。"""
         tz = self.get_table_timezone(table_id)
+        if download_before_read:
+            self._ensure_divid_cache_fresh(end_date=end_date)
         factors = self._client.get_divid_factors(symbol)
         adj_rows, xdxr_rows = compute_qmt_divid_rows(symbol, factors, tz=tz)
 
