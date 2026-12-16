@@ -16,43 +16,9 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 from zoneinfo import ZoneInfo
 
-from curl_cffi.requests import AsyncSession
 from cq.data.logger import get_logger
 
 logger = get_logger(__name__)
-
-
-class AsyncHttpSessionMixin:
-    """基于 curl_cffi.AsyncSession 的轻量异步 HTTP 会话复用混入类。"""
-
-    impersonate: Optional[str] = "chrome"
-    http_version: Optional[Any] = None
-    timeout_seconds: float = 5.0
-
-    def _init_http_session(self, session: Optional[AsyncSession] = None) -> None:
-        self._external_session = session is not None
-        self._session: Optional[AsyncSession] = session
-
-    async def open(self) -> None:
-        if self._session is None:
-            kwargs: Dict[str, Any] = {"timeout": self.timeout_seconds}
-            if self.impersonate:
-                kwargs["impersonate"] = self.impersonate
-            if self.http_version is not None:
-                kwargs["http_version"] = self.http_version
-            self._session = AsyncSession(**kwargs)
-
-    async def close(self) -> None:
-        if self._session is not None and not self._external_session:
-            await self._session.close()
-        if not self._external_session:
-            self._session = None
-
-    async def _ensure_session(self) -> AsyncSession:
-        if self._session is None:
-            await self.open()
-        assert self._session is not None
-        return self._session
 
 
 async def run_cached_refresh(

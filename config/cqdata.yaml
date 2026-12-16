@@ -19,6 +19,14 @@ mounts:
   - "data/offline"
   - "data/living"
 
+# 全局代理配置（offline 与 living 自动继承；仅对显式声明 proxy: true 的数据源生效，国内源不受影响）
+# proxy:
+#   type: "http"                    # http | https | socks5 | socks5h
+#   address: "127.0.0.1:7890"       # host:port
+#   # env: false                    # 设为 true 时直接使用系统环境 HTTP_PROXY/HTTPS_PROXY（无需填 address）
+#   # username: ""                  # 可选代理认证用户名
+#   # password: ""                  # 可选代理认证密码
+
 # 全局共享数据源连接配置（offline 与 living 自动继承，子段可按需局部覆写）
 # providers:
 #   qmt:
@@ -26,12 +34,22 @@ mounts:
 #     token: "${QMT_GATEWAY_QUOTE_KEY}"
 #     timeout: 30.0
 #     max_retries: 3          # 离线同步 REST 最大尝试次数（含首次，默认 3，指数退避；设为 1 关闭重试）
+#   yahoo:
+#     proxy: true             # true 启用顶层 proxy（顶层未配则继承环境代理）；false 强制直连
+#     timeout: 15.0
+#     max_retries: 3
+#     min_interval: 0.2
+#   fred:
+#     proxy: true             # 免 API Key，代理开关规则同 yahoo
+#     timeout: 15.0
+#     max_retries: 3
+#     min_interval: 0.2
 
 offline:
   storage:
     dir: "data/offline"
   # 可选：声明式离线批量同步预设（运行 `cqdata sync -c cqdata.yaml` 不传 -t 时按顺序执行）
-  # 完整 37 张内置表见 docs/schema.md 或运行 `cqdata sources`
+  # 完整 41 张内置表见 docs/schema.md 或运行 `cqdata sources`
   # sync:
   #   # --- QMT 核心表（需配置顶层 providers.qmt）---
   #   - table: "ashare.kline.1d.raw.qmt"
@@ -60,6 +78,15 @@ offline:
   #   - table: "ashare.basic.baostock"
   #     enabled: false
   #   - table: "ashare.concept.eastmoney"
+  #     enabled: false
+  #   # --- 美股核心指数与美国利率（Yahoo / FRED，建议配置上方 proxy 节点并开启 proxy: true）---
+  #   - table: "usindex.kline.1d.raw.yahoo"
+  #     enabled: false
+  #   - table: "usindex.basic.yahoo"
+  #     enabled: false
+  #   - table: "usrate.1d.fred"
+  #     enabled: false
+  #   - table: "usrate.basic.fred"
   #     enabled: false
 
 living:

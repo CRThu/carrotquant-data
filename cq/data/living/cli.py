@@ -6,14 +6,13 @@ Living 模块 Typer 命令行控制台接口定义。
 """
 
 import asyncio
-import os
 from typing import Optional
 
 import typer
 
 from cq.data.config import settings
 from cq.data.config.loader import resolve_config_path
-from cq.data.living.config.models import LivingConfig, load_living_config
+from cq.data.living.config.models import LivingConfig
 from cq.data.living.provider import LivingProviderRegistry, ProbeResult
 from cq.data.living.runtime import LivingRuntime
 from cq.data.living.server import LivingWSServer
@@ -68,7 +67,8 @@ async def _probe_streams(
         typer.echo(f"--- 数据流 [{s.table}] ---")
         for p in s.sources:
             try:
-                provider = LivingProviderRegistry.create(p, table=s.table)
+                create_kwargs = {"proxy_config": cfg.proxy} if cfg.proxy is not None else {}
+                provider = LivingProviderRegistry.create(p, table=s.table, **create_kwargs)
                 async with provider:
                     res: ProbeResult = await provider.probe()
             except Exception as exc:
@@ -106,7 +106,8 @@ def run_cmd(
     前台启动 Living 实时行情采集与 WebSocket 广播守护进程
     """
     resolved_config = _resolve_living_config_path(config)
-    cfg = load_living_config(resolved_config)
+    settings.load_from_file(resolved_config)
+    cfg = settings.living
     resolved_log_dir = cfg.logs.dir
     resolved_log_level = cfg.logs.level
     resolved_storage_enabled = cfg.storage.enabled
@@ -166,7 +167,9 @@ def probe_cmd(
     """
     执行各数据源的网络连通性、单包响应延迟与数据格式健康检查
     """
-    cfg = load_living_config(_resolve_living_config_path(config))
+    resolved_config = _resolve_living_config_path(config)
+    settings.load_from_file(resolved_config)
+    cfg = settings.living
     typer.secho("[*] 启动数据源探针健康检测...", fg=typer.colors.CYAN)
     all_ok = asyncio.run(_probe_streams(cfg, stream_filter=stream))
     if not all_ok:
@@ -180,7 +183,9 @@ def status_cmd(
     """
     查看 Living 守护服务配置状态、启用通道与本地实时表水位线
     """
-    cfg = load_living_config(_resolve_living_config_path(config))
+    resolved_config = _resolve_living_config_path(config)
+    settings.load_from_file(resolved_config)
+    cfg = settings.living
     typer.echo("==================== Living 服务状态摘要 ====================")
     typer.echo(f"Living 服务配置地址: {cfg.server.ws}")
     typer.echo(f"存储目录 (storage.dir): {cfg.storage.dir} (enabled={cfg.storage.enabled})")

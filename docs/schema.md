@@ -3,11 +3,11 @@
 > **导航**：[Wiki 首页](README.md) | [Config 配置规范](config.md) | [CLI 命令行指南](cli.md) | [Python SDK 指南](sdk.md) | [REST API 指南](rest_api.md) | **Schema 与数据结构** | [Web 终端指南](web.md) | [Living 实时服务](living.md)
 
 本文档为 `CarrotQuant.Data` (`cqdata`) 的全局数据字典与字段权威定义。
-供 Python SDK (`cq.data.timeseries`, `cq.data.events`, `cq.data.fields`, `cq.data.read`)、RESTful API (`/api/v1/{timeseries,events,fields}` 与 `/api/v1/tables/{table_id}/data`) 以及前端数据面板查阅字段定义、数据类型及各数据源（StockDB / TDX / Baostock / EastMoney / QMT）特化差异。
+供 Python SDK (`cq.data.timeseries`, `cq.data.events`, `cq.data.fields`, `cq.data.read`)、RESTful API (`/api/v1/{timeseries,events,fields}` 与 `/api/v1/tables/{table_id}/data`) 以及前端数据面板查阅字段定义、数据类型及各数据源（StockDB / TDX / Baostock / EastMoney / QMT / Yahoo / FRED）特化差异。
 
 ---
 
-## 1. 全量 37 个内置数据表总览索引 (Master Index)
+## 1. 全量 41 个内置数据表总览索引 (Master Index)
 
 | 数据表 ID (`table_id`) | 数据表名称 | 类别 (`category`) | 数据源 | 频率与复权 | 物理分区策略 (Parquet / CSV) |
 | :--- | :--- | :---: | :---: | :---: | :--- |
@@ -48,6 +48,10 @@
 | `ashare.sector.qmt` | QMT 独立板块与成分股映射 | `fields` | QMT | 非时变截面 | `data.{parquet\|csv}` 平铺单表 |
 | `ashare.basic.qmt` | QMT A股标的基础信息（名称/上市日/股本/参数） | `fields` | QMT | 非时变截面 | `data.{parquet\|csv}` 平铺单表 |
 | `aindex.basic.qmt` | QMT 指数标的基础信息（名称/上市日/参数） | `fields` | QMT | 非时变截面 | `data.{parquet\|csv}` 平铺单表 |
+| `usindex.kline.1d.raw.yahoo` | Yahoo 美股核心指数、VIX 与美元指数日线 | `timeseries` | Yahoo | 1d, raw | `year=YYYY/data.parquet` / `year=YYYY/{symbol}.csv` |
+| `usindex.basic.yahoo` | Yahoo 美股核心指数清单与代码映射 | `fields` | Yahoo | 非时变截面 | `data.{parquet\|csv}` 平铺单表 |
+| `usrate.1d.fred` | FRED 美国全期限利率日线 (美债名义/TIPS/政策利率, %) | `timeseries` | FRED | 1d | `year=YYYY/data.parquet` / `year=YYYY/{symbol}.csv` |
+| `usrate.basic.fred` | FRED 美国利率序列元数据清单 | `fields` | FRED | 非时变截面 | `data.{parquet\|csv}` 平铺单表 |
 
 ---
 
@@ -66,7 +70,7 @@
 ## 3. K 线时序数据表 (TimeSeries Tables)
 
 ### 3.1 跨数据源通用基准字段 (Baseline)
-无论底层数据源使用 **StockDB**、**通达信 (TDX)**、**Baostock** 还是 **QMT**，以下 9 个基础字段保证 **同名、同类型、100% 存在**：
+无论底层数据源使用 **StockDB**、**通达信 (TDX)**、**Baostock**、**QMT** 还是 **Yahoo**，以下 9 个基础字段保证 **同名、同类型、100% 存在**：
 
 | 字段名 | Polars / Arrow 类型 | REST JSON 类型 | 说明 | 示例值 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -313,7 +317,82 @@
 
 ---
 
-## 10. `metadata.json` 元数据契约与数据集属性 (`attrs`)
+## 10. 美股核心指数与美国利率数据表 (`usindex.*` / `usrate.*`)
+
+全部表统一绑定市场时区 `timezone="America/New_York"`，日线时间轴直接锚定美东当日 `00:00:00`（不叠加人为收盘偏移，`DataCleaner` 自动处理 EST `-05:00` 与 EDT `-04:00` 夏令时切换）。
+
+### 10.1 美股核心指数日线 (`usindex.kline.1d.raw.yahoo`) 与清单 (`usindex.basic.yahoo`)
+
+- **K 线字段**：严格对齐 3.1 节 9 列基准 Schema（`symbol`, `datetime`, `timestamp`, `open`, `high`, `low`, `close`, `volume`, `amount`），其中 VIX / DXY 现货无成交量时 `volume = 0.0`，`amount` 固定 `0.0`。
+- **内置 8 个核心标的详表**：
+
+| `symbol` | Yahoo 代码 | 中文名称 | 分类 (`asset_type`) | 业务含义与常用用途 |
+| :--- | :--- | :--- | :--- | :--- |
+| `DJI` | `^DJI` | 道琼斯工业平均指数 | `equity_index` | 美国 30 家大型蓝筹公司（价格加权），反映传统大盘与工业/金融权重表现 |
+| `IXIC` | `^IXIC` | 纳斯达克综合指数 | `equity_index` | 纳斯达克全市场上市公司（市值加权），反映成长与科技板块整体温度 |
+| `SPX` | `^GSPC` | 标普 500 指数 | `equity_index` | 美国 500 家核心大盘股（市值加权），全球美股核心基准（注：`SPX` 为指数，`SPY` 为 ETF） |
+| `NDX` | `^NDX` | 纳斯达克 100 指数 | `equity_index` | 纳斯达克剔除金融后的前 100 家非金融科技龙头（如苹果/微软/英伟达） |
+| `RUT` | `^RUT` | 罗素 2000 指数 | `equity_index` | 美国 2000 家中小盘股，对利率与本土经济景气更敏感，常用来看大小盘风格与风险偏好 |
+| `SOX` | `^SOX` | 费城半导体指数 | `sector_index` | 全球半导体/芯片产业链核心风向标，与 AI 算力周期及科技股景气高度共振 |
+| `VIX` | `^VIX` | CBOE 恐慌指数 (VIX) | `volatility` | 基于标普 500 期权计算的未来 30 天隐含波动率，衡量市场恐慌与尾部风险情绪 |
+| `DXY` | `DX-Y.NYB` | 美元指数 (DXY) | `fx_index` | ICE 美元对一篮子六大主要货币（欧元权重最高）汇率指数，衡量全球美元强弱与流动性松紧 |
+
+- `usindex.basic.yahoo` 字段：`symbol`, `yahoo_symbol`, `name`, `cn_name`, `asset_type`, `timezone`（全部 `pl.String`）。
+
+### 10.2 美国全期限利率日线 (`usrate.1d.fred`) 与清单 (`usrate.basic.fred`)
+
+- **时序字段（4 列纯净 Schema，单位均为百分点 `%`，严格剔除 FRED 节假日 `.` 占位行）**：
+
+| 字段名 | 类型 | 说明 | 示例值 |
+| :--- | :--- | :--- | :--- |
+| `symbol` | `pl.String` | 标准大写利率代码 | `"US10Y"` / `"TIPS10Y"` / `"DFEDTARU"` |
+| `datetime` | `pl.String` | ISO 8601 美东观测日期时间 | `"2026-12-15T00:00:00.000-05:00"` |
+| `timestamp` | `pl.Int64` | UTC 毫秒时间戳 | `1797310800000` |
+| `value` | `pl.Float64` | 利率数值（百分点 `%`） | `4.86` / `2.77` / `4.25` |
+
+- **内置 21 个利率序列全量详表**（按 `group` 分为 3 组，均合并存于 `usrate.1d.fred`，一次查询即可直接计算利差与通胀预期）：
+
+#### (1) 美债名义收益率曲线 (`group = "yield_curve"`，11 期限)
+
+| `symbol` | FRED ID | 期限 | 中文名称 | 业务含义与常用用途 |
+| :--- | :--- | :---: | :--- | :--- |
+| `US1M` | `DGS1MO` | 1M | 1 个月美债名义收益率 | 超短端国库券利率，紧贴美联储当期政策利率与短端现金收益 |
+| `US3M` | `DGS3MO` | 3M | 3 个月美债名义收益率 | 经典短端无风险基准，`US10Y - US3M` 是美联储最看重的衰退倒挂指标 |
+| `US6M` | `DGS6MO` | 6M | 6 个月美债名义收益率 | 反映市场对未来半年 FOMC 议息路径的定价 |
+| `US1Y` | `DGS1` | 1Y | 1 年期美债名义收益率 | 反映未来 1 年货币政策利率预期 |
+| `US2Y` | `DGS2` | 2Y | 2 年期美债名义收益率 | 对美联储加减息预期最敏感的锚，`US10Y - US2Y` 是市场最常用的期限利差/倒挂指标 |
+| `US3Y` | `DGS3` | 3Y | 3 年期美债名义收益率 | 中短端曲线过渡点 |
+| `US5Y` | `DGS5` | 5Y | 5 年期美债名义收益率 | 中期利率基准，常用于成长股与信用债中段定价 |
+| `US7Y` | `DGS7` | 7Y | 7 年期美债名义收益率 | 中长端曲线过渡点 |
+| `US10Y` | `DGS10` | 10Y | 10 年期美债名义收益率 | **全球资产定价之锚**（无风险长端利率，直接影响美股/A股估值折现率与房贷利率） |
+| `US20Y` | `DGS20` | 20Y | 20 年期美债名义收益率 | 长端曲线过渡点，观察长债供需与期限溢价 |
+| `US30Y` | `DGS30` | 30Y | 30 年期美债名义收益率 | 超长端基准，反映长期通胀、财政赤字与超长期增长预期 |
+
+#### (2) 美债 TIPS 实际收益率曲线 (`group = "real_yield"`，5 期限)
+
+| `symbol` | FRED ID | 期限 | 中文名称 | 业务含义与常用用途 |
+| :--- | :--- | :---: | :--- | :--- |
+| `TIPS5Y` | `DFII5` | 5Y | 5 年期美债 TIPS 实际收益率 | 剔除通胀后的 5 年真实利率，`US5Y - TIPS5Y` 即 5 年市场隐含通胀预期 |
+| `TIPS7Y` | `DFII7` | 7Y | 7 年期美债 TIPS 实际收益率 | 7 年期通胀保值国债实际收益率 |
+| `TIPS10Y` | `DFII10` | 10Y | 10 年期美债 TIPS 实际收益率 | **黄金与高估值科技股核心负相关因子**；`US10Y - TIPS10Y` 即 10 年盈亏平衡通胀预期 (Breakeven) |
+| `TIPS20Y` | `DFII20` | 20Y | 20 年期美债 TIPS 实际收益率 | 长端真实资金成本 |
+| `TIPS30Y` | `DFII30` | 30Y | 30 年期美债 TIPS 实际收益率 | 超长端真实利率基准 |
+
+#### (3) 美联储政策利率与隔夜基准利率 (`group = "policy"`，5 序列)
+
+| `symbol` | FRED ID | 期限 | 中文名称 | 业务含义与常用用途 |
+| :--- | :--- | :---: | :--- | :--- |
+| `DFEDTARU` | `DFEDTARU` | overnight | 美联储目标利率上限 (2008+) | 2008-12 起 FOMC 公布的 25bp 目标区间**上限**（如“4.00%–4.25%”中的 4.25%），直观呈现每次加减息阶梯 |
+| `DFEDTARL` | `DFEDTARL` | overnight | 美联储目标利率下限 (2008+) | 2008-12 起 FOMC 公布的 25bp 目标区间**下限**（如“4.00%–4.25%”中的 4.00%），与 `DFEDTARU` 同步升降 |
+| `DFEDTAR` | `DFEDTAR` | overnight | 美联储历史单值目标利率 (1982–2008) | 2008-12 改用区间制之前的单一政策目标利率，与 `DFEDTARU`/`DFEDTARL` 拼接可得 1982 至今完整政策史 |
+| `DFF` | `DFF` | overnight | 有效联邦基金利率 (EFFR, 1954+) | 银行间每日真实成交加权平均隔夜利率，被走廊工具稳稳夹在 `[DFEDTARL, DFEDTARU]` 之间，1954 至今连续不断档 |
+| `SOFR` | `SOFR` | overnight | 担保隔夜融资利率 (SOFR, 2018+) | 以美债为抵押品的隔夜回购基准利率（已全面取代 LIBOR），用于监测美元短端资金面是否紧张 |
+
+- `usrate.basic.fred` 字段：`symbol`, `series_id`, `group`, `maturity`, `name`, `cn_name`, `unit`, `timezone`（全部 `pl.String`）。
+
+---
+
+## 11. `metadata.json` 元数据契约与数据集属性 (`attrs`)
 
 每个物理表目录下维护独立的 `metadata.json`，包含版本控制、存储拓扑、Schema、统计水位线与结构化数据集属性：
 

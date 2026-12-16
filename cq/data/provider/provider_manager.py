@@ -295,12 +295,16 @@ class ProviderManager:
                 merged_kwargs.update(kwargs)
                 return target(**_filter_init_kwargs(merged_kwargs))
 
+            cache_snapshot = {
+                "provider": base_cfg,
+                "proxy": settings.proxy.model_dump() if settings.proxy is not None else None,
+            }
             with self._lock:
-                if source in self._providers and self._provider_configs.get(source) == base_cfg:
+                if source in self._providers and self._provider_configs.get(source) == cache_snapshot:
                     return self._providers[source]
                 new_inst = target(**_filter_init_kwargs(base_cfg))
                 self._providers[source] = new_inst
-                self._provider_configs[source] = base_cfg
+                self._provider_configs[source] = cache_snapshot
                 return new_inst
 
         with self._lock:

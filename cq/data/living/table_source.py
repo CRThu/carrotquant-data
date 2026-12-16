@@ -17,6 +17,7 @@ from cq.data.living.config.models import SourceItemConfig
 from cq.data.living.limiter import RateLimiterRegistry
 from cq.data.living.model import TableFetchResult
 from cq.data.provider.data_cleaner import DataCleaner
+from cq.data.provider.em_utils import em_proxy_context
 from cq.data.storage.metadata import parse_polars_schema
 
 if TYPE_CHECKING:
@@ -199,8 +200,11 @@ class EastMoneyScheduledBase(BaseTableSource):
             if self._context is not None
             else RateLimiterRegistry.get(limiter_key)
         )
+        proxy_flag = self.config.get("proxy", False) if self.config is not None else False
+        global_proxy = self._context.config.proxy if self._context is not None else None
         async with limiter.slot():
-            cols, rows = await asyncio.to_thread(self._fetch_sync, trade_date)
+            with em_proxy_context(proxy_flag, global_proxy):
+                cols, rows = await asyncio.to_thread(self._fetch_sync, trade_date)
         schema = dict(self._table_schema) if self._table_schema else None
         if self._standardize_trade_date:
             cols, rows, schema = self._standardize_event_rows(

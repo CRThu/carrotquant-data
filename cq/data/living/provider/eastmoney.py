@@ -30,13 +30,12 @@ from cq.data.living.provider.registry import register_living_provider
 from cq.data.provider.em_utils import (
     AINDEX_CLIST_FS,
     ASHARE_CLIST_FS,
-    EM_MIN_INTERVAL,
-    EM_PROXY,
     EM_REFERER,
     EM_UT,
     PUSH2_ULIST_URLS,
     PUSH2_URLS,
     from_em_market_code,
+    get_em_min_interval,
 )
 
 ULIST_URLS: Tuple[str, ...] = tuple(PUSH2_ULIST_URLS)
@@ -91,7 +90,7 @@ class _EastMoneyBaseProvider(BaseAsyncHttpProvider[TFrame]):
         self._rate_limiter = rate_limiter or limiter_mgr.get(
             limiter_key,
             default_concurrency=1,
-            default_min_interval=max(1.0, float(EM_MIN_INTERVAL)),
+            default_min_interval=max(1.0, float(get_em_min_interval())),
             default_jitter_range=(0.1, 0.5),
             default_rpm=45,
         )
@@ -113,11 +112,6 @@ class _EastMoneyBaseProvider(BaseAsyncHttpProvider[TFrame]):
             self.interval = self.default_interval
 
         self._last_poll_completed_at: float = 0.0
-
-    async def open(self) -> None:
-        await super().open()
-        if self._session is not None and not self._external_session and EM_PROXY:
-            self._session.proxies = {"http": EM_PROXY, "https": EM_PROXY}
 
     async def _push2_get(
         self,

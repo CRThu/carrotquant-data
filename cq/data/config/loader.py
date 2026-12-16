@@ -68,7 +68,7 @@ def load_yaml_with_env(
 
 
 def unwrap_config_section(raw: Dict[str, Any], section: str) -> Dict[str, Any]:
-    """从统一配置字典中提取指定子配置段（如 'offline' / 'living'），未单独覆写时继承顶层 root、logs 与 providers。"""
+    """从统一配置字典中提取指定子配置段（如 'offline' / 'living'），未单独覆写时继承顶层 root、logs、proxy 与 providers。"""
     if section in raw and isinstance(raw[section], dict):
         payload = dict(raw[section])
         if "root" not in payload and raw.get("root") is not None:
@@ -82,6 +82,18 @@ def unwrap_config_section(raw: Dict[str, Any], section: str) -> Dict[str, Any]:
                 payload["logs"] = merged_logs
             elif "logs" not in payload:
                 payload["logs"] = dict(top_logs)
+        top_proxy = raw.get("proxy")
+        if isinstance(top_proxy, dict):
+            sec_proxy = payload.get("proxy")
+            if isinstance(sec_proxy, dict):
+                merged_proxy = dict(top_proxy)
+                merged_proxy.update(sec_proxy)
+                # 子段显式覆写 address 且未写 env 时，自动退出顶层 env: true 模式避免 address 被静默忽略
+                if "address" in sec_proxy and "env" not in sec_proxy:
+                    merged_proxy["env"] = False
+                payload["proxy"] = merged_proxy
+            elif "proxy" not in payload:
+                payload["proxy"] = dict(top_proxy)
         # 顶层 providers 按 source 名称做二级深拷贝合并继承；子段非 dict 非 None 时保留原值交由 Pydantic 报错
         top_providers = raw.get("providers")
         if isinstance(top_providers, dict):

@@ -20,6 +20,7 @@ from cq.data.logger import get_logger
 
 logger = get_logger(__name__)
 
+from cq.data.config.models import ProxyConfig
 from cq.data.living.calendar.base import BaseCalendarSource
 from cq.data.living.calendar.sources import CalendarSourceRegistry
 from cq.data.living.config.models import CalendarConfig
@@ -41,11 +42,13 @@ class TradeCalendarService:
         sources: Optional[Sequence[BaseCalendarSource]] = None,
         market: str = "cn_stock",
         refresh_retry_seconds: Optional[float] = None,
+        proxy_config: Optional[ProxyConfig] = None,
     ):
         if config is None:
             raise ValueError("TradeCalendarService requires an explicit CalendarConfig with timezone")
         self.config = config
         self.market = market
+        self._proxy_config = proxy_config
         self._tz = ZoneInfo(self.config.timezone)
         self._explicit_sources = list(sources) if sources is not None else None
         retry_val = self.config.retry_interval_seconds if refresh_retry_seconds is None else refresh_retry_seconds
@@ -167,7 +170,13 @@ class TradeCalendarService:
             should_close = False
         else:
             sorted_cfgs = sorted(self.config.sources, key=lambda c: c.priority)
-            ordered_sources = [CalendarSourceRegistry.create(cfg) for cfg in sorted_cfgs]
+            create_kwargs = (
+                {"proxy_config": self._proxy_config} if self._proxy_config is not None else {}
+            )
+            ordered_sources = [
+                CalendarSourceRegistry.create(cfg, **create_kwargs)
+                for cfg in sorted_cfgs
+            ]
             should_close = True
 
         if not ordered_sources:

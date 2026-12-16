@@ -9,6 +9,7 @@ from __future__ import annotations
 import abc
 from typing import Any, Dict, List, Optional, Self
 
+from cq.data.config.models import ProxyConfig
 from cq.data.living.config.models import SourceItemConfig, parse_duration
 
 
@@ -25,9 +26,11 @@ class BaseSymbolSource(abc.ABC):
         *,
         timeout_seconds: Optional[float] = None,
         limiters: Optional[Any] = None,
+        proxy_config: Optional[ProxyConfig] = None,
     ):
         self.config = config
         self._limiters = limiters
+        self._proxy_config = proxy_config
         self.name = config.name if config is not None else self.source_name
         cfg_timeout = config.get("timeout") if config is not None else None
         if timeout_seconds is not None:

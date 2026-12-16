@@ -16,11 +16,10 @@ from cq.data.living.limiter import AsyncRateLimiter, RateLimiterRegistry
 from cq.data.living.provider._utils import safe_float
 from cq.data.living.symbols.base import BaseSymbolSource
 from cq.data.living.symbols.sources.registry import register_symbol_source
-from cq.data.living.utils import AsyncHttpSessionMixin
+from cq.data.provider.http_client import AsyncCurlClient
 from cq.data.provider.em_utils import (
     AINDEX_CLIST_FS,
     ASHARE_CLIST_FS,
-    EM_PROXY,
     EM_REFERER,
     EM_UT,
     PUSH2_URLS,
@@ -30,7 +29,7 @@ from cq.data.provider.em_utils import (
 _SYMBOL_FIELDS = "f2,f12,f13,f14,f18"
 
 
-class _EastMoneySymbolBaseSource(AsyncHttpSessionMixin, BaseSymbolSource):
+class _EastMoneySymbolBaseSource(BaseSymbolSource):
     """东方财富 clist 分页标的代码发现公共内核。"""
 
     source_name = "eastmoney"
@@ -49,7 +48,14 @@ class _EastMoneySymbolBaseSource(AsyncHttpSessionMixin, BaseSymbolSource):
         **kwargs,
     ):
         super().__init__(config=config, limiters=limiters, **kwargs)
-        self._init_http_session(session)
+        http_kwargs: Dict[str, Any] = {
+            "proxy": config.get("proxy", False) if config is not None else False,
+            "timeout": self.timeout_seconds,
+            "session": session,
+        }
+        if self._proxy_config is not None:
+            http_kwargs["global_proxy"] = self._proxy_config
+        self._http = AsyncCurlClient(**http_kwargs)
         limiter_key = (config.get("limiter") if config is not None else None) or self.source_name
         limiter_mgr = limiters if limiters is not None else RateLimiterRegistry
         self._limiter = rate_limiter or limiter_mgr.get(
@@ -61,8 +67,14 @@ class _EastMoneySymbolBaseSource(AsyncHttpSessionMixin, BaseSymbolSource):
         )
         self._page_size = max(20, int(page_size))
 
+    async def open(self) -> None:
+        await self._http.open()
+
+    async def close(self) -> None:
+        await self._http.close()
+
     async def _request_clist_page(self, page: int) -> Dict[str, Any]:
-        session = await self._ensure_session()
+        session = await self._http.ensure_session()
         params = {
             "pn": page,
             "pz": self._page_size,
@@ -76,20 +88,17 @@ class _EastMoneySymbolBaseSource(AsyncHttpSessionMixin, BaseSymbolSource):
             "fields": _SYMBOL_FIELDS,
         }
         headers = {"Referer": EM_REFERER}
-        proxies = {"http": EM_PROXY, "https": EM_PROXY} if EM_PROXY else None
         last_exc: Optional[Exception] = None
 
         for url in PUSH2_URLS:
             try:
-                req_kwargs: Dict[str, Any] = {
-                    "params": params,
-                    "headers": headers,
-                    "timeout": self.timeout_seconds,
-                }
-                if proxies is not None:
-                    req_kwargs["proxies"] = proxies
                 async with self._limiter.slot():
-                    resp = await session.get(url, **req_kwargs)
+                    resp = await session.get(
+                        url,
+                        params=params,
+                        headers=headers,
+                        timeout=self.timeout_seconds,
+                    )
                 if resp.status_code != 200:
                     raise RuntimeError(f"EM clist HTTP {resp.status_code}")
                 data = resp.json()

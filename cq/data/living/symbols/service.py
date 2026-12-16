@@ -17,6 +17,7 @@ from cq.data.logger import get_logger
 
 logger = get_logger(__name__)
 
+from cq.data.config.models import ProxyConfig
 from cq.data.living.config.models import SymbolsConfig
 from cq.data.living.symbols.base import BaseSymbolSource
 from cq.data.living.symbols.sources import SymbolSourceRegistry
@@ -40,6 +41,7 @@ class SymbolPoolService:
         refresh_retry_seconds: Optional[float] = None,
         max_stale_days: Optional[int] = 7,
         limiters: Optional[Any] = None,
+        proxy_config: Optional[ProxyConfig] = None,
     ):
         if config is None:
             raise ValueError("SymbolPoolService requires an explicit SymbolsConfig with timezone")
@@ -53,6 +55,7 @@ class SymbolPoolService:
         self._refresh_retry_seconds = max(0.0, float(retry_val))
         self._max_stale_days = max_stale_days
         self._limiters = limiters
+        self._proxy_config = proxy_config
         self._last_refresh_attempt_mono: Optional[float] = None
         self._symbols: List[str] = []
         self._names: Dict[str, str] = {}
@@ -153,8 +156,11 @@ class SymbolPoolService:
             should_close = False
         else:
             sorted_cfgs = sorted(self.config.sources, key=lambda c: c.priority)
+            create_kwargs: Dict[str, Any] = {"limiters": self._limiters}
+            if self._proxy_config is not None:
+                create_kwargs["proxy_config"] = self._proxy_config
             ordered_sources = [
-                SymbolSourceRegistry.create(cfg, self.config.kind, limiters=self._limiters)
+                SymbolSourceRegistry.create(cfg, self.config.kind, **create_kwargs)
                 for cfg in sorted_cfgs
             ]
             should_close = True

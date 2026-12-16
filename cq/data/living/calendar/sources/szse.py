@@ -15,7 +15,7 @@ from curl_cffi.requests import AsyncSession
 from cq.data.living.calendar.base import BaseCalendarSource
 from cq.data.living.calendar.sources.registry import register_calendar_source
 from cq.data.living.config.models import SourceItemConfig
-from cq.data.living.utils import AsyncHttpSessionMixin
+from cq.data.provider.http_client import AsyncCurlClient
 
 _SZSE_MONTH_LIST_URL = "https://www.szse.cn/api/report/exchange/onepersistenthour/monthList"
 
@@ -38,7 +38,7 @@ def _iter_year_months(start_date: str, end_date: str) -> List[Tuple[int, int]]:
 
 
 @register_calendar_source("szse")
-class SzseCalendarSource(AsyncHttpSessionMixin, BaseCalendarSource):
+class SzseCalendarSource(BaseCalendarSource):
     """深交所官方月度交易日历源 (https://www.szse.cn)。"""
 
     source_name = "szse"
@@ -53,11 +53,24 @@ class SzseCalendarSource(AsyncHttpSessionMixin, BaseCalendarSource):
         **kwargs,
     ):
         super().__init__(config=config, **kwargs)
-        self._init_http_session(session)
+        http_kwargs: Dict[str, Any] = {
+            "proxy": config.get("proxy", False) if config is not None else False,
+            "timeout": self.timeout_seconds,
+            "session": session,
+        }
+        if self._proxy_config is not None:
+            http_kwargs["global_proxy"] = self._proxy_config
+        self._http = AsyncCurlClient(**http_kwargs)
         self.max_concurrency = max(1, int(max_concurrency))
 
+    async def open(self) -> None:
+        await self._http.open()
+
+    async def close(self) -> None:
+        await self._http.close()
+
     async def _fetch_month(self, year: int, month: int) -> Dict[str, bool]:
-        session = await self._ensure_session()
+        session = await self._http.ensure_session()
         month_str = f"{year:04d}-{month:02d}"
         resp = await session.get(
             _SZSE_MONTH_LIST_URL,

@@ -23,10 +23,15 @@ class SinaDailyKlineSource(BaseTableSource):
         super().__init__(config=config, **kwargs)
         timeout = float(config.get("timeout", 3.0)) if config is not None else 3.0
         batch_size = int(config.get("batch_size", 800)) if config is not None else 800
-        self._provider = SinaAShareProvider(
-            config=ProviderConfig(name=self.name, timeout=timeout, batch_size=batch_size)
+        proxy_cfg = self._context.config.proxy if self._context is not None else None
+        provider_cfg = ProviderConfig(
+            name=self.name,
+            timeout=timeout,
+            batch_size=batch_size,
+            proxy=config.get("proxy", False) if config is not None else False,
         )
-        self._symbol_source = SinaAShareSymbolSource(config=config)
+        self._provider = SinaAShareProvider(config=provider_cfg, proxy_config=proxy_cfg)
+        self._symbol_source = SinaAShareSymbolSource(config=config, proxy_config=proxy_cfg)
 
     async def _resolve_symbols(self) -> List[str]:
         if self.config is not None:

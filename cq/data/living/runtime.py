@@ -20,6 +20,7 @@ logger = get_logger(__name__)
 
 from cq.data import __version__
 from cq.data.config import settings
+from cq.data.config.models import ProxyConfig
 from cq.data.living.cache import SnapshotCache, now_ms
 from cq.data.living.calendar.service import TradeCalendarService
 from cq.data.living.config.models import (
@@ -77,6 +78,7 @@ class StreamRunner:
         on_status: Optional[StatusListener] = None,
         storage: Optional[StreamStorage] = None,
         limiters: Optional[LimiterManager] = None,
+        proxy_config: Optional[ProxyConfig] = None,
     ) -> None:
         self.stream = stream
         self.table = stream.table
@@ -91,6 +93,7 @@ class StreamRunner:
         self._on_status = on_status
         self._storage = storage
         self._limiters = limiters
+        self._proxy_config = proxy_config
 
         self._chain: Optional[FailoverChain[BaseQuoteProvider]] = None
         self._opened: bool = False
@@ -103,7 +106,10 @@ class StreamRunner:
         self.cache.register_table(self.table)
 
     def _default_provider_factory(self, cfg: ProviderConfig, table: str) -> BaseQuoteProvider:
-        return LivingProviderRegistry.create(cfg, table=table, limiters=self._limiters)
+        create_kwargs: Dict[str, Any] = {"table": table, "limiters": self._limiters}
+        if self._proxy_config is not None:
+            create_kwargs["proxy_config"] = self._proxy_config
+        return LivingProviderRegistry.create(cfg, **create_kwargs)
 
     @property
     def active_provider_name(self) -> Optional[str]:
@@ -670,6 +676,7 @@ class LivingRuntime:
                 on_status=self.context.emit_status,
                 storage=stream_storage,
                 limiters=self.context.limiters,
+                proxy_config=self.config.proxy,
             )
             self.runners[stream.table] = runner
             self.scheduler.add_job(runner)
@@ -789,13 +796,16 @@ class LivingRuntime:
             tz_name=tz_name,
         )
 
-    @staticmethod
-    def _default_calendar_factory(cal_cfg: CalendarConfig, market: str) -> TradeCalendarService:
-        return TradeCalendarService(config=cal_cfg, market=market)
+    def _default_calendar_factory(self, cal_cfg: CalendarConfig, market: str) -> TradeCalendarService:
+        return TradeCalendarService(config=cal_cfg, market=market, proxy_config=self.config.proxy)
 
-    @staticmethod
-    def _default_symbol_pool_factory(sym_cfg: SymbolsConfig, pool_name: str) -> SymbolPoolService:
-        return SymbolPoolService(config=sym_cfg, pool_name=pool_name)
+    def _default_symbol_pool_factory(self, sym_cfg: SymbolsConfig, pool_name: str) -> SymbolPoolService:
+        return SymbolPoolService(
+            config=sym_cfg,
+            pool_name=pool_name,
+            limiters=self.context.limiters,
+            proxy_config=self.config.proxy,
+        )
 
     def _get_or_create_calendar(self, name: str) -> TradeCalendarService:
         if name not in self._calendars:
@@ -810,14 +820,7 @@ class LivingRuntime:
             sym_cfg = self.config.get_symbols(name)
             if sym_cfg is None:
                 raise ValueError(f"未在 symbols 配置中找到标的池定义: {name}")
-            if self._symbol_pool_factory is self._default_symbol_pool_factory:
-                self._symbol_pools[name] = SymbolPoolService(
-                    config=sym_cfg,
-                    pool_name=name,
-                    limiters=self.context.limiters,
-                )
-            else:
-                self._symbol_pools[name] = self._symbol_pool_factory(sym_cfg, name)
+            self._symbol_pools[name] = self._symbol_pool_factory(sym_cfg, name)
         return self._symbol_pools[name]
 
     def add_snapshot_listener(self, listener: SnapshotListener) -> None:

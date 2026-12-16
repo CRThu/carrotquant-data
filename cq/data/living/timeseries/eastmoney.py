@@ -19,9 +19,16 @@ class EastMoneyDailyKlineSource(BaseTableSource):
     def __init__(self, config: SourceItemConfig | None = None, **kwargs) -> None:
         super().__init__(config=config, **kwargs)
         timeout = float(config.get("timeout", 5.0)) if config is not None else 5.0
+        proxy_cfg = self._context.config.proxy if self._context is not None else None
+        provider_cfg = ProviderConfig(
+            name=self.name,
+            timeout=timeout,
+            proxy=config.get("proxy", False) if config is not None else False,
+        )
         self._provider = EastMoneyAShareProvider(
-            config=ProviderConfig(name=self.name, timeout=timeout),
+            config=provider_cfg,
             limiters=self._context.limiters if self._context is not None else None,
+            proxy_config=proxy_cfg,
         )
 
     async def fetch(self, table: str, trade_date: str) -> TableFetchResult:

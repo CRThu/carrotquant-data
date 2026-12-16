@@ -15,7 +15,7 @@ from cq.data.living.config.models import SourceItemConfig
 from cq.data.living.provider._utils import from_compact_symbol
 from cq.data.living.symbols.base import BaseSymbolSource
 from cq.data.living.symbols.sources.registry import register_symbol_source
-from cq.data.living.utils import AsyncHttpSessionMixin
+from cq.data.provider.http_client import AsyncCurlClient
 
 _SINA_HEADERS = {"Referer": "https://finance.sina.com.cn"}
 _SINA_NODE_COUNT_URL = (
@@ -28,7 +28,7 @@ _SINA_NODE_DATA_URL = (
 )
 
 
-class _SinaSymbolBaseSource(AsyncHttpSessionMixin, BaseSymbolSource):
+class _SinaSymbolBaseSource(BaseSymbolSource):
     """新浪 Market_Center 分页发现公共内核。"""
 
     source_name = "sina"
@@ -45,14 +45,27 @@ class _SinaSymbolBaseSource(AsyncHttpSessionMixin, BaseSymbolSource):
         **kwargs,
     ):
         super().__init__(config=config, **kwargs)
-        self._init_http_session(session)
+        http_kwargs: Dict[str, Any] = {
+            "proxy": config.get("proxy", False) if config is not None else False,
+            "timeout": self.timeout_seconds,
+            "session": session,
+        }
+        if self._proxy_config is not None:
+            http_kwargs["global_proxy"] = self._proxy_config
+        self._http = AsyncCurlClient(**http_kwargs)
+
+    async def open(self) -> None:
+        await self._http.open()
+
+    async def close(self) -> None:
+        await self._http.close()
 
     async def fetch_symbols(self) -> Dict[str, str]:
         """并发分页拉取该板块全部 ``{symbol: stock_name}`` 映射。"""
         if not self.discovery_node:
             return {}
 
-        session = await self._ensure_session()
+        session = await self._http.ensure_session()
         count_resp = await session.get(
             _SINA_NODE_COUNT_URL,
             params={"node": self.discovery_node},

@@ -26,7 +26,7 @@ CarrotQuant.Data 采用**显式统一配置文件驱动**，`offline` 与 `livin
 
 ## 2. 统一配置契约 (`config/cqdata.yaml`)
 
-参考模板位于 [config/cqdata.yaml](../config/cqdata.yaml)，顶层 `root`、`logs` 与 `providers` 由 `offline` 与 `living` 共同继承（子段可局部覆写合并）：
+参考模板位于 [config/cqdata.yaml](../config/cqdata.yaml)，顶层 `root`、`logs`、`proxy` 与 `providers` 由 `offline` 与 `living` 共同继承（子段可局部覆写合并）：
 
 ```yaml
 root: "."
@@ -48,6 +48,12 @@ mounts:
   - "data/offline"
   - "data/living"
 
+# 全局代理配置（offline 与 living 自动继承；仅对显式声明 proxy: true 的数据源生效）
+# proxy:
+#   type: "http"                  # http | https | socks5 | socks5h
+#   address: "127.0.0.1:7890"
+#   # env: false                  # true 时直接使用系统环境 HTTP_PROXY/HTTPS_PROXY
+
 # 全局共享数据源连接参数（offline 与 living 自动继承，子段可局部覆写）
 # providers:
 #   qmt:
@@ -60,7 +66,7 @@ offline:
   storage:
     dir: "data/offline"
 
-  # 声明式离线批量同步预设（运行 `cqdata sync -c cqdata.yaml` 不传 -t 时按顺序执行；完整 37 表见 schema.md）
+  # 声明式离线批量同步预设（运行 `cqdata sync -c cqdata.yaml` 不传 -t 时按顺序执行；完整 41 表见 schema.md）
   # sync:
   #   - table: "ashare.kline.1d.raw.qmt"
   #     formats: ["parquet"]
@@ -97,6 +103,16 @@ offline:
   #   stockdb:
   #     host: "127.0.0.1"
   #     port: 7899
+  #   yahoo:
+  #     proxy: true                       # true 启用顶层 proxy（顶层未配则继承环境代理）；false 强制直连
+  #     timeout: 15.0
+  #     max_retries: 3
+  #     min_interval: 0.2
+  #   fred:
+  #     proxy: true                       # 免 API Key，代理开关规则同 yahoo
+  #     timeout: 15.0
+  #     max_retries: 3
+  #     min_interval: 0.2
 
   # 动态加载的外部自定义 Provider 插件 (Python 模块名或 .py 文件路径)
   # plugins:
@@ -132,12 +148,13 @@ living:
 | `logs.buffered` | `bool` | `true` | 后台写盘是否启用 Queue-Drain 合批刷盘（`false` 时严格逐条 `flush`） |
 | `offline.storage.dir` | `string` | `"data/offline"` | 离线主数据根目录（唯一可读写目录，对应 `settings.config.storage.dir`） |
 | `offline.sync` | `list[object]` | `[]` | 声明式离线同步任务预设列表（项含 `table`、`formats` 默认 `["parquet"]`、`partition`、`batch_size`、`enabled` 默认 `true`）；运行 `cqdata sync` 不传 `-t` 时自动按顺序执行所有已启用项 |
+| `proxy` | `object \| null` | `null` | 顶层全局代理节点（`type`: `http`/`https`/`socks5`/`socks5h`，`address`: `host:port` 不含协议头，`env`: `bool` 直接使用系统环境代理，可选 `username`/`password`）；所有数据源默认 `proxy: false` 强制直连（不读取系统 `HTTP_PROXY`/`HTTPS_PROXY`），仅在 `providers.<source>` 中显式配置 `proxy: true` 时启用 |
 | `providers` / `offline.providers` / `living.providers` | `dict` | `{}` | 各数据源驱动 KV 参数字典；顶层 `providers` 自动按源名二级合并继承给 `offline` 与 `living`（通过 `settings.get_provider_config(source)` / `living_cfg.get_provider_config(source)` 读取） |
 | `offline.plugins` | `list[string]` | `[]` | 启动/配置刷新时自动导入的外部 Provider 模块名或 `.py` 文件路径 |
-| `offline.mounts` | `list[string]` | `[]` | 额外**只读**挂载的数据根目录列表；表发现时主库优先，跨目录重复表记录警告并选用首个有效目录 |
+| `mounts` | `list[string]` | `[]` | 顶层额外**只读**挂载的数据根目录列表；表发现时主库优先，跨目录重复表记录警告并选用首个有效目录 |
 
 ---
 
 ## 4. `living` 配置结构
 
-`living:` 段包含 `living.root`（默认继承顶层 `root`）、`living.server`、`living.logs`（默认继承顶层 `logs`）、`living.providers`（默认继承顶层 `providers`）、`living.storage`、`living.calendars`、`living.symbols`、`living.limiters`、`living.streams`、`living.events`、`living.timeseries`、`living.fields`，完整字段契约与示例请参阅 [Living 实时服务](living.md#二配置文件契约规范-cqdatayaml-living-段)。
+`living:` 段包含 `living.root`（默认继承顶层 `root`）、`living.server`、`living.logs`（默认继承顶层 `logs`）、`living.proxy`（默认继承顶层 `proxy`）、`living.providers`（默认继承顶层 `providers`）、`living.storage`、`living.calendars`、`living.symbols`、`living.limiters`、`living.streams`、`living.events`、`living.timeseries`、`living.fields`，完整字段契约与示例请参阅 [Living 实时服务](living.md#二配置文件契约规范-cqdatayaml-living-段)。

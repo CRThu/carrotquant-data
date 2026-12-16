@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from cq.data.config.loader import load_yaml_with_env, rebase_path, unwrap_config_section
-from cq.data.config.models import LogsConfig
+from cq.data.config.models import LogsConfig, ProxyConfig, resolve_proxy_setting
 from cq.data.living.utils import parse_update_at
 
 
@@ -479,6 +479,10 @@ class LivingConfig(BaseModel):
     root: str = Field(default=".", description="Living 运行时基准根目录 (默认当前工作目录 cwd)")
     server: ServerConfig = Field(default_factory=ServerConfig, description="WebSocket 服务监听与鉴权配置")
     logs: LogsConfig = Field(default_factory=LogsConfig, description="统一日志落盘配置")
+    proxy: Optional[ProxyConfig] = Field(
+        default=None,
+        description="全局代理节点配置（自动继承顶层 proxy，可局部覆写）",
+    )
     storage: StorageConfig = Field(default_factory=StorageConfig, description="数据持久化落盘配置")
     calendars: Dict[str, CalendarConfig] = Field(
         default_factory=dict,
@@ -544,12 +548,27 @@ class LivingConfig(BaseModel):
 
         if self.providers:
             self._apply_provider_defaults()
+        self._validate_proxy_settings()
 
         if self.root != ".":
             self.apply_root(self.root)
         else:
             self._resolve_file_paths(".")
         return self
+
+    def _validate_proxy_settings(self) -> None:
+        """在配置加载期 Fail-Fast 校验所有源项的 proxy 布尔开关与代理可用性（纯校验，零隐藏状态）。"""
+        for stream in self.streams:
+            for src in stream.sources:
+                resolve_proxy_setting(src.get("proxy", False), self.proxy)
+        for items in (self.events, self.fields, self.timeseries):
+            for cfg in items:
+                for src in cfg.sources:
+                    resolve_proxy_setting(src.get("proxy", False), self.proxy)
+        for container in (self.calendars.values(), self.symbols.values()):
+            for cfg in container:
+                for src in cfg.sources:
+                    resolve_proxy_setting(src.get("proxy", False), self.proxy)
 
     def _apply_provider_defaults(self) -> None:
         """为 streams/events/fields/timeseries/calendars/symbols 的所有源项注入 providers.<name> 默认连接参数。"""
@@ -644,6 +663,24 @@ class LivingConfig(BaseModel):
         return None
 
 
+def build_living_config_from_raw(
+    raw_dict: Dict[str, Any],
+    *,
+    root: Optional[str] = None,
+    storage_dir: Optional[str] = None,
+) -> LivingConfig:
+    """从已展开环境变量的统一配置字典构建并校验 LivingConfig（供 Settings.living 与 load_living_config 共用）。"""
+    root_data = unwrap_config_section(raw_dict, "living")
+    if root is not None and root.strip():
+        root_data["root"] = root.strip()
+    if storage_dir is not None and storage_dir.strip():
+        storage_sec = dict(root_data.get("storage") or {})
+        storage_sec["dir"] = storage_dir.strip()
+        root_data["storage"] = storage_sec
+
+    return LivingConfig.model_validate(root_data)
+
+
 def load_living_config(
     config_path: Union[str, Path],
     *,
@@ -655,12 +692,4 @@ def load_living_config(
     root 优先级：显式参数 root > YAML living.root > YAML 顶层 root > '.' (cwd)。
     """
     raw_dict = load_yaml_with_env(config_path, load_local_dotenv=True)
-    root_data = unwrap_config_section(raw_dict, "living")
-    if root is not None and root.strip():
-        root_data["root"] = root.strip()
-    if storage_dir is not None and storage_dir.strip():
-        storage_sec = dict(root_data.get("storage") or {})
-        storage_sec["dir"] = storage_dir.strip()
-        root_data["storage"] = storage_sec
-
-    return LivingConfig.model_validate(root_data)
+    return build_living_config_from_raw(raw_dict, root=root, storage_dir=storage_dir)

@@ -13,20 +13,14 @@ Ref: https://github.com/simonlin1212/TradingAgents-astoc (a_stock.py)
 
 from __future__ import annotations
 
-import os
-import random
+from contextlib import contextmanager
+from contextvars import ContextVar
 import threading
-import time
-
-from curl_cffi.requests import Session
-from tenacity import (
-    Retrying,
-    stop_after_attempt,
-    wait_exponential,
-    retry_if_exception_type,
-)
+from typing import Any, Iterator, Optional, Tuple
 
 from cq.data.config import settings
+from cq.data.config.models import ProxyConfig, resolve_proxy_setting
+from cq.data.provider.http_client import CurlHttpClient
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -69,38 +63,106 @@ def from_em_market_code(market_id: object, code: str) -> str:
         return f"bj.{clean_code}"
     return f"sz.{clean_code}"
 
+
 # ---------------------------------------------------------------------------
 # 东财防封：TLS 指纹 + 节流 + 自动重试
 # ---------------------------------------------------------------------------
 
-EM_MIN_INTERVAL = float(settings.get_provider_config("eastmoney").get("min_interval", 1.0))
-EM_PROXY = str(settings.get_provider_config("eastmoney").get("proxy", "") or "")
-_last_call = [0.0]
-_SESSION_LOCK = threading.Lock()
+# 供 living 侧共享引用的默认配置常量（import 期零副作用，避免因未配环境代理阻断包导入）
+EM_MIN_INTERVAL: float = 1.0
+EM_PROXY: str = ""
 
-# curl_cffi session — impersonate 自动处理 TLS 指纹 + sec-ch-ua 头
-_SESSION = Session(impersonate="chrome")
-_SESSION.headers.update({
-    "Accept-Language": "zh-CN,zh;q=0.9",
-})
+_CLIENT_LOCK = threading.Lock()
+_EM_CLIENT: Optional[CurlHttpClient] = None
+_EM_CLIENT_KEY: Optional[Tuple[Any, Optional[str]]] = None
+_EM_PROXY_CTX: ContextVar[Optional[Tuple[Any, Optional[ProxyConfig]]]] = ContextVar(
+    "_EM_PROXY_CTX",
+    default=None,
+)
 
 
-def _get_em_runtime_cfg() -> tuple[float, int, str]:
-    """动态读取当前 eastmoney 驱动配置，确保 configure() 切换后立即生效。"""
+@contextmanager
+def em_proxy_context(
+    proxy: Any,
+    global_proxy: Optional[ProxyConfig] = None,
+) -> Iterator[None]:
+    """在当前协程/线程池作用域内显式绑定东财代理配置（供 living 定时表透传，与离线 settings 隔离）。"""
+    token = _EM_PROXY_CTX.set((proxy, global_proxy))
+    try:
+        yield
+    finally:
+        _EM_PROXY_CTX.reset(token)
+
+
+def get_em_min_interval() -> float:
+    """动态读取当前 eastmoney 最小请求间隔（configure() 重载后实时生效）。"""
     cfg = settings.get_provider_config("eastmoney")
+    return float(cfg.get("min_interval", EM_MIN_INTERVAL))
+
+
+def get_em_proxy() -> Optional[str]:
+    """动态解析当前 eastmoney 代理配置（''=直连，None=继承环境变量，非空=具体代理 URL）。"""
+    ctx = _EM_PROXY_CTX.get()
+    if ctx is not None:
+        return resolve_proxy_setting(ctx[0], ctx[1])
+    cfg = settings.get_provider_config("eastmoney")
+    return resolve_proxy_setting(cfg.get("proxy", False), settings.proxy)
+
+
+def _get_em_runtime_cfg() -> Tuple[float, int, Any, Optional[ProxyConfig]]:
+    """动态读取当前 eastmoney 驱动配置，确保 configure() 切换或上下文作用域绑定后立即生效。"""
+    cfg = settings.get_provider_config("eastmoney")
+    ctx = _EM_PROXY_CTX.get()
+    if ctx is not None:
+        proxy_val, global_proxy = ctx
+    else:
+        proxy_val, global_proxy = cfg.get("proxy", False), settings.proxy
     return (
         float(cfg.get("min_interval", EM_MIN_INTERVAL)),
         int(cfg.get("max_retries", 3)),
-        str(cfg.get("proxy", EM_PROXY) or ""),
+        proxy_val,
+        global_proxy,
     )
 
 
-def _throttle(min_interval: float) -> None:
-    """全局节流：确保请求间隔不低于 min_interval。"""
-    wait = min_interval - (time.time() - _last_call[0])
-    if wait > 0:
-        time.sleep(wait + random.uniform(0.1, 0.5))
-    _last_call[0] = time.time()
+def _get_em_client(
+    proxy: Any,
+    global_proxy: Optional[ProxyConfig] = None,
+    *,
+    _use_settings_proxy: bool = True,
+) -> CurlHttpClient:
+    """获取或按代理配置变更原子重建东财共享 CurlHttpClient（不强杀在途旧会话）。"""
+    global _EM_CLIENT, _EM_CLIENT_KEY
+    eff_global_proxy = settings.proxy if (_use_settings_proxy and global_proxy is None) else global_proxy
+    # 先校验 proxy 类型，避免非 bool 值污染缓存键或绕过强校验
+    resolve_proxy_setting(proxy, eff_global_proxy)
+    global_proxy_key = eff_global_proxy.model_dump_json() if eff_global_proxy is not None else None
+    key = (proxy, global_proxy_key)
+    with _CLIENT_LOCK:
+        if _EM_CLIENT is None or _EM_CLIENT_KEY != key:
+            _EM_CLIENT = CurlHttpClient(
+                proxy=proxy,
+                global_proxy=eff_global_proxy,
+                timeout=15.0,
+                max_retries=3,
+                min_interval=1.0,
+                jitter_range=(0.1, 0.5),
+                impersonate="chrome",
+                default_headers={"Accept-Language": "zh-CN,zh;q=0.9"},
+            )
+            _EM_CLIENT_KEY = key
+        return _EM_CLIENT
+
+
+def close_em_client() -> None:
+    """显式关闭并清理东财共享客户端（供进程退出或测试清理调用）。"""
+    global _EM_CLIENT, _EM_CLIENT_KEY
+    with _CLIENT_LOCK:
+        old = _EM_CLIENT
+        _EM_CLIENT = None
+        _EM_CLIENT_KEY = None
+    if old is not None:
+        old.close()
 
 
 def em_get(
@@ -108,35 +170,32 @@ def em_get(
     params: dict | None = None,
     headers: dict | None = None,
     timeout: int = 15,
-    **kwargs,
-) -> "Session.Response":
+    **kwargs: Any,
+) -> Any:
     """东财统一请求入口：自动节流 + 重试 + TLS 指纹模拟。
 
     风控规则: >5次/秒 或 并发≥10 或 1分钟≥200次 → 封 IP。
     重试: tenacity 指数退避，仅对连接/超时错误重试。
     """
-    min_interval, max_retries, proxy = _get_em_runtime_cfg()
-    for attempt in Retrying(
-        stop=stop_after_attempt(max_retries),
-        wait=wait_exponential(multiplier=1, min=1, max=10),
-        retry=retry_if_exception_type((ConnectionError, TimeoutError)),
-        reraise=True,
-    ):
-        with attempt:
-            with _SESSION_LOCK:
-                _SESSION.proxies = {"http": proxy, "https": proxy} if proxy else {}
-                _throttle(min_interval)
-                return _SESSION.get(
-                    url, params=params, headers=headers, timeout=timeout, **kwargs
-                )
+    min_interval, max_retries, proxy, global_proxy = _get_em_runtime_cfg()
+    client = _get_em_client(proxy, global_proxy=global_proxy, _use_settings_proxy=False)
+    return client.get(
+        url,
+        params=params,
+        headers=headers,
+        timeout=timeout,
+        min_interval=min_interval,
+        max_retries=max_retries,
+        **kwargs,
+    )
 
 
 def em_push2(
     params: dict,
     timeout: int = 15,
     referer: str = "https://quote.eastmoney.com/center/gridlist.html",
-    **kwargs,
-) -> "Session.Response":
+    **kwargs: Any,
+) -> Any:
     """push2 行情接口：自动回退多个 URL，应对东财封禁。
 
     按 PUSH2_URLS 顺序逐个尝试，首个成功即返回。

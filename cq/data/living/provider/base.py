@@ -10,14 +10,15 @@ import abc
 import asyncio
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Generic, List, Literal, Optional, Self, Sequence, Tuple, TypeVar
+from typing import Any, Callable, Dict, Generic, List, Literal, Optional, Self, Sequence, Tuple, TypeVar
 
 from curl_cffi import CurlHttpVersion
 from curl_cffi.requests import AsyncSession
 
+from cq.data.config.models import ProxyConfig
 from cq.data.living.config.models import ProviderConfig
 from cq.data.living.provider._utils import normalize_symbol
-from cq.data.living.utils import AsyncHttpSessionMixin
+from cq.data.provider.http_client import AsyncCurlClient
 
 TFrame = TypeVar("TFrame")
 DeliveryMode = Literal["poll", "push"]
@@ -62,9 +63,11 @@ class BaseQuoteProvider(abc.ABC, Generic[TFrame]):
         batch_size: Optional[int] = None,
         max_concurrency: Optional[int] = None,
         limiters: Optional[Any] = None,
+        proxy_config: Optional[ProxyConfig] = None,
     ):
         self.config = config
         self._limiters = limiters
+        self._proxy_config = proxy_config
         self.name = config.name if config is not None else self.source_name
 
         if timeout_seconds is not None:
@@ -153,10 +156,10 @@ class BaseQuoteProvider(abc.ABC, Generic[TFrame]):
         )
 
 
-class BaseAsyncHttpProvider(AsyncHttpSessionMixin, BaseQuoteProvider[TFrame]):
+class BaseAsyncHttpProvider(BaseQuoteProvider[TFrame]):
     """
-    基于 curl_cffi.AsyncSession 的公共异步 HTTP 行情驱动基类。
-    统一承接会话懒初始化/复用、并发信号量与标准 probe() 耗时统计，消除各源重复代码。
+    基于 AsyncCurlClient 组合的公共异步 HTTP 行情驱动基类。
+    统一承接会话懒初始化/复用、代理直连隔离、并发信号量与标准 probe() 耗时统计，消除各源重复代码。
     """
 
     probe_symbols: Tuple[str, ...] = ("sh.600000",)
@@ -171,7 +174,29 @@ class BaseAsyncHttpProvider(AsyncHttpSessionMixin, BaseQuoteProvider[TFrame]):
         **kwargs,
     ):
         super().__init__(config=config, **kwargs)
-        self._init_http_session(session)
+        http_kwargs: Dict[str, Any] = {
+            "proxy": config.get("proxy", False) if config is not None else False,
+            "timeout": self.timeout_seconds,
+            "impersonate": self.impersonate,
+            "http_version": self.http_version,
+            "session": session,
+        }
+        if self._proxy_config is not None:
+            http_kwargs["global_proxy"] = self._proxy_config
+        self._http = AsyncCurlClient(**http_kwargs)
+
+    @property
+    def _session(self) -> Optional[AsyncSession]:
+        return self._http.session
+
+    async def open(self) -> None:
+        await self._http.open()
+
+    async def close(self) -> None:
+        await self._http.close()
+
+    async def _ensure_session(self) -> AsyncSession:
+        return await self._http.ensure_session()
 
     async def _gather_batches(
         self,
