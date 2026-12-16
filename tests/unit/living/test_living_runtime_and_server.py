@@ -18,7 +18,7 @@ from typer.testing import CliRunner
 from websockets.exceptions import InvalidStatus
 
 from cq.data.entrypoints.cli import app
-from cq.data.living.config.models import (
+from cq.data.config.living import (
     CalendarConfig,
     FallbackConfig,
     FlushConfig,
@@ -729,7 +729,7 @@ async def test_symbol_pool_service_sync_cache_and_daily_refresh(tmp_path):
 
 def test_limiter_registry_shared_across_sources_and_explicit_ref():
     """验证顶层 limiters 配置通过 RateLimiterRegistry 跨 provider 与 symbol source 共享及显式引用覆盖。"""
-    from cq.data.living.config.models import LimiterConfig, SourceItemConfig
+    from cq.data.config.living import LimiterConfig, SourceItemConfig
     from cq.data.living.limiter import RateLimiterRegistry
     from cq.data.living.provider.eastmoney import EastMoneyAShareProvider
     from cq.data.living.symbols import EastMoneyAShareSymbolSource
@@ -771,7 +771,7 @@ def test_runtime_health_includes_calendars_and_symbols(tmp_path):
     """验证 get_health 汇总 calendars 与 symbols 状态，并在无有效缓存或过期时触发 degraded。"""
     from datetime import datetime
     from cq.data.living.calendar import TradeCalendarService
-    from cq.data.living.config.models import CalendarConfig, SymbolsConfig
+    from cq.data.config.living import CalendarConfig, SymbolsConfig
     from cq.data.living.symbols import SymbolPoolService
 
     now_local = datetime.now().astimezone()
@@ -848,7 +848,7 @@ def test_living_context_limiter_isolation():
 @pytest.mark.asyncio
 async def test_runtime_end_to_end_limiter_wiring_across_stream_symbols_and_timeseries(tmp_path):
     """验证 LivingRuntime 默认工厂将 context.limiters 注入 StreamRunner、SymbolPoolService 与 EastMoneyDailyKlineSource。"""
-    from cq.data.living.config.models import SymbolsConfig, TimeseriesConfig
+    from cq.data.config.living import SymbolsConfig, TimeseriesConfig
     from cq.data.living.limiter import RateLimiterRegistry
     from cq.data.living.timeseries.eastmoney import EastMoneyDailyKlineSource
 
@@ -1044,7 +1044,7 @@ async def test_runtime_health_prepare_order_force_stop_and_push_config(tmp_path)
     """验证 health 分类/archive_error、prepare 自愈顺序、强杀刷盘、跨日补偿不提前拉取及 push_window 校验。"""
     from datetime import datetime
     from zoneinfo import ZoneInfo
-    from cq.data.living.config.models import EventConfig, FieldConfig, TimeseriesConfig
+    from cq.data.config.living import EventConfig, FieldConfig, TimeseriesConfig
     from cq.data.living.context import LivingContext
     from cq.data.living.model import TableFetchResult
     from cq.data.living.scheduled_runner import ScheduledTableRunner

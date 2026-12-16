@@ -1,8 +1,8 @@
 """
-cq/data/living/config/models.py
+cq/data/config/living.py
 
-Living 模块强类型配置模型体系 (Pydantic v2)。
-严格遵循约定优于配置与单一事实来源 (SSOT) 原则，零冗余兼容垫片。
+Living 实时服务强类型配置模型体系 (Pydantic v2)。
+与 OfflineConfig 平级收敛于 cq/data/config/，严格遵循单一事实来源 (SSOT) 与单向依赖原则。
 """
 
 import copy
@@ -15,7 +15,24 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from cq.data.config.loader import load_yaml_with_env, rebase_path, unwrap_config_section
 from cq.data.config.models import LogsConfig, ProxyConfig, resolve_proxy_setting
-from cq.data.living.utils import parse_update_at
+
+
+def parse_update_at(value: Optional[str]) -> Optional[str]:
+    """校验并规范化每日刷新时间字符串（如 '9:15' -> '09:15'）。"""
+    if value is None:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    parts = raw.split(":")
+    if len(parts) not in (2, 3):
+        raise ValueError(f"Invalid update_at format (expected HH:MM or HH:MM:SS): {value!r}")
+    hour = int(parts[0])
+    minute = int(parts[1])
+    second = int(parts[2]) if len(parts) == 3 else 0
+    if not (0 <= hour <= 23 and 0 <= minute <= 59 and 0 <= second <= 59):
+        raise ValueError(f"update_at time out of range: {value!r}")
+    return f"{hour:02d}:{minute:02d}:{second:02d}" if len(parts) == 3 else f"{hour:02d}:{minute:02d}"
 
 
 def parse_duration(val: Union[str, float, int]) -> float:

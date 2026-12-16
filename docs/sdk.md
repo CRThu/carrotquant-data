@@ -291,7 +291,7 @@ result = cq.data.write(
   - `mode` (`str`, 可选): 写入模式，默认 `"append"` (增量合并去重)。支持 `"append"` 与 `"overwrite"` (覆盖)。
   - `sort_keys` (`List[str]`, 可选): 事件表平铺模式下的自定义排序列。
   - `partition` (`str`, 可选): Parquet 分区策略 (`"year"`, `"month"`, `"auto"`)。
-  - `data_dir` (`str` 或 `Path`, 可选): 自定义存储根目录（默认使用 `settings.config.storage.dir`）。
+  - `data_dir` (`str` 或 `Path`, 可选): 自定义存储根目录（默认使用 `settings.offline.storage.dir`）。
   - `attrs` (`Dict[str, Any]`, 可选): 结构化数据集属性字典（如 `{"market": "us", "domain": "kline", "freq": "1d", "adj": "raw"}`），将持久化写入 `metadata.json["attrs"]`。若未指定且 `table_id` 已在 `ProviderManager` 注册，则自动继承其 `TableSpec.attrs`。
   - `tz` (`str`, 可选): 表级市场 IANA 时区（如 `"Asia/Shanghai"`、`"America/New_York"`、`"UTC"`）。**新建未注册的 `timeseries` / `events` 表必须显式传入 `tz`（缺失时严格抛 `ValueError`，禁止隐式回退 `"UTC"`）**；已有表追加或已注册表自动继承已有时区，`fields` 静态表默认 `"UTC"`。
 
@@ -581,21 +581,22 @@ cq.data.configure(
 ```python
 # 1. 动态查看属性
 print(cq.data.settings.mounts)
-print(cq.data.settings.config.storage.dir)
+print(cq.data.settings.offline.storage.dir)
 print(cq.data.settings.log_level)
 
-# 2. 动态修改属性
-cq.data.settings.config.storage.dir = "/path/to/my_data"
+# 2. 动态修改属性（注：直接修改子模型属性会在后续调用 configure() 重建时被覆盖，持久化变更请优先通过 YAML 或 configure()）
+cq.data.settings.offline.storage.dir = "/path/to/my_data"
 cq.data.settings.log_level = "DEBUG"
 ```
 
 - **常用属性 (Attributes)**:
   - `mounts` (`list[str]`): 全局只读数据挂载根目录列表（只读查询侧唯一扫描范围）。
-  - `config.storage.dir` (`str`): 离线同步与写入存储根目录（默认 `"data/offline"`）。
+  - `offline` (`OfflineConfig`): 离线配置段（如 `offline.storage.dir`，默认 `"data/offline"`）。
+  - `living` (`LivingConfig`): Living 实时服务配置段（与 `offline` 平级，共用顶层 `root`/`logs`/`proxy`/`providers`）。
   - `log_dir` (`str`): 日志存放目录 (默认 `"logs"`)。
   - `log_level` (`str`): 控制台与文件日志输出级别 (默认 `"INFO"`)。
   - `plugins` (`list[str]`): 动态加载的外部 Provider 插件模块/文件路径列表。
-  - `providers` (`dict[str, dict]`): 各数据源驱动连接、限流与重试参数配置字典。
+  - `providers` (`dict[str, dict]`): 离线视图数据源驱动连接、限流与重试参数配置字典。
 
 - **本地 `.env` 与环境变量支持**:
   系统初始化时仅读取 `CQDATA_CONFIG` 定位配置文件，并在当前目录存在 `.env` 时加载环境变量供 YAML `${VAR:-default}` 插值使用：

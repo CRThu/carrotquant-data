@@ -25,7 +25,7 @@ class SyncManager:
 
     def __init__(self, data_dir: str = None):
         # 内部自治实例化：基于配置中心
-        self.data_dir = data_dir or settings.config.storage.dir
+        self.data_dir = data_dir or settings.offline.storage.dir
         self.metadata_mgr = MetadataManager(self.data_dir)
         self.planner = TaskPlanner(self.metadata_mgr)
         self.provider_mgr = ProviderManager()

@@ -23,7 +23,7 @@ from cq.data.living.calendar import (
     SzseCalendarSource,
     TradeCalendarService,
 )
-from cq.data.living.config.models import CalendarConfig, SourceItemConfig
+from cq.data.config.living import CalendarConfig, SourceItemConfig
 
 
 @dataclass

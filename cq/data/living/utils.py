@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 from zoneinfo import ZoneInfo
 
+from cq.data.config.living import parse_update_at
 from cq.data.logger import get_logger
 
 logger = get_logger(__name__)
@@ -75,24 +76,6 @@ def atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp_path, path)
-
-
-def parse_update_at(value: Optional[str]) -> Optional[str]:
-    """校验并规范化每日刷新时间字符串（如 '9:15' -> '09:15'）。"""
-    if value is None:
-        return None
-    raw = str(value).strip()
-    if not raw:
-        return None
-    parts = raw.split(":")
-    if len(parts) not in (2, 3):
-        raise ValueError(f"Invalid update_at format (expected HH:MM or HH:MM:SS): {value!r}")
-    hour = int(parts[0])
-    minute = int(parts[1])
-    second = int(parts[2]) if len(parts) == 3 else 0
-    if not (0 <= hour <= 23 and 0 <= minute <= 59 and 0 <= second <= 59):
-        raise ValueError(f"update_at time out of range: {value!r}")
-    return f"{hour:02d}:{minute:02d}:{second:02d}" if len(parts) == 3 else f"{hour:02d}:{minute:02d}"
 
 
 def should_refresh_daily_cache(

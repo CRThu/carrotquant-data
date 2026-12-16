@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 from cq.data.entrypoints.cli import app
 
 from cq.data.living.calendar import TradeCalendarService
-from cq.data.living.config.models import CalendarConfig, ProviderConfig, SourceItemConfig
+from cq.data.config.living import CalendarConfig, ProviderConfig, SourceItemConfig
 from cq.data.living.model.frame import AIndexSnapshotFrame, AShareSnapshotFrame
 from cq.data.living.provider import (
     EastMoneyIndexProvider,

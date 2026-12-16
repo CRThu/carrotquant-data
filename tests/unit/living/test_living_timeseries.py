@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 import polars as pl
 import pytest
 
-from cq.data.living.config.models import LivingConfig, SourceItemConfig, SymbolsConfig, load_living_config
+from cq.data.config.living import LivingConfig, SourceItemConfig, SymbolsConfig, load_living_config
 from cq.data.living.model import AShareSnapshotFrame, TableFetchResult
 from cq.data.living.runtime import LivingRuntime
 from cq.data.living.table_source import BaseTableSource
@@ -383,7 +383,7 @@ async def test_scheduled_storage_timeseries_heal_pending(tmp_path: Path) -> None
 @pytest.mark.asyncio
 async def test_eastmoney_daily_kline_source_fetch_end_to_end():
     """验证 EastMoneyDailyKlineSource.fetch() 经 _provider.fetch_quotes 到 frames_to_daily_result 的完整链路。"""
-    from cq.data.living.config.models import LimiterConfig
+    from cq.data.config.living import LimiterConfig
     from cq.data.living.context import LivingContext
     from cq.data.living.timeseries.eastmoney import EastMoneyDailyKlineSource
 

@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from cq.data.living.calendar.service import TradeCalendarService
-from cq.data.living.config.models import CalendarConfig
+from cq.data.config.living import CalendarConfig
 from cq.data.living.scheduler import DailyRunner, Scheduler
 
 TZ_SH = ZoneInfo("Asia/Shanghai")

@@ -57,12 +57,12 @@ offline:
         encoding="utf-8",
     )
 
-    prev_global_dir = settings.config.storage.dir
+    prev_global_dir = settings.offline.storage.dir
     ctx = OfflineContext(cfg_file)
     assert ctx.data_dir == main_dir
     assert ctx.mount_dirs == [mount_dir]
     # 不污染全局 settings
-    assert settings.config.storage.dir == prev_global_dir
+    assert settings.offline.storage.dir == prev_global_dir
 
     # 在上下文目录写入 fields 表并读取
     df_fields = pl.DataFrame({"symbol": ["sh.600000"], "name": ["浦发银行"]})
@@ -130,7 +130,7 @@ def test_load_offline_config_and_cli_sync_presets(tmp_path, monkeypatch):
     runner = CliRunner()
 
     # 1. 无 --tables 且无预设时应拒绝执行
-    monkeypatch.setattr(settings, "_config", OfflineConfig())
+    monkeypatch.setattr(settings, "_offline", OfflineConfig())
     res_err = runner.invoke(cli_app, ["sync"])
     assert res_err.exit_code != 0
 

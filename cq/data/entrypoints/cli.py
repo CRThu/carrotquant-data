@@ -79,7 +79,7 @@ def sync_cmd(
         )
         return
 
-    configured_jobs = [job for job in settings.config.sync if job.enabled]
+    configured_jobs = [job for job in settings.offline.sync if job.enabled]
     if not configured_jobs:
         raise typer.BadParameter(
             "未指定 --tables 且配置文件 offline.sync 中无已启用的预设任务",
@@ -123,7 +123,7 @@ def server_cmd(
         typer.echo(f"[+] 正在准备自动唤醒默认浏览器打开 Web 终端: {url}")
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
 
-    typer.echo(f"[+] Starting cqdata REST API server on http://{host}:{port} (storage.dir: {settings.config.storage.dir})")
+    typer.echo(f"[+] Starting cqdata REST API server on http://{host}:{port} (storage.dir: {settings.offline.storage.dir})")
     uvicorn.run("cq.data.entrypoints.rest_api:app", host=host, port=port, reload=reload)
 
 
@@ -210,7 +210,7 @@ def info_cmd(
         "本地配置与数据概览",
         format=format,
         header_lines=[
-            f"存储目录 (storage.dir): {settings.config.storage.dir}",
+            f"存储目录 (storage.dir): {settings.offline.storage.dir}",
             f"只读挂载 (mounts): {settings.mounts or '[]'}",
             f"日志目录 (logs.dir): {settings.log_dir}",
         ],

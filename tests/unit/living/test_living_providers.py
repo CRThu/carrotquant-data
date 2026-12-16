@@ -14,7 +14,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import pytest
 
-from cq.data.living.config.models import ProviderConfig
+from cq.data.config.living import ProviderConfig
 from cq.data.living.symbols import (
     EastMoneyAShareSymbolSource,
     SinaAShareSymbolSource,
@@ -761,7 +761,7 @@ def test_eastmoney_living_shares_em_utils_ssot():
 @pytest.mark.asyncio
 async def test_symbol_pool_saves_names_and_detects_st(tmp_path: Path):
     """验证新浪/东财标的发现同步保留股票简称，并持久化至 SymbolPoolService。"""
-    from cq.data.living.config.models import SymbolsConfig
+    from cq.data.config.living import SymbolsConfig
     from cq.data.living.symbols import SymbolPoolService
 
     def sina_handler(url: str, kwargs: Dict[str, Any]) -> FakeResponse:

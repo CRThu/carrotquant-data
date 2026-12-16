@@ -146,7 +146,7 @@ living:
 | `logs.retention_days` | `int \| null` | `null` | 归档保留天数；`null` 或 `<= 0` 表示永久保留不清理 |
 | `logs.max_message_chars` | `int` | `8192` | 内存广播与接口单条日志最大字符数；`0` 表示不截断 |
 | `logs.buffered` | `bool` | `true` | 后台写盘是否启用 Queue-Drain 合批刷盘（`false` 时严格逐条 `flush`） |
-| `offline.storage.dir` | `string` | `"data/offline"` | 离线主数据根目录（唯一可读写目录，对应 `settings.config.storage.dir`） |
+| `offline.storage.dir` | `string` | `"data/offline"` | 离线主数据根目录（唯一可读写目录，对应 `settings.offline.storage.dir`） |
 | `offline.sync` | `list[object]` | `[]` | 声明式离线同步任务预设列表（项含 `table`、`formats` 默认 `["parquet"]`、`partition`、`batch_size`、`enabled` 默认 `true`）；运行 `cqdata sync` 不传 `-t` 时自动按顺序执行所有已启用项 |
 | `proxy` | `object \| null` | `null` | 顶层全局代理节点（`type`: `http`/`https`/`socks5`/`socks5h`，`address`: `host:port` 不含协议头，`env`: `bool` 直接使用系统环境代理，可选 `username`/`password`）；所有数据源默认 `proxy: false` 强制直连（不读取系统 `HTTP_PROXY`/`HTTPS_PROXY`），仅在 `providers.<source>` 中显式配置 `proxy: true` 时启用 |
 | `providers` / `offline.providers` / `living.providers` | `dict` | `{}` | 各数据源驱动 KV 参数字典；顶层 `providers` 自动按源名二级合并继承给 `offline` 与 `living`（通过 `settings.get_provider_config(source)` / `living_cfg.get_provider_config(source)` 读取） |

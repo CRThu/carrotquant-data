@@ -26,7 +26,7 @@ from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Response
 
 from cq.data.living.cache import now_ms
-from cq.data.living.config.models import ServerConfig
+from cq.data.config.living import ServerConfig
 from cq.data.living.runtime import LivingRuntime, StatusEvent
 
 DEFAULT_MAX_CLIENT_QUEUE = 1024

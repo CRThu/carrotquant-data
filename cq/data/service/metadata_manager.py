@@ -118,7 +118,7 @@ class MetadataManager:
     """元数据 IO 与生成管理类，负责 metadata.json 的读取、生成与原子化保存 (包含 version: 1 版本控制)"""
 
     def __init__(self, data_dir: str = None):
-        target_dir = data_dir or settings.config.storage.dir
+        target_dir = data_dir or settings.offline.storage.dir
         self.data_dir = Path(target_dir)
 
     def _get_metadata_path(self, table_id: str, format: str) -> Path:

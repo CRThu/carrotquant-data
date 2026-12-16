@@ -149,7 +149,7 @@ def _start_mock_qmt_gateway() -> tuple[ThreadingHTTPServer, threading.Thread, st
 def test_qmt_offline_sync_end_to_end(tmp_path):
     """验证顶层 providers.qmt 配置 -> SyncManager 同步 1d / 1m / sector -> cq.data.read() 回读与 preclose 后复权闭环。"""
     orig_global = copy.deepcopy(settings._global)
-    orig_config = copy.deepcopy(settings._config)
+    orig_config = copy.deepcopy(settings._offline)
     orig_mounts = list(settings.mounts)
     orig_plugins = list(settings.plugins)
 
@@ -240,7 +240,7 @@ offline:
     finally:
         ProviderManager.close_all()
         settings._global = orig_global
-        settings._config = orig_config
+        settings._offline = orig_config
         settings.mounts = orig_mounts
         settings.plugins = orig_plugins
         server.shutdown()

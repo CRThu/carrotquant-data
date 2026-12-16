@@ -10,7 +10,7 @@ import abc
 from typing import Any, Dict, List, Optional, Self
 
 from cq.data.config.models import ProxyConfig
-from cq.data.living.config.models import SourceItemConfig, parse_duration
+from cq.data.config.living import SourceItemConfig, parse_duration
 
 
 class BaseSymbolSource(abc.ABC):

@@ -12,7 +12,7 @@ import pytest
 from websockets.exceptions import ConnectionClosedError
 from websockets.frames import Close
 
-from cq.data.living.config.models import (
+from cq.data.config.living import (
     LivingConfig,
     ProviderConfig,
     SourceItemConfig,

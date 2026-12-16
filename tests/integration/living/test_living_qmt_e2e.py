@@ -19,7 +19,7 @@ from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconne
 
 from cq.data.living.cache import SnapshotCache
 from cq.data.living.calendar.service import TradeCalendarService
-from cq.data.living.config.models import (
+from cq.data.config.living import (
     CalendarConfig,
     FallbackConfig,
     FieldConfig,

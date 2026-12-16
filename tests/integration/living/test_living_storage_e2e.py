@@ -27,7 +27,7 @@ import cq.data
 from cq.data.config import settings
 from cq.data.entrypoints.cli import app as cli_app
 from cq.data.entrypoints.rest_api import app as rest_app
-from cq.data.living.config.models import (
+from cq.data.config.living import (
     CalendarConfig,
     EventConfig,
     FieldConfig,
@@ -359,10 +359,10 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
     assert rt_recover.cache.get_table_meta("ashare.concept")[0] == 1
 
     # 5. 验证与离线 Python SDK、FastAPI REST 与 Typer CLI 100% 互通（退出前恢复全局 settings）
-    orig_data_dir = settings.config.storage.dir
+    orig_data_dir = settings.offline.storage.dir
     orig_mounts = list(settings.mounts)
     try:
-        settings.config.storage.dir = str(tmp_path)
+        settings.offline.storage.dir = str(tmp_path)
         settings.mounts = [str(tmp_path)]
 
         tables = {t["table_id"] for t in cq.data.list_tables()}
@@ -394,5 +394,5 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         assert cli_res.exit_code == 0, cli_res.output
         assert "ashare.snapshot" in cli_res.output
     finally:
-        settings.config.storage.dir = orig_data_dir
+        settings.offline.storage.dir = orig_data_dir
         settings.mounts = orig_mounts

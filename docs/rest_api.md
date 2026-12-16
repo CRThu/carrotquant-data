@@ -651,7 +651,7 @@ data: {"type": "progress", "item": {"table_id": "ashare.kline.1d.raw.baostock", 
 为 Web 端文件路径选择器提供本地目录浏览能力。
 
 #### Query 查询参数
-- `path` (选填): 指定浏览的本地目录或文件路径（缺省时指向 `settings.config.storage.dir`）。
+- `path` (选填): 指定浏览的本地目录或文件路径（缺省时指向 `settings.offline.storage.dir`）。
 
 #### 响应 JSON 结构示例
 ```json

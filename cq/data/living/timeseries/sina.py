@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import List
 
-from cq.data.living.config.models import ProviderConfig, SourceItemConfig
+from cq.data.config.living import ProviderConfig, SourceItemConfig
 from cq.data.living.model import TableFetchResult
 from cq.data.living.provider.sina import SinaAShareProvider
 from cq.data.living.symbols.sources.sina import SinaAShareSymbolSource

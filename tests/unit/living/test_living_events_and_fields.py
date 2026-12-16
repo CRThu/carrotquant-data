@@ -25,7 +25,7 @@ import websockets
 
 from cq.data.living.calendar.base import BaseCalendarSource
 from cq.data.living.calendar.service import TradeCalendarService
-from cq.data.living.config.models import (
+from cq.data.config.living import (
     CalendarConfig,
     EventConfig,
     FieldConfig,
@@ -1167,7 +1167,7 @@ async def test_daily_runner_executes_startup_fn_and_isolates_errors(tmp_path: Pa
 
 def test_living_runtime_wires_startup_fn_only_for_events(tmp_path: Path):
     """验证 LivingRuntime 仅为 events 定时表绑定 seed_prev_day 启动预热钩子。"""
-    from cq.data.living.config import CalendarConfig, LivingConfig
+    from cq.data.config.living import CalendarConfig, LivingConfig
     from cq.data.living.runtime import LivingRuntime
 
     cal_file = tmp_path / "cal.json"
@@ -1394,7 +1394,7 @@ async def test_scheduled_storage_multi_date_events_partition_and_same_day_preser
 async def test_baostock_adj_factor_cold_start_and_relogin_retry(tmp_path: Path):
     """验证 BaostockAdjFactorSource 每次均全量拉取并声明 overwrite=True，且网络错误自动重登重试。"""
     from types import SimpleNamespace
-    from cq.data.living.config import LivingConfig
+    from cq.data.config.living import LivingConfig
     from cq.data.living.context import LivingContext
     from cq.data.living.events.baostock import BaostockAdjFactorSource
 

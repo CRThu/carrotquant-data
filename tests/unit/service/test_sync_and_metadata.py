@@ -78,7 +78,7 @@ def test_metadata_and_sync_flow_csv(temp_data_dir):
     """
     table_id = "test.metadata.sync.csv"
 
-    with patch("cq.data.config.settings.settings.config.storage.dir", str(temp_data_dir)):
+    with patch("cq.data.config.settings.settings.offline.storage.dir", str(temp_data_dir)):
         sync_mgr = SyncManager()
         fake_provider = FakeProvider()
 
@@ -111,7 +111,7 @@ def test_metadata_and_sync_flow_parquet(temp_data_dir):
     """
     table_id = "test.metadata.sync.parquet"
 
-    with patch("cq.data.config.settings.settings.config.storage.dir", str(temp_data_dir)):
+    with patch("cq.data.config.settings.settings.offline.storage.dir", str(temp_data_dir)):
         sync_mgr = SyncManager()
         fake_provider = FakeProvider(symbols=["sh.600000", "sz.000001", "sz.000002"])
 
@@ -140,7 +140,7 @@ def test_metadata_physical_stats_consistency(temp_data_dir):
     """
     table_id = "test.metadata.consistency"
 
-    with patch("cq.data.config.settings.settings.config.storage.dir", str(temp_data_dir)):
+    with patch("cq.data.config.settings.settings.offline.storage.dir", str(temp_data_dir)):
         sync_mgr = SyncManager()
         fake_provider = FakeProvider()
 
@@ -167,7 +167,7 @@ def test_metadata_schema_validation(temp_data_dir):
     """
     table_id = "test.metadata.schema"
 
-    with patch("cq.data.config.settings.settings.config.storage.dir", str(temp_data_dir)):
+    with patch("cq.data.config.settings.settings.offline.storage.dir", str(temp_data_dir)):
         sync_mgr = SyncManager()
         fake_provider = FakeProvider()
 
@@ -197,7 +197,7 @@ def test_metadata_time_range_accuracy(temp_data_dir):
     start_ts = parse_date_to_ts("2024-01-01")
     end_ts = parse_date_to_ts("2024-01-02")
 
-    with patch("cq.data.config.settings.settings.config.storage.dir", str(temp_data_dir)):
+    with patch("cq.data.config.settings.settings.offline.storage.dir", str(temp_data_dir)):
         sync_mgr = SyncManager()
         fake_provider = FakeProvider()
 
@@ -232,7 +232,7 @@ def test_metadata_multiple_formats_consistency(temp_data_dir):
     """
     table_id = "test.metadata.multi_format"
 
-    with patch("cq.data.config.settings.settings.config.storage.dir", str(temp_data_dir)):
+    with patch("cq.data.config.settings.settings.offline.storage.dir", str(temp_data_dir)):
         sync_mgr = SyncManager()
         fake_provider = FakeProvider()
 
@@ -280,7 +280,7 @@ def test_sync_fields_full_overwrite_and_limit_append(temp_data_dir):
                 raise RuntimeError(f"mock fetch error on {symbol}")
             return pl.DataFrame([self._rows[symbol]])
 
-    with patch("cq.data.config.settings.settings.config.storage.dir", str(temp_data_dir)):
+    with patch("cq.data.config.settings.settings.offline.storage.dir", str(temp_data_dir)):
         from cq.data.storage.storage_factory import StorageFactory
 
         sync_mgr = SyncManager()

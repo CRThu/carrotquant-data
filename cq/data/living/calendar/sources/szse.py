@@ -14,7 +14,7 @@ from curl_cffi.requests import AsyncSession
 
 from cq.data.living.calendar.base import BaseCalendarSource
 from cq.data.living.calendar.sources.registry import register_calendar_source
-from cq.data.living.config.models import SourceItemConfig
+from cq.data.config.living import SourceItemConfig
 from cq.data.provider.http_client import AsyncCurlClient
 
 _SZSE_MONTH_LIST_URL = "https://www.szse.cn/api/report/exchange/onepersistenthour/monthList"

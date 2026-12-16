@@ -12,7 +12,7 @@ import typer
 
 from cq.data.config import settings
 from cq.data.config.loader import resolve_config_path
-from cq.data.living.config.models import LivingConfig
+from cq.data.config.living import LivingConfig
 from cq.data.living.provider import LivingProviderRegistry, ProbeResult
 from cq.data.living.runtime import LivingRuntime
 from cq.data.living.server import LivingWSServer
@@ -108,12 +108,8 @@ def run_cmd(
     resolved_config = _resolve_living_config_path(config)
     settings.load_from_file(resolved_config)
     cfg = settings.living
-    resolved_log_dir = cfg.logs.dir
-    resolved_log_level = cfg.logs.level
     resolved_storage_enabled = cfg.storage.enabled
-    resolved_data_dir = cfg.storage.dir or settings.config.storage.dir
-    settings.log_dir = resolved_log_dir
-    settings.log_level = resolved_log_level
+    resolved_data_dir = cfg.storage.dir or settings.offline.storage.dir
     configure_logging(service="living", logs=cfg.logs, broadcaster=True)
 
     active_streams = [s for s in cfg.streams if stream is None or s.table == stream or s.name == stream]

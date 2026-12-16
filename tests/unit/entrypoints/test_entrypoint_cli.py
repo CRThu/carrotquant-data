@@ -21,11 +21,11 @@ runner = CliRunner()
 @pytest.fixture
 def isolated_settings(tmp_path):
     """隔离全局 settings 关键字段，防止 CLI 单测污染其他用例。"""
-    orig_data_dir = settings.config.storage.dir
+    orig_data_dir = settings.offline.storage.dir
     orig_log_dir = settings.log_dir
     orig_log_level = settings.log_level
     yield tmp_path
-    settings.config.storage.dir = orig_data_dir
+    settings.offline.storage.dir = orig_data_dir
     settings.log_dir = orig_log_dir
     settings.log_level = orig_log_level
 

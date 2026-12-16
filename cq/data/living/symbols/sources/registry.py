@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from cq.data.living.config.models import SourceItemConfig
+from cq.data.config.living import SourceItemConfig
 from cq.data.living.registry import ScopedClassRegistry, ScopedKey
 from cq.data.living.symbols.base import BaseSymbolSource
 

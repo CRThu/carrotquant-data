@@ -14,7 +14,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence
 
 from cq.data.living.cache import SnapshotCache, now_ms
 from cq.data.living.calendar.service import TradeCalendarService
-from cq.data.living.config.models import LivingConfig
+from cq.data.config.living import LivingConfig
 from cq.data.living.limiter import LimiterManager
 from cq.data.living.symbols.service import SymbolPoolService
 

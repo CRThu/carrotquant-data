@@ -23,7 +23,7 @@ from cq.data.config import settings
 from cq.data.config.models import ProxyConfig
 from cq.data.living.cache import SnapshotCache, now_ms
 from cq.data.living.calendar.service import TradeCalendarService
-from cq.data.living.config.models import (
+from cq.data.config.living import (
     CalendarConfig,
     LivingConfig,
     ProviderConfig,
@@ -575,7 +575,7 @@ class LivingRuntime:
     ) -> None:
         self.config = config
         resolved_storage_enabled = config.storage.enabled if storage_enabled is None else storage_enabled
-        resolved_storage_dir = storage_dir or config.storage.dir or settings.config.storage.dir
+        resolved_storage_dir = storage_dir or config.storage.dir or settings.offline.storage.dir
 
         self.context = LivingContext(
             config,

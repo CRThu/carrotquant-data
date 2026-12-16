@@ -13,7 +13,7 @@ import baostock as bs
 
 from cq.data.living.calendar.base import BaseCalendarSource
 from cq.data.living.calendar.sources.registry import register_calendar_source
-from cq.data.living.config.models import SourceItemConfig
+from cq.data.config.living import SourceItemConfig
 from cq.data.provider.bs_primitives import bs_fetch_rows_with_relogin, bs_session
 
 

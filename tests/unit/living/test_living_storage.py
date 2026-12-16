@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 import polars as pl
 import pytest
 
-from cq.data.living.config.models import (
+from cq.data.config.living import (
     CalendarConfig,
     EventConfig,
     FieldConfig,

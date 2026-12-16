@@ -16,7 +16,7 @@ from curl_cffi import CurlHttpVersion
 from curl_cffi.requests import AsyncSession
 
 from cq.data.config.models import ProxyConfig
-from cq.data.living.config.models import ProviderConfig
+from cq.data.config.living import ProviderConfig
 from cq.data.living.provider._utils import normalize_symbol
 from cq.data.provider.http_client import AsyncCurlClient
 

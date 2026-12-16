@@ -25,12 +25,12 @@ def _reset_env(temp_data_dir):
     """自动使用独立临时存储目录并重置 ProviderManager"""
     from cq.data.provider.provider_manager import ProviderManager
     from cq.data.config.settings import settings
-    old_dir = settings.config.storage.dir
-    settings.config.storage.dir = str(temp_data_dir)
+    old_dir = settings.offline.storage.dir
+    settings.offline.storage.dir = str(temp_data_dir)
     ProviderManager._instance = None
     ProviderManager._providers = {}
     yield
-    settings.config.storage.dir = old_dir
+    settings.offline.storage.dir = old_dir
     ProviderManager._instance = None
     ProviderManager._providers = {}
 

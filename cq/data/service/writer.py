@@ -36,9 +36,9 @@ class DataWriter:
         初始化 DataWriter
         
         Args:
-            data_dir: 自定义数据存储根目录，未指定时使用全局 settings.config.storage.dir
+            data_dir: 自定义数据存储根目录，未指定时使用全局 settings.offline.storage.dir
         """
-        self.data_dir = Path(data_dir) if data_dir else Path(settings.config.storage.dir)
+        self.data_dir = Path(data_dir) if data_dir else Path(settings.offline.storage.dir)
         self.meta_mgr = MetadataManager(str(self.data_dir))
 
     def _resolve_write_timezone(

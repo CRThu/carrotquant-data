@@ -13,7 +13,7 @@ from cq.data.logger import get_logger
 logger = get_logger(__name__)
 
 from cq.data.living.cache import SnapshotCache
-from cq.data.living.config.models import SourceItemConfig
+from cq.data.config.living import SourceItemConfig
 from cq.data.living.limiter import RateLimiterRegistry
 from cq.data.living.model import TableFetchResult
 from cq.data.provider.data_cleaner import DataCleaner

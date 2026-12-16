@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-from cq.data.living.config.models import LivingConfig, SourceItemConfig
+from cq.data.config.living import LivingConfig, SourceItemConfig
 from cq.data.living.context import LivingContext
 from cq.data.living.events import EventSourceRegistry
 from cq.data.living.fields import FieldSourceRegistry

@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from curl_cffi.requests import AsyncSession
 
-from cq.data.living.config.models import SourceItemConfig
+from cq.data.config.living import SourceItemConfig
 from cq.data.living.limiter import AsyncRateLimiter, RateLimiterRegistry
 from cq.data.living.provider._utils import safe_float
 from cq.data.living.symbols.base import BaseSymbolSource

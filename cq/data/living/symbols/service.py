@@ -18,7 +18,7 @@ from cq.data.logger import get_logger
 logger = get_logger(__name__)
 
 from cq.data.config.models import ProxyConfig
-from cq.data.living.config.models import SymbolsConfig
+from cq.data.config.living import SymbolsConfig
 from cq.data.living.symbols.base import BaseSymbolSource
 from cq.data.living.symbols.sources import SymbolSourceRegistry
 from cq.data.living.utils import atomic_write_json, is_cache_expired, run_cached_refresh, should_refresh_daily_cache

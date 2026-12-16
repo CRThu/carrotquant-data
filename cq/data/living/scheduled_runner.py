@@ -17,7 +17,7 @@ logger = get_logger(__name__)
 
 from cq.data.living.cache import SnapshotCache, now_ms
 from cq.data.living.calendar.service import TradeCalendarService
-from cq.data.living.config.models import EventConfig, FieldConfig, TimeseriesConfig
+from cq.data.config.living import EventConfig, FieldConfig, TimeseriesConfig
 from cq.data.living.model import TableFetchResult
 from cq.data.living.storage import SCHEDULED_CATEGORIES
 from cq.data.living.table_source import BaseTableSource, TableSourceFactory

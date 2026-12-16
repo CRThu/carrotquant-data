@@ -187,7 +187,7 @@ def test_configure_supports_kwargs_yaml_override_and_empty_guard(tmp_path):
     from cq.data.config.models import LogsConfig
 
     orig_mounts = list(python_api.settings.mounts)
-    orig_dir = python_api.settings.config.storage.dir
+    orig_dir = python_api.settings.offline.storage.dir
     orig_logs = python_api.settings.logs.model_copy(deep=True)
     try:
         # 1. 全空参数与非法 logs 类型显式报错
@@ -235,6 +235,6 @@ def test_configure_supports_kwargs_yaml_override_and_empty_guard(tmp_path):
         assert not (tmp_path / "logs2").exists()
     finally:
         python_api.settings.mounts = orig_mounts
-        python_api.settings.config.storage.dir = orig_dir
+        python_api.settings.offline.storage.dir = orig_dir
         python_api.settings.configure(logs=orig_logs)
     assert cq.data.register_table is python_api.register_table

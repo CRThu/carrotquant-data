@@ -7,7 +7,7 @@ cq/data/living/calendar/sources/registry.py
 from __future__ import annotations
 
 from cq.data.living.calendar.base import BaseCalendarSource
-from cq.data.living.config.models import SourceItemConfig
+from cq.data.config.living import SourceItemConfig
 from cq.data.living.registry import SingleKeyRegistry
 
 

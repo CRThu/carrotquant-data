@@ -45,7 +45,7 @@ def test_api_tables_detailed_with_metadata(client, tmp_path, monkeypatch):
     from cq.data.service.metadata_manager import MetadataManager
     from cq.data.config.settings import settings
 
-    monkeypatch.setattr(settings.config.storage, "dir", str(tmp_path))
+    monkeypatch.setattr(settings.offline.storage, "dir", str(tmp_path))
     monkeypatch.setattr(settings, "mounts", [str(tmp_path)])
     meta_mgr = MetadataManager(str(tmp_path))
     
@@ -131,7 +131,7 @@ def test_api_dynamic_market_category_metadata_fallback(client, tmp_path, monkeyp
     import cq.data
     from cq.data.config.settings import settings
 
-    monkeypatch.setattr(settings.config.storage, "dir", str(tmp_path))
+    monkeypatch.setattr(settings.offline.storage, "dir", str(tmp_path))
     monkeypatch.setattr(settings, "mounts", [str(tmp_path)])
 
     # 1. 无匹配表时返回 404
@@ -250,7 +250,7 @@ def test_api_write_data_success_and_empty_error(client, tmp_path, monkeypatch):
     """验证 POST /api/v1/write 空数据校验与正常写入"""
     from cq.data.config.settings import settings
 
-    monkeypatch.setattr(settings.config.storage, "dir", str(tmp_path))
+    monkeypatch.setattr(settings.offline.storage, "dir", str(tmp_path))
     monkeypatch.setattr(settings, "mounts", [str(tmp_path)])
 
     empty_res = client.post(

@@ -23,7 +23,7 @@ logger = get_logger(__name__)
 from cq.data.config.models import ProxyConfig
 from cq.data.living.calendar.base import BaseCalendarSource
 from cq.data.living.calendar.sources import CalendarSourceRegistry
-from cq.data.living.config.models import CalendarConfig
+from cq.data.config.living import CalendarConfig
 from cq.data.living.utils import atomic_write_json, run_cached_refresh, should_refresh_daily_cache
 from cq.data.utils.time_utils import ts_to_iso
 

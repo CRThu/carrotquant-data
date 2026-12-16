@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from curl_cffi.requests import AsyncSession
 
-from cq.data.living.config.models import SourceItemConfig
+from cq.data.config.living import SourceItemConfig
 from cq.data.living.provider._utils import from_compact_symbol
 from cq.data.living.symbols.base import BaseSymbolSource
 from cq.data.living.symbols.sources.registry import register_symbol_source

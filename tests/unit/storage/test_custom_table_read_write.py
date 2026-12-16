@@ -22,9 +22,9 @@ from cq.data.config import settings
 
 def test_custom_table_full_sdk_lifecycle(tmp_path):
     """测试通过 Python SDK 统一 API 完成自定义数据表的创建、写入、读取与元数据探查"""
-    orig_data_dir = settings.config.storage.dir
+    orig_data_dir = settings.offline.storage.dir
     orig_mounts = list(settings.mounts)
-    settings.config.storage.dir = str(tmp_path)
+    settings.offline.storage.dir = str(tmp_path)
     settings.mounts = [str(tmp_path)]
     
     try:
@@ -94,5 +94,5 @@ def test_custom_table_full_sdk_lifecycle(tmp_path):
         assert "funding_rate" in df_ev_read.columns
         
     finally:
-        settings.config.storage.dir = orig_data_dir
+        settings.offline.storage.dir = orig_data_dir
         settings.mounts = orig_mounts

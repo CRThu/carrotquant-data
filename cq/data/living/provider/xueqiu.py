@@ -11,7 +11,7 @@ import asyncio
 import weakref
 from typing import Any, Dict, List, Optional, Sequence
 
-from cq.data.living.config.models import ProviderConfig
+from cq.data.config.living import ProviderConfig
 from cq.data.living.model.frame import AIndexSnapshotFrame, AShareSnapshotFrame
 from cq.data.living.provider._utils import (
     build_time_fields_from_ms,

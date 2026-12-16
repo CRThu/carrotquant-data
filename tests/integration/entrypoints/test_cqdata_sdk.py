@@ -62,7 +62,7 @@ def test_sdk_full_flow(mock_sdk_env, temp_data_dir):
     ts_table, _ = mock_sdk_env
 
     # 通过全局 settings 显式设置测试存储与挂载路径
-    cq.data.settings.config.storage.dir = str(temp_data_dir)
+    cq.data.settings.offline.storage.dir = str(temp_data_dir)
     cq.data.settings.mounts = [str(temp_data_dir)]
 
     # 1. 探查列表

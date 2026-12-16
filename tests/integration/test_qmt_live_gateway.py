@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from dotenv import dotenv_values
 
-from cq.data.living.config.models import ProviderConfig, SourceItemConfig
+from cq.data.config.living import ProviderConfig, SourceItemConfig
 from cq.data.living.events import QmtAdjFactorEventSource, QmtXdxrEventSource
 from cq.data.living.fields import QmtSectorFieldSource
 from cq.data.living.provider import QmtAIndexProvider, QmtAShareProvider

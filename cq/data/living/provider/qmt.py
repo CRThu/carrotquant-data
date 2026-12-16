@@ -13,7 +13,7 @@ from __future__ import annotations
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from cq.data.living.config.models import ProviderConfig, SourceItemConfig, parse_duration
+from cq.data.config.living import ProviderConfig, SourceItemConfig, parse_duration
 from cq.data.living.model.frame import AIndexSnapshotFrame, AShareSnapshotFrame
 from cq.data.living.provider._utils import (
     SH_TZ,

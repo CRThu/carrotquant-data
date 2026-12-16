@@ -289,7 +289,7 @@ def test_yahoo_session_proxy_bool_modes_and_close(monkeypatch):
     assert s1.closed is True
 
     # 2. proxy=True 且顶层未配置 proxy：无环境代理时立即报错，设置环境代理后继承
-    monkeypatch.setattr(settings._config, "proxy", None)
+    monkeypatch.setattr(settings._offline, "proxy", None)
     for k in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
         monkeypatch.delenv(k, raising=False)
     with pytest.raises(ValueError, match="HTTP_PROXY"):
@@ -303,7 +303,7 @@ def test_yahoo_session_proxy_bool_modes_and_close(monkeypatch):
 
     # 3. proxy=True 消费顶层 ProxyConfig
     monkeypatch.setattr(
-        settings._config,
+        settings._offline,
         "proxy",
         ProxyConfig(type="http", address="127.0.0.1:7890"),
     )

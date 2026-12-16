@@ -399,7 +399,7 @@ data/living/
    * `fields`（概念/行业板块成分股）按 `{table}/data.parquet` 平铺全量覆盖（`mode="overwrite"`），仅保留最新一版纯净维度截面（更新时间由 `metadata.json` 的 `updated_at` 承载），**进程重启时直接从 `data.parquet` + `metadata.json` 恢复内存截面**；
    * `timeseries`（盘后日线 `ashare.kline.1d`）按 `year=YYYY/data.parquet` 年度分区增量合并（`["symbol", "timestamp"]` 排序去重），与离线 `timeseries` 完全兼容，`DataReader.read_matrix` 可直接拉取矩阵。**重启行为**：不做当日内存恢复，若重启时已过 `update_at`，则补偿拉取今日截面并按 `(symbol, timestamp)` 幂等去重合并，确保不漏今日新数据。
 4. **无缝接入 `DataReader` 与 SDK**：
-   * 归档后可通过 `DataReader(data_dir="data/living").read_series("ashare.snapshot")` / `read_events("ashare.dragon_tiger")` 直接查询，或设置 `cq.data.settings.data_dir = "data/living"` 后调用 `cq.data.read("ashare.snapshot")`。
+   * 归档后可通过 `DataReader(data_dir="data/living").read_series("ashare.snapshot")` / `read_events("ashare.dragon_tiger")` 直接查询，或执行 `cq.data.configure(mounts=["data/living"])` 后调用 `cq.data.read("ashare.snapshot")`。
 
 ---
 

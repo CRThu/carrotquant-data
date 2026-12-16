@@ -85,7 +85,7 @@ def test_offline_config_unwrap_flat_fields_and_apply_root(tmp_path):
 def test_top_level_providers_inheritance_and_override(tmp_path):
     """顶层 providers 应同时继承给 GlobalConfig、OfflineConfig 与 LivingConfig，且支持局部覆写。"""
     from cq.data.config.models import load_global_config, load_offline_config
-    from cq.data.living.config.models import load_living_config
+    from cq.data.config.living import load_living_config
 
     cfg_file = tmp_path / "cqdata.yaml"
     cfg_file.write_text(

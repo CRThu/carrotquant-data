@@ -16,7 +16,7 @@ from cq.data.config.loader import unwrap_config_section
 from cq.data.config.models import ProxyConfig
 from cq.data.entrypoints.cli import app as cli_app
 from cq.data.living.calendar.sources.registry import CalendarSourceRegistry
-from cq.data.living.config.models import LivingConfig, ProviderConfig
+from cq.data.config.living import LivingConfig, ProviderConfig
 from cq.data.living.context import LivingContext
 from cq.data.living.provider.eastmoney import EastMoneyAShareProvider
 from cq.data.living.runtime import LivingRuntime
@@ -182,7 +182,7 @@ def test_curl_http_client_real_loopback_bypasses_env_proxy(monkeypatch):
     thread.start()
 
     try:
-        monkeypatch.setattr(settings._config, "proxy", None)
+        monkeypatch.setattr(settings._offline, "proxy", None)
         # 指向不可达死端口并清空 NO_PROXY，确保 libcurl 若读环境代理必然失败
         for k in ("NO_PROXY", "no_proxy"):
             monkeypatch.delenv(k, raising=False)
@@ -266,7 +266,7 @@ def test_em_utils_client_rebuild_non_destructive_and_strict_bool(monkeypatch):
 
     # 切换顶层 proxy 并开启 proxy=True -> 原子替换新客户端，不强杀旧实例
     monkeypatch.setattr(
-        settings._config,
+        settings._offline,
         "proxy",
         ProxyConfig(type="http", address="127.0.0.1:7890"),
     )
@@ -277,7 +277,7 @@ def test_em_utils_client_rebuild_non_destructive_and_strict_bool(monkeypatch):
 
     # 动态解析函数跟随配置生效
     monkeypatch.setattr(
-        settings._config,
+        settings._offline,
         "providers",
         {"eastmoney": {"proxy": True, "min_interval": 2.5}},
     )
@@ -293,9 +293,9 @@ def test_provider_manager_rebuilds_on_global_proxy_change(monkeypatch):
     """验证仅修改顶层 settings.proxy 时，ProviderManager 缓存失效并重建携带新代理的 Provider。"""
     ProviderManager.close_all()
     try:
-        monkeypatch.setattr(settings._config, "providers", {"yahoo": {"proxy": True}})
+        monkeypatch.setattr(settings._offline, "providers", {"yahoo": {"proxy": True}})
         monkeypatch.setattr(
-            settings._config,
+            settings._offline,
             "proxy",
             ProxyConfig(type="http", address="127.0.0.1:7890"),
         )
@@ -308,7 +308,7 @@ def test_provider_manager_rebuilds_on_global_proxy_change(monkeypatch):
 
         # 仅修改顶层 proxy.address -> 缓存失效重建
         monkeypatch.setattr(
-            settings._config,
+            settings._offline,
             "proxy",
             ProxyConfig(type="socks5", address="127.0.0.1:10808"),
         )
@@ -381,7 +381,7 @@ def test_living_config_inherits_proxy_and_proxy_config_strict_validation():
 @pytest.mark.asyncio
 async def test_living_proxy_three_modes_and_real_async_loopback(monkeypatch):
     """验证 living 配置期 proxy 绑定、三态 AsyncSession 装配与默认强制直连绕过系统代理。"""
-    monkeypatch.setattr(settings._config, "proxy", None)
+    monkeypatch.setattr(settings._offline, "proxy", None)
 
     def _make_raw(proxy_node: dict | None, em_proxy_flag: bool) -> dict:
         cfg: dict = {
@@ -596,8 +596,8 @@ async def test_living_proxy_three_modes_and_real_async_loopback(monkeypatch):
             captured_em_proxies.append(em_utils.get_em_proxy())
             return ["symbol", "val"], [{"symbol": "sh.600000", "val": 1}]
 
-    monkeypatch.setattr(settings._config, "proxy", None)
-    monkeypatch.setattr(settings._config, "providers", {})
+    monkeypatch.setattr(settings._offline, "proxy", None)
+    monkeypatch.setattr(settings._offline, "providers", {})
     sched_src = _DummyScheduledSource(
         config=ts_cfg.timeseries[0].sources[0],
         context=ctx,
@@ -654,7 +654,7 @@ living:
 
     old_raw = dict(settings._raw)
     old_global = settings._global.model_copy(deep=True)
-    old_config = settings._config.model_copy(deep=True)
+    old_config = settings._offline.model_copy(deep=True)
     old_living = settings._living
     try:
         # 1. Settings 一次载入，同时提供 offline / living / 顶层 proxy
@@ -692,7 +692,7 @@ streams: []
             encoding="utf-8",
         )
         settings.load_from_file(standalone_living)
-        assert settings.config.storage.dir == "data/offline"
+        assert settings.offline.storage.dir == "data/offline"
         assert settings.living.storage.enabled is False
 
         # 5. living probe -c 走统一入口 settings.load_from_file，将顶层 proxy 同步载入 settings
@@ -724,7 +724,7 @@ streams: []
     finally:
         settings._raw = old_raw
         settings._global = old_global
-        settings._config = old_config
+        settings._offline = old_config
         settings._living = old_living
 
 

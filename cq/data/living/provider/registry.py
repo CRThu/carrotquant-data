@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import List, Optional, Type
 
-from cq.data.living.config.models import ProviderConfig
+from cq.data.config.living import ProviderConfig
 from cq.data.living.provider.base import BaseQuoteProvider
 from cq.data.living.registry import ScopedClassRegistry, ScopedKey
 

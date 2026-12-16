@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from cq.data.living.config.models import (
+from cq.data.config.living import (
     LivingConfig,
     StreamConfig,
     ProviderConfig,
@@ -297,7 +297,7 @@ def test_cli_living_commands(config_dir, monkeypatch):
 def test_living_root_resolution_and_precedence(config_dir, tmp_path, monkeypatch):
     """测试 living.root 重定向相对路径、保留绝对路径，以及 CLI > ENV > YAML 优先级。"""
     from pathlib import Path
-    from cq.data.living.config import load_living_config
+    from cq.data.config.living import load_living_config
 
     yaml_path = config_dir / "cqdata.yaml"
 
@@ -368,7 +368,7 @@ living:
 def test_living_config_validates_refs_session_hours_jitter_and_flush():
     """验证 LivingConfig 引用完整性、parse_session 单数字小时、LimiterConfig.jitter 与 FlushConfig 校验。"""
     from pydantic import ValidationError
-    from cq.data.living.config.models import (
+    from cq.data.config.living import (
         FlushConfig,
         LimiterConfig,
         ProviderConfig,
@@ -510,7 +510,7 @@ def test_living_runtime_wires_registered_attrs_and_yaml_overrides(tmp_path):
     import cq.data.living.fields  # noqa: F401
     import cq.data.living.provider  # noqa: F401
     import cq.data.living.timeseries  # noqa: F401
-    from cq.data.living.config.models import (
+    from cq.data.config.living import (
         EventConfig,
         FieldConfig,
         LivingConfig,

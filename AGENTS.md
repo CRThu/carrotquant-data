@@ -19,7 +19,7 @@ carrotquant-data/
 ├── config/cqdata.yaml                # 统一配置文件模板 (不打包进 wheel)
 ├── cq/data/
 │   ├── __init__.py                   # 统一导出 (timeseries, events, fields, read, scan, write, sync 等)，0 业务逻辑
-│   ├── config/                       # 全局配置 (models.py: OfflineConfig, settings.py: Settings, loader.py)
+│   ├── config/                       # 统一配置 (models.py: Global/OfflineConfig, living.py: LivingConfig, settings.py: Settings, loader.py)
 │   ├── entrypoints/
 │   │   ├── api/                      # 模块化 REST 路由 (tables, query, sync, logs, system)
 │   │   ├── python_api.py             # SDK 核心 API (timeseries, events, fields, read, scan, write, sync 等)
@@ -27,7 +27,6 @@ carrotquant-data/
 │   │   └── rest_api.py               # FastAPI REST API + SSE 推流 + 托管 static/ SPA
 │   ├── living/                       # Living 实时数据服务模块
 │   │   ├── cli.py                    # cqdata living 子命令 (run, probe, status)
-│   │   ├── config/                   # LivingConfig 与时段/时区装配
 │   │   ├── calendar/                 # TradeCalendarService 日历顺位同步与时段门控
 │   │   ├── symbols/                  # SymbolPoolService 标的池发现与缓存
 │   │   ├── events/ fields/ timeseries/ # 盘后定时表采集源 (Event/Field/Timeseries Registry)

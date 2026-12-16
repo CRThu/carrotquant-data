@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from cq.data.living.config.models import ProviderConfig, SourceItemConfig
+from cq.data.config.living import ProviderConfig, SourceItemConfig
 from cq.data.living.model import TableFetchResult
 from cq.data.living.provider.eastmoney import EastMoneyAShareProvider
 from cq.data.living.table_source import BaseTableSource

@@ -65,7 +65,7 @@ def test_missing_timezone_raises_explicit_error(tmp_path):
 
 def test_us_dst_end_to_end_write_read_matrix_and_adjust(tmp_path, monkeypatch):
     """验证 America/New_York 含夏令时切换日 (2024-03-08 EST -> 2024-03-11 EDT) 全链路读写与动态复权。"""
-    monkeypatch.setattr(cq.data.settings.config.storage, "dir", str(tmp_path))
+    monkeypatch.setattr(cq.data.settings.offline.storage, "dir", str(tmp_path))
     monkeypatch.setattr(cq.data.settings, "mounts", [])
 
     writer = DataWriter(data_dir=tmp_path)

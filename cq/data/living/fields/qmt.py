@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from cq.data.living.config.models import SourceItemConfig
+from cq.data.config.living import SourceItemConfig
 from cq.data.living.fields.registry import register_field_source
 from cq.data.living.model import TableFetchResult
 from cq.data.living.provider.qmt import build_qmt_rest_client

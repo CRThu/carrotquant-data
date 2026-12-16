@@ -16,7 +16,7 @@ import asyncio
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
-from cq.data.living.config.models import ProviderConfig, parse_duration
+from cq.data.config.living import ProviderConfig, parse_duration
 from cq.data.living.limiter import AsyncRateLimiter, RateLimiterRegistry
 from cq.data.living.model.frame import AIndexSnapshotFrame, AShareSnapshotFrame
 from cq.data.living.provider._utils import (

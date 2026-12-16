@@ -199,7 +199,7 @@ class SyncRunner:
     ) -> None:
         """执行通达信离线包下载任务，受表级锁保护并收敛任务状态。"""
         fn = download_fn or download_and_extract
-        target_data_dir = data_dir if data_dir is not None else settings.config.storage.dir
+        target_data_dir = data_dir if data_dir is not None else settings.offline.storage.dir
         try:
             with TableWriteLock(target_data_dir, TDX_DOWNLOAD_TASK_ID, blocking=False):
                 logger.info(f"[SyncRunner] Background TDX download started -> {vipdoc_dir}")

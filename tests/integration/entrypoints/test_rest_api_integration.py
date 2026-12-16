@@ -22,7 +22,7 @@ def test_rest_api_full_flow_with_physical_storage(temp_data_dir, monkeypatch):
     """
     测试 REST API 全流程集成 (包含物理文件读写与元数据探查)
     """
-    monkeypatch.setattr("cq.data.config.settings.config.storage.dir", str(temp_data_dir))
+    monkeypatch.setattr("cq.data.config.settings.offline.storage.dir", str(temp_data_dir))
     table_id = "ashare.kline.1d.raw.baostock"
     fmt = "parquet"
 
@@ -188,7 +188,7 @@ def test_rest_api_dynamic_routes_ashare(temp_data_dir, monkeypatch):
     """
     from cq.data.service.writer import DataWriter
 
-    monkeypatch.setattr("cq.data.config.settings.config.storage.dir", str(temp_data_dir))
+    monkeypatch.setattr("cq.data.config.settings.offline.storage.dir", str(temp_data_dir))
     writer = DataWriter(data_dir=temp_data_dir)
 
     df_ashare_1d = _sample_df("sh.600000", "2024-06-05T15:00:00.000+08:00", 1717570800000, 10.0, 10.4, 1000.0)
@@ -232,7 +232,7 @@ def test_rest_api_dynamic_routes_etf_index_and_custom_attrs(temp_data_dir, monke
     from cq.data.service.writer import DataWriter
     from cq.data.service.metadata_manager import MetadataManager
 
-    monkeypatch.setattr("cq.data.config.settings.config.storage.dir", str(temp_data_dir))
+    monkeypatch.setattr("cq.data.config.settings.offline.storage.dir", str(temp_data_dir))
     writer = DataWriter(data_dir=temp_data_dir)
 
     df_etf_1d = _sample_df("sh.510300", "2024-06-05T15:00:00.000+08:00", 1717570800000, 3.5, 3.6, 8000.0)
@@ -327,7 +327,7 @@ def test_rest_api_dynamic_routes_events_and_fields(temp_data_dir, monkeypatch):
     """
     from cq.data.service.writer import DataWriter
 
-    monkeypatch.setattr("cq.data.config.settings.config.storage.dir", str(temp_data_dir))
+    monkeypatch.setattr("cq.data.config.settings.offline.storage.dir", str(temp_data_dir))
     writer = DataWriter(data_dir=temp_data_dir)
 
     writer.write(
@@ -421,7 +421,7 @@ def test_rest_api_timezone_contract_and_write_tz(temp_data_dir, monkeypatch):
     from datetime import datetime
     from zoneinfo import ZoneInfo
 
-    monkeypatch.setattr("cq.data.config.settings.config.storage.dir", str(temp_data_dir))
+    monkeypatch.setattr("cq.data.config.settings.offline.storage.dir", str(temp_data_dir))
     ts_est = int(datetime(2024, 12, 31, 20, 0, 0, tzinfo=ZoneInfo("America/New_York")).timestamp() * 1000)
 
     # 1. POST /api/v1/write 透传 tz="America/New_York"

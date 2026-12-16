@@ -9,8 +9,8 @@ from __future__ import annotations
 import abc
 from typing import Dict, Optional, Self
 
+from cq.data.config.living import SourceItemConfig, parse_duration
 from cq.data.config.models import ProxyConfig
-from cq.data.living.config.models import SourceItemConfig
 
 
 class BaseCalendarSource(abc.ABC):
@@ -33,8 +33,6 @@ class BaseCalendarSource(abc.ABC):
         if timeout_seconds is not None:
             self.timeout_seconds = float(timeout_seconds)
         elif cfg_timeout is not None:
-            from cq.data.living.config.models import parse_duration
-
             self.timeout_seconds = parse_duration(cfg_timeout)
         else:
             self.timeout_seconds = self.default_timeout_seconds

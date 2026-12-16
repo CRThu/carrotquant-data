@@ -37,7 +37,7 @@ def test_sync_full_flow(temp_data_dir):
     """
     table_id = "ashare.kline.1d.adj.baostock"
 
-    with patch("cq.data.config.settings.settings.config.storage.dir", str(temp_data_dir)):
+    with patch("cq.data.config.settings.settings.offline.storage.dir", str(temp_data_dir)):
         sync_mgr = SyncManager()
         fake_provider = FakeProvider()
 
@@ -82,7 +82,7 @@ def test_sync_incremental_logic(temp_data_dir):
     """
     table_id = "ashare.kline.1d.adj.baostock"
 
-    with patch("cq.data.config.settings.settings.config.storage.dir", str(temp_data_dir)):
+    with patch("cq.data.config.settings.settings.offline.storage.dir", str(temp_data_dir)):
         sync_mgr = SyncManager()
         fake_provider = FakeProvider()
 
@@ -118,7 +118,7 @@ def test_sync_force_refresh(temp_data_dir):
     """
     table_id = "ashare.kline.1d.adj.baostock"
 
-    with patch("cq.data.config.settings.settings.config.storage.dir", str(temp_data_dir)):
+    with patch("cq.data.config.settings.settings.offline.storage.dir", str(temp_data_dir)):
         sync_mgr = SyncManager()
         fake_provider = FakeProvider()
 
@@ -167,7 +167,7 @@ def test_sync_empty_data_defense(temp_data_dir):
         def fetch(self, table_id, symbol, start_date, end_date, **kwargs):
             return pl.DataFrame()
     
-    with patch("cq.data.config.settings.settings.config.storage.dir", str(temp_data_dir)):
+    with patch("cq.data.config.settings.settings.offline.storage.dir", str(temp_data_dir)):
         sync_mgr = SyncManager()
         empty_provider = EmptyProvider()
         

@@ -273,7 +273,7 @@ def test_get_data_reader_caches_by_data_dir_and_mounts(temp_env, monkeypatch):
     r3 = get_data_reader(other_dir)
     assert r3 is not r1
 
-    monkeypatch.setattr(settings.config.storage, "dir", str(temp_env))
+    monkeypatch.setattr(settings.offline.storage, "dir", str(temp_env))
     monkeypatch.setattr(settings, "mounts", [])
     m1 = get_data_reader()
     monkeypatch.setattr(settings, "mounts", [str(other_dir)])
@@ -437,7 +437,7 @@ def test_ashare_kline_get_matrix_dynamic_adjustment(temp_env, monkeypatch):
     """验证 cq.data.timeseries.matrix(adj='adj') 自动将价格列乘以对齐复权因子矩阵，且不触碰 volume"""
     import cq.data
 
-    monkeypatch.setattr(settings.config.storage, "dir", str(temp_env))
+    monkeypatch.setattr(settings.offline.storage, "dir", str(temp_env))
     monkeypatch.setattr(settings, "mounts", [str(temp_env)])
 
     raw_table = "ashare.kline.1d.raw.baostock"
