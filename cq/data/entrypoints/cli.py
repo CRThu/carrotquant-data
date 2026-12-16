@@ -45,7 +45,7 @@ app.add_typer(living_app, name="living")
 @app.command(name="sync")
 def sync_cmd(
     tables: Optional[str] = typer.Option(None, "--tables", "-t", help="需要同步的表 ID，多表用逗号分隔；未指定时按配置文件 offline.sync 预设执行"),
-    formats: str = typer.Option("parquet,csv", "--formats", "-f", help="落地方式，逗号分隔 (如 parquet,csv)"),
+    formats: str = typer.Option("parquet", "--formats", "-f", help="落地方式，逗号分隔 (如 parquet 或 parquet,csv)"),
     start: Optional[str] = typer.Option(None, "--start", "-s", help="起始日期 (YYYY-MM-DD)"),
     end: Optional[str] = typer.Option(None, "--end", "-e", help="结束日期 (YYYY-MM-DD)"),
     force: bool = typer.Option(False, "--force", help="是否强制全量覆盖刷新水位线"),

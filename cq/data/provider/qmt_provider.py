@@ -32,10 +32,13 @@
   - ashare.adj_factor.qmt    (EV) QMT 累计后复权因子（标准 4 列，可直接驱动 DataAdjuster）
   - ashare.xdxr.qmt          (EV) QMT 原始除权除息明细（10 列，含单次 dr）
   - ashare.sector.qmt        (FL) QMT 独立板块成分股映射（与东财 industry/concept 隔离）
+  - ashare.basic.qmt         (FL) QMT A股标的基础信息（跨源基准 6 列 + QMT 静态/缓变合约属性）
+  - aindex.basic.qmt         (FL) QMT 指数标的基础信息（跨源基准 6 列 + QMT 静态/缓变合约属性）
 """
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from datetime import date, timedelta
@@ -204,6 +207,20 @@ _EMPTY_SECTOR_SCHEMA: Dict[str, Any] = {
     "symbol": pl.String,
 }
 
+# QMT 标的基础信息表：跨源基准 6 列 + QMT 实机有效静态/缓变属性（剔除全空期货字段与日频涨跌停/昨收）
+_EMPTY_BASIC_SCHEMA: Dict[str, Any] = {
+    "symbol": pl.String,
+    "name": pl.String,
+    "exchange": pl.String,
+    "list_date": pl.String,
+    "delist_date": pl.String,
+    "status": pl.String,
+    "price_tick": pl.Float64,
+    "total_share": pl.Float64,
+    "float_share": pl.Float64,
+    "instrument_status": pl.Int64,
+}
+
 
 def _empty_kline_df() -> pl.DataFrame:
     return pl.DataFrame(schema=_EMPTY_KLINE_SCHEMA)
@@ -223,6 +240,69 @@ def _empty_xdxr_df() -> pl.DataFrame:
 
 def _empty_sector_df() -> pl.DataFrame:
     return pl.DataFrame(schema=_EMPTY_SECTOR_SCHEMA)
+
+
+def _empty_basic_df() -> pl.DataFrame:
+    return pl.DataFrame(schema=_EMPTY_BASIC_SCHEMA)
+
+
+def _opt_str(raw: Any) -> Optional[str]:
+    if raw is None:
+        return None
+    cleaned = str(raw).strip()
+    return cleaned if cleaned else None
+
+
+def _opt_float(raw: Any) -> Optional[float]:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return val if math.isfinite(val) else None
+
+
+def _opt_int(raw: Any) -> Optional[int]:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        fval = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(fval):
+        return None
+    return int(fval)
+
+
+def _normalize_qmt_basic_date(raw: Any) -> Optional[str]:
+    """
+    将 QMT 合约日期字段（OpenDate / ExpireDate，如 19991110 / 0 / 99999999）归一化为 YYYY-MM-DD 或 None。
+    统一过滤 < 19900101 与 >= 99990101 的无效哨兵值：
+      - OpenDate 官方发行占位枚举：19700101(新股)/19700102(老股东增发)/19700103(新债)/19700104(可转债)/19700105(配股)/19700106(配号) 及 0；
+      - ExpireDate 无到期/未退市哨兵：0、99999999 及国金大 QMT 科创板实测哨兵值 10011011。
+    """
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        if not math.isfinite(float(raw)) or int(raw) <= 0:
+            return None
+        s = str(int(raw))
+    else:
+        s = str(raw).strip()
+    if not s or set(s) == {"0"}:
+        return None
+    compact = s.replace("-", "")
+    if len(compact) != 8 or not compact.isdigit():
+        return None
+    num = int(compact)
+    if num < 19900101 or num >= 99990101:
+        return None
+    try:
+        parsed = date(int(compact[:4]), int(compact[4:6]), int(compact[6:8]))
+    except ValueError:
+        return None
+    return parsed.isoformat()
 
 
 def _date_to_qmt_bound(date_str: str, *, is_end: bool, is_intraday: bool) -> str:
@@ -386,6 +466,24 @@ def _extract_depth_columns(
     name="QMT 板块成分",
     description="QMT 独立板块路径与成分股映射（与东财 industry/concept 物理隔离）",
 )
+@register_table(
+    "ashare.basic",
+    category="fields",
+    sort_keys=("symbol",),
+    market="ashare",
+    domain="basic",
+    name="A股标的基础信息 (QMT)",
+    description="QMT 沪深京 A 股个股静态/缓变基础属性（名称、上市/退市日、股本与交易参数）",
+)
+@register_table(
+    "aindex.basic",
+    category="fields",
+    sort_keys=("symbol",),
+    market="aindex",
+    domain="basic",
+    name="指数标的基础信息 (QMT)",
+    description="QMT 沪深京指数静态/缓变基础属性（名称、基日/上市日与交易参数）",
+)
 class QmtProvider(BaseProvider):
     """国金大 QMT 离线数据源驱动，经由 qmt-gateway REST API 拉取数据。"""
 
@@ -484,6 +582,9 @@ class QmtProvider(BaseProvider):
         if domain == "sector":
             return self._fetch_sector(symbol)
 
+        if domain == "basic":
+            return self._fetch_basic(symbol)
+
         start_str, end_str = self._normalize_fetch_dates(table_id, start_date, end_date)
         download_override = kwargs.get("download_before_read")
         should_download = (
@@ -548,6 +649,37 @@ class QmtProvider(BaseProvider):
                 "symbol": symbols,
             },
             schema=_EMPTY_SECTOR_SCHEMA,
+        )
+
+    def _fetch_basic(self, symbol: str) -> pl.DataFrame:
+        """拉取单标的 QMT 合约静态/缓变基础信息，归一化为跨源基准列 + QMT 静态扩展列。"""
+        detail = self._client.get_instrument_detail(symbol)
+        if not detail:
+            return _empty_basic_df()
+
+        norm_symbol = str(symbol).strip().lower()
+        prefix_exchange = (norm_symbol.split(".", 1)[0].strip().upper() or None) if "." in norm_symbol else None
+        exchange = _opt_str(detail.get("ExchangeID"))
+        exchange = exchange.upper() if exchange else prefix_exchange
+
+        list_date = _normalize_qmt_basic_date(detail.get("OpenDate"))
+        delist_date = _normalize_qmt_basic_date(detail.get("ExpireDate"))
+        status = "0" if delist_date is not None else "1"
+
+        return pl.DataFrame(
+            {
+                "symbol": [norm_symbol],
+                "name": [_opt_str(detail.get("InstrumentName"))],
+                "exchange": [exchange],
+                "list_date": [list_date],
+                "delist_date": [delist_date],
+                "status": [status],
+                "price_tick": [_opt_float(detail.get("PriceTick"))],
+                "total_share": [_opt_float(detail.get("TotalVolume"))],
+                "float_share": [_opt_float(detail.get("FloatVolume"))],
+                "instrument_status": [_opt_int(detail.get("InstrumentStatus"))],
+            },
+            schema=_EMPTY_BASIC_SCHEMA,
         )
 
     def _ensure_divid_cache_fresh(self, *, end_date: str) -> None:

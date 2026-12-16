@@ -106,6 +106,20 @@ def test_cli_sync_command(mock_cli_storage, temp_data_dir):
         assert kwargs["symbol_limit"] == 10
 
 
+def test_cli_sync_default_formats(mock_cli_storage, temp_data_dir):
+    """测试 cqdata sync 未显式传入 --formats 时默认仅输出 parquet"""
+    with patch("cq.data.entrypoints.cli.api_sync") as mock_api_sync:
+        result = runner.invoke(app, [
+            "sync",
+            "-t", "ashare.kline.1d.raw.baostock",
+        ])
+        assert result.exit_code == 0
+        assert mock_api_sync.called
+        kwargs = mock_api_sync.call_args.kwargs
+        assert kwargs["table_ids"] == ["ashare.kline.1d.raw.baostock"]
+        assert kwargs["formats"] == ["parquet"]
+
+
 def test_cli_sync_partition_and_batch_options(mock_cli_storage, temp_data_dir):
     """测试 cqdata sync 传递 --partition / -p 与 --batch 参数正确透传至 api_sync"""
     with patch("cq.data.entrypoints.cli.api_sync") as mock_api_sync:

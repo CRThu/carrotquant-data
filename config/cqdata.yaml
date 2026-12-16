@@ -30,6 +30,37 @@ mounts:
 offline:
   storage:
     dir: "data/offline"
+  # 可选：声明式离线批量同步预设（运行 `cqdata sync -c cqdata.yaml` 不传 -t 时按顺序执行）
+  # 完整 37 张内置表见 docs/schema.md 或运行 `cqdata sources`
+  # sync:
+  #   # --- QMT 核心表（需配置顶层 providers.qmt）---
+  #   - table: "ashare.kline.1d.raw.qmt"
+  #     formats: ["parquet"]
+  #     partition: "year"       # 可选: year / month / auto
+  #     batch_size: 100         # 可选: 批处理大小
+  #     enabled: true
+  #   - table: "aindex.kline.1d.raw.qmt"
+  #     enabled: true
+  #   - table: "ashare.kline.1m.raw.qmt"
+  #     partition: "month"
+  #     enabled: true
+  #   - table: "ashare.adj_factor.qmt"
+  #     enabled: true
+  #   - table: "ashare.xdxr.qmt"
+  #     enabled: true
+  #   - table: "ashare.basic.qmt"
+  #     enabled: true
+  #   - table: "aindex.basic.qmt"
+  #     enabled: true
+  #   - table: "ashare.sector.qmt"
+  #     enabled: true
+  #   # --- 开源备用示例（无需 QMT）---
+  #   - table: "ashare.kline.1d.raw.baostock"
+  #     enabled: false
+  #   - table: "ashare.basic.baostock"
+  #     enabled: false
+  #   - table: "ashare.concept.eastmoney"
+  #     enabled: false
 
 living:
   server:

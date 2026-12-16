@@ -80,8 +80,8 @@ def start_wizard() -> None:
 
     # 3. 存储格式
     print("\n[3/5] 选择存储格式:")
-    formats_input = input("请输入格式 [默认: parquet,csv]: ").strip()
-    formats = formats_input if formats_input else "parquet,csv"
+    formats_input = input("请输入格式 [默认: parquet]: ").strip()
+    formats = formats_input if formats_input else "parquet"
 
     # 4. 批处理与覆盖
     print("\n[4/5] 同步策略配置:")

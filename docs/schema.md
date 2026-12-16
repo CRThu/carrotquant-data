@@ -7,7 +7,7 @@
 
 ---
 
-## 1. 全量 33 个内置数据表总览索引 (Master Index)
+## 1. 全量 37 个内置数据表总览索引 (Master Index)
 
 | 数据表 ID (`table_id`) | 数据表名称 | 类别 (`category`) | 数据源 | 频率与复权 | 物理分区策略 (Parquet / CSV) |
 | :--- | :--- | :---: | :---: | :---: | :--- |
@@ -17,6 +17,8 @@
 | `ashare.kline.5m.adj.baostock` | Baostock A股个股 5 分钟线 (后复权) | `timeseries` | Baostock | 5m, adj | `year=YYYY/data.parquet` / `year=YYYY/{symbol}.csv` |
 | `aindex.kline.1d.raw.baostock` | Baostock 大盘指数日线 (不复权) | `timeseries` | Baostock | 1d, raw | `year=YYYY/data.parquet` / `year=YYYY/{symbol}.csv` |
 | `ashare.adj_factor.baostock` | Baostock A股后复权因子表 | `events` | Baostock | 事件驱动 | `year=YYYY/data.{parquet\|csv}` |
+| `ashare.basic.baostock` | Baostock A股标的基础信息（含退市） | `fields` | Baostock | 非时变截面 | `data.{parquet\|csv}` 平铺单表 |
+| `aindex.basic.baostock` | Baostock 指数标的基础信息 | `fields` | Baostock | 非时变截面 | `data.{parquet\|csv}` 平铺单表 |
 | `ashare.kline.1d.raw.tdx` | 通达信 A股个股日线 (不复权) | `timeseries` | TDX | 1d, raw | `year=YYYY/data.parquet` / `year=YYYY/{symbol}.csv` |
 | `ashare.kline.5m.raw.tdx` | 通达信 A股个股 5 分钟线 (不复权) | `timeseries` | TDX | 5m, raw | `year=YYYY/data.parquet` / `year=YYYY/{symbol}.csv` |
 | `ashare.kline.1m.raw.tdx` | 通达信 A股个股 1 分钟线 (不复权) | `timeseries` | TDX | 1m, raw | `year=YYYY/month=MM/data.parquet` (1m 推荐月度) |
@@ -44,6 +46,8 @@
 | `ashare.adj_factor.qmt` | QMT A股个股累计后复权因子 (`cumprod(dr)`) | `events` | QMT | 事件驱动 | `year=YYYY/data.{parquet\|csv}` |
 | `ashare.xdxr.qmt` | QMT A股个股原始除权除息明细 (10 列) | `events` | QMT | 事件驱动 | `year=YYYY/data.{parquet\|csv}` |
 | `ashare.sector.qmt` | QMT 独立板块与成分股映射 | `fields` | QMT | 非时变截面 | `data.{parquet\|csv}` 平铺单表 |
+| `ashare.basic.qmt` | QMT A股标的基础信息（名称/上市日/股本/参数） | `fields` | QMT | 非时变截面 | `data.{parquet\|csv}` 平铺单表 |
+| `aindex.basic.qmt` | QMT 指数标的基础信息（名称/上市日/参数） | `fields` | QMT | 非时变截面 | `data.{parquet\|csv}` 平铺单表 |
 
 ---
 
@@ -276,7 +280,40 @@
 
 ---
 
-## 9. `metadata.json` 元数据契约与数据集属性 (`attrs`)
+## 9. 标的基础信息表 (`ashare.basic.*` / `aindex.basic.*`)
+
+标的基础信息表统一归属 `category="fields"`，平铺落盘为 `data.parquet`（排序键 `["symbol"]`），采用“跨源基准 6 列 + 源特化静态扩展列”契约（剔除每日变动的涨跌停价与昨收价，保持静态/缓变维度语义纯净）。
+
+### 9.1 跨源通用基准字段（Baostock / QMT 共有）
+
+| 字段名 | 类型 | 说明 | 示例值 |
+| :--- | :--- | :--- | :--- |
+| `symbol` | `pl.String` | 标准小写证券代码 | `"sh.600000"` / `"sh.000001"` |
+| `name` | `pl.String` | 证券简称 | `"浦发银行"` / `"上证综合指数"` |
+| `exchange` | `pl.String` | 交易所代码 | `"SH"` / `"SZ"` / `"BJ"` |
+| `list_date` | `pl.String` | 上市日期（`YYYY-MM-DD`，缺失为 `null`） | `"1999-11-10"` |
+| `delist_date` | `pl.String` | 退市/到期日期（`YYYY-MM-DD`，未退市为 `null`） | `null` / `"2002-06-14"` |
+| `status` | `pl.String` | 上市状态（`"1"` 在市，`"0"` 退市/到期） | `"1"` |
+
+### 9.2 Baostock 扩展字段 (`ashare.basic.baostock` / `aindex.basic.baostock`)
+- `type` (`pl.String`)：Baostock 原始证券类型码（`"1"` 股票、`"2"` 指数；`ashare.basic.baostock` 包含历史已退市股票）。
+
+### 9.3 QMT 扩展字段 (`ashare.basic.qmt` / `aindex.basic.qmt`)
+
+经国金大 QMT 实机探测并核对迅投官方文档，以下 4 列为 A 股/指数上真实有值的静态/缓变属性（已剔除全空期货字段如 `LongMarginRatio`/`ProductID`/`IsTrading` 及日频行情字段 `PreClose`/`UpStopPrice`/`DownStopPrice`）。日期字段统一过滤 `0` 及 `< 19900101` / `>= 99990101` 的非真实日期并归一化为 `null`：
+- `OpenDate`：过滤 `0` 及 QMT 官方发行占位枚举（`19700101` 新股、`19700102` 老股东增发、`19700103` 新债、`19700104` 可转债、`19700105` 配股、`19700106` 配号）；
+- `ExpireDate`：过滤 `0`、`99999999`（无到期/未退市）及科创板实测哨兵值 `10011011`。
+
+| 字段名 | 类型 | QMT 原始字段 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `price_tick` | `pl.Float64` | `PriceTick` | 最小变动价位（个股通常 `0.01`，指数通常 `0.001`） |
+| `total_share` | `pl.Float64` | `TotalVolume` | 总股本（股，指数为 `0.0`） |
+| `float_share` | `pl.Float64` | `FloatVolume` | 流通股本（股，指数为 `0.0`） |
+| `instrument_status` | `pl.Int64` | `InstrumentStatus` | 合约停牌状态码（`<=0` 正常，其中 `-1` 为复牌；`>=1` 为停牌天数；北交所与指数为 `null`） |
+
+---
+
+## 10. `metadata.json` 元数据契约与数据集属性 (`attrs`)
 
 每个物理表目录下维护独立的 `metadata.json`，包含版本控制、存储拓扑、Schema、统计水位线与结构化数据集属性：
 

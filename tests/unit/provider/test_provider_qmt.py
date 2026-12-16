@@ -377,6 +377,8 @@ def test_qmt_provider_registration_config_injection_and_cache_isolation(tmp_path
         "ashare.adj_factor.qmt",
         "ashare.xdxr.qmt",
         "ashare.sector.qmt",
+        "ashare.basic.qmt",
+        "aindex.basic.qmt",
     }
     specs = {s.table_id: s for s in ProviderManager.list_table_specs(source="qmt")}
     assert set(specs.keys()) == expected_tables
@@ -388,6 +390,10 @@ def test_qmt_provider_registration_config_injection_and_cache_isolation(tmp_path
     assert specs["ashare.xdxr.qmt"].category == "events"
     assert specs["ashare.sector.qmt"].category == "fields"
     assert specs["ashare.sector.qmt"].sort_keys == ("sector_path", "sector_name", "symbol")
+    assert specs["ashare.basic.qmt"].category == "fields"
+    assert specs["ashare.basic.qmt"].sort_keys == ("symbol",)
+    assert specs["aindex.basic.qmt"].category == "fields"
+    assert specs["aindex.basic.qmt"].sort_keys == ("symbol",)
 
     with _isolated_settings_and_providers():
         cfg1 = tmp_path / "cqdata_1.yaml"
@@ -469,6 +475,10 @@ class _MockQmtClient:
             "人工智能": [],
         }
         self.market_data_resp: Dict[str, Any] = {}
+        self.instrument_details: Dict[str, Optional[Dict[str, Any]]] = {}
+
+    def get_instrument_detail(self, symbol: str) -> Optional[Dict[str, Any]]:
+        return self.instrument_details.get(symbol)
 
     def get_sector_list(self, parent: str = "") -> Dict[str, str]:
         return dict(self.sectors)
@@ -698,6 +708,204 @@ def test_qmt_provider_fetch_sector():
 
     with pytest.raises(ValueError, match="Unknown QMT sector_path"):
         provider.fetch("ashare.sector.qmt", "不存在/板块", None, None)
+
+
+def test_qmt_provider_fetch_basic_ashare_and_aindex():
+    """验证 ashare.basic.qmt 与 aindex.basic.qmt 完整字段映射、科创板哨兵日期过滤、退市状态与空响应处理。"""
+    mock_client = _MockQmtClient()
+    mock_client.instrument_details = {
+        "sh.600000": {
+            "ExchangeID": "SH",
+            "InstrumentID": "600000",
+            "InstrumentName": "浦发银行",
+            "OpenDate": 19991110,
+            "ExpireDate": 99999999,
+            "PriceTick": 0.01,
+            "TotalVolume": 33305838300,
+            "FloatVolume": 33305838300,
+            "InstrumentStatus": 0,
+            # 每日变动的行情字段与期货空字段不应泄露进 basic 静态表
+            "PreClose": 10.32,
+            "UpStopPrice": 11.35,
+            "DownStopPrice": 9.29,
+            "LongMarginRatio": None,
+            "ShortMarginRatio": None,
+        },
+        "sh.688981": {
+            "ExchangeID": "SH",
+            "InstrumentName": "中芯国际",
+            "OpenDate": 20200716,
+            # 国金大 QMT 科创板实测 ExpireDate 哨兵值，必须识别为未退市而非退市
+            "ExpireDate": 10011011,
+            "PriceTick": 0.01,
+            "TotalVolume": 8562503696,
+            "FloatVolume": 2000593909,
+            "InstrumentStatus": 0,
+        },
+        "sz.000002": {
+            "ExchangeID": "SZ",
+            "InstrumentName": "示例退市股",
+            "OpenDate": "19910129",
+            "ExpireDate": "20240630",
+            "PriceTick": 0.01,
+            "TotalVolume": 1000000,
+            "FloatVolume": 1000000,
+            "InstrumentStatus": 5,
+        },
+        "sh.000001": {
+            "ExchangeID": "SH",
+            "InstrumentName": "上证指数",
+            "OpenDate": 19901219,
+            "ExpireDate": 99999999,
+            "PriceTick": 0.001,
+            "TotalVolume": 0,
+            "FloatVolume": 0,
+            "InstrumentStatus": None,
+        },
+        "bj.920000": None,
+    }
+    provider = QmtProvider(client=mock_client)  # type: ignore[arg-type]
+
+    assert provider.get_all_symbols("ashare.basic.qmt") == ["bj.920000", "sh.600000", "sz.000001"]
+    assert provider.get_all_symbols("aindex.basic.qmt") == ["bj.899050", "sh.000001", "sz.399001"]
+
+    stock_df = provider.fetch("ashare.basic.qmt", "sh.600000", None, None)
+    assert stock_df.height == 1
+    assert "preclose" not in stock_df.columns
+    assert "long_margin_ratio" not in stock_df.columns
+    row = stock_df.to_dicts()[0]
+    assert row == {
+        "symbol": "sh.600000",
+        "name": "浦发银行",
+        "exchange": "SH",
+        "list_date": "1999-11-10",
+        "delist_date": None,
+        "status": "1",
+        "price_tick": 0.01,
+        "total_share": 33305838300.0,
+        "float_share": 33305838300.0,
+        "instrument_status": 0,
+    }
+
+    star_row = provider.fetch("ashare.basic.qmt", "sh.688981", None, None).to_dicts()[0]
+    assert star_row["list_date"] == "2020-07-16"
+    assert star_row["delist_date"] is None
+    assert star_row["status"] == "1"
+
+    delisted_row = provider.fetch("ashare.basic.qmt", "sz.000002", None, None).to_dicts()[0]
+    assert delisted_row["delist_date"] == "2024-06-30"
+    assert delisted_row["status"] == "0"
+    assert delisted_row["instrument_status"] == 5
+
+    idx_row = provider.fetch("aindex.basic.qmt", "sh.000001", None, None).to_dicts()[0]
+    assert idx_row["symbol"] == "sh.000001"
+    assert idx_row["name"] == "上证指数"
+    assert idx_row["list_date"] == "1990-12-19"
+    assert idx_row["delist_date"] is None
+    assert idx_row["price_tick"] == 0.001
+    assert idx_row["instrument_status"] is None
+
+    empty_df = provider.fetch("ashare.basic.qmt", "bj.920000", None, None)
+    assert empty_df.is_empty()
+    assert empty_df.columns == stock_df.columns
+
+
+def test_qmt_provider_fetch_basic_edge_cases():
+    """验证 OpenDate 发行占位、非法公历/畸形字符串、ExchangeID 回退、数值异常与网关错误传播。"""
+    mock_client = _MockQmtClient()
+    mock_client.instrument_details = {
+        "sh.600100": {
+            # 缺失 ExchangeID 时回退至 symbol 前缀；OpenDate 为官方新股占位码；ExpireDate 为非法公历/畸形串
+            "InstrumentName": "占位与畸形测试",
+            "OpenDate": 19700101,
+            "ExpireDate": "20240230",
+            "PriceTick": "bad-num",
+            "TotalVolume": float("nan"),
+            "FloatVolume": True,
+            "InstrumentStatus": "N/A",
+        },
+        "sz.000100": {
+            "ExchangeID": "SZ",
+            "InstrumentName": "畸形退市串测试",
+            "OpenDate": "20240000",
+            "ExpireDate": "N/A",
+        },
+    }
+    provider = QmtProvider(client=mock_client)  # type: ignore[arg-type]
+
+    row1 = provider.fetch("ashare.basic.qmt", "sh.600100", None, None).to_dicts()[0]
+    assert row1["exchange"] == "SH"
+    assert row1["list_date"] is None
+    assert row1["delist_date"] is None
+    assert row1["status"] == "1"
+    assert row1["price_tick"] is None
+    assert row1["total_share"] is None
+    assert row1["float_share"] is None
+    assert row1["instrument_status"] is None
+
+    row2 = provider.fetch("ashare.basic.qmt", "sz.000100", None, None).to_dicts()[0]
+    assert row2["list_date"] is None
+    assert row2["delist_date"] is None
+    assert row2["status"] == "1"
+
+    def _raise_err(_sym: str):
+        raise QmtGatewayError("gateway down")
+
+    mock_client.get_instrument_detail = _raise_err  # type: ignore[method-assign]
+    with pytest.raises(QmtGatewayError, match="gateway down"):
+        provider.fetch("ashare.basic.qmt", "sh.600100", None, None)
+
+
+def test_qmt_client_get_instrument_detail_parsing():
+    """验证同步与异步 QmtRestClient.get_instrument_detail 对正常、None、缺键、空代码与异常载荷的解析契约。"""
+    import asyncio
+    from cq.data.provider.qmt_client import AsyncQmtRestClient
+
+    responses = iter(
+        [
+            _FakeResponse(200, {"symbol": "sh.600000", "detail": {"InstrumentName": "浦发银行"}}),
+            _FakeResponse(200, {"symbol": "bj.920000", "detail": None}),
+            _FakeResponse(200, {"symbol": "sh.600000"}),
+            _FakeResponse(200, {"symbol": "sh.600000", "detail": "malformed"}),
+        ]
+    )
+    session = _FakeSession(lambda _req: next(responses))
+    client = QmtRestClient(url="http://127.0.0.1:18800", token="tok", session=session, max_retries=1)
+    assert client.get_instrument_detail("sh.600000") == {"InstrumentName": "浦发银行"}
+    assert client.get_instrument_detail("bj.920000") is None
+    with pytest.raises(QmtGatewayError, match="missing 'detail' key"):
+        client.get_instrument_detail("sh.600000")
+    with pytest.raises(QmtGatewayError, match="Invalid instrument detail payload"):
+        client.get_instrument_detail("sh.600000")
+    with pytest.raises(ValueError, match="symbol"):
+        client.get_instrument_detail("   ")
+
+    # 异步客户端对称校验
+    async_responses = iter(
+        [
+            _FakeResponse(200, {"symbol": "sh.600000", "detail": {"InstrumentName": "浦发银行"}}),
+            _FakeResponse(200, {"symbol": "bj.920000", "detail": None}),
+            _FakeResponse(200, {"symbol": "sh.600000"}),
+        ]
+    )
+
+    class _FakeAsyncSession:
+        async def request(self, **kwargs: Any) -> _FakeResponse:
+            return next(async_responses)
+
+        async def close(self) -> None:
+            pass
+
+    async def _run_async():
+        ac = AsyncQmtRestClient(url="http://127.0.0.1:18800", token="tok", session=_FakeAsyncSession())
+        assert await ac.get_instrument_detail("sh.600000") == {"InstrumentName": "浦发银行"}
+        assert await ac.get_instrument_detail("bj.920000") is None
+        with pytest.raises(QmtGatewayError, match="missing 'detail' key"):
+            await ac.get_instrument_detail("sh.600000")
+        with pytest.raises(ValueError, match="symbol"):
+            await ac.get_instrument_detail("")
+
+    asyncio.run(_run_async())
 
 
 def test_qmt_provider_context_manager_closes_owned_client():

@@ -214,6 +214,13 @@ class SyncManager:
             last_success_df = None
             success_count = 0
             data_written = False
+            # fields 表为非时变全量截面快照：未传 symbol_limit 时默认走 overwrite 原子替换，防止已剔除标的残留
+            mode_to_use = "overwrite" if (force_refresh or (category == "fields" and not symbol_limit)) else "append"
+            # CSV 无分片暂存机制，fields 全量覆盖时先聚合各批 DataFrame，全部成功后再一次性原子覆写 data.csv
+            defer_csv_fields_overwrite = (
+                category == "fields" and mode_to_use == "overwrite" and "csv" in storages
+            )
+            csv_fields_batches: list[pl.DataFrame] = []
             
             # 将任务切分为批次 (使用契约解析出的 effective_batch_size)
             for batch_idx in range(0, total_tasks, effective_batch_size):
@@ -266,6 +273,9 @@ class SyncManager:
                     sync_tracker.update_progress(table_id, current=current_idx, total=total_tasks, current_symbol=symbol, message=f"正在暂存 {len(batch_dfs)} 个代码数据至 {formats}...")
 
                     for fmt, storage in storages.items():
+                        if defer_csv_fields_overwrite and fmt == "csv":
+                            csv_fields_batches.append(big_df)
+                            continue
                         logger.debug(f"[BATCH] Writing partition batch to storage: {fmt} (category={category})")
                         # 批处理循环中：直接写入分片，避免中间过程重复大文件合并与 OOM
                         if category in ("events", "fields"):
@@ -281,8 +291,20 @@ class SyncManager:
 
             # 全表所有批次成功采集并暂存后，统一触发流式合并与排序刷盘 (Finalize)
             if data_written:
-                mode_to_use = "overwrite" if force_refresh else "append"
                 sort_keys = provider.get_sort_keys(table_id) if category in ("events", "fields") else None
+                if defer_csv_fields_overwrite and csv_fields_batches:
+                    full_csv_df = (
+                        pl.concat(csv_fields_batches)
+                        if len(csv_fields_batches) > 1
+                        else csv_fields_batches[0]
+                    )
+                    storages["csv"].write_event(
+                        table_id,
+                        full_csv_df,
+                        mode="overwrite",
+                        sort_keys=sort_keys,
+                    )
+                    csv_fields_batches.clear()
                 for fmt, storage in storages.items():
                     logger.info(f"[*] Finalizing staged partitions for {table_id} ({fmt}, mode={mode_to_use})...")
                     def _on_finalize_progress(stage_name: str, cur: int, total: int):

@@ -26,6 +26,18 @@ class BaostockCallError(RuntimeError):
     pass
 
 
+# Baostock 标的基础信息表：跨源基准 6 列 + Baostock 原始 type 字段
+_EMPTY_BASIC_SCHEMA: dict[str, Any] = {
+    "symbol": pl.String,
+    "name": pl.String,
+    "exchange": pl.String,
+    "list_date": pl.String,
+    "delist_date": pl.String,
+    "status": pl.String,
+    "type": pl.String,
+}
+
+
 @register_provider(
     "baostock",
     name="Baostock",
@@ -38,6 +50,8 @@ class BaostockCallError(RuntimeError):
 @register_table("ashare.kline.5m.raw", category="timeseries", market="ashare", domain="kline", freq="5m", adj="raw", name="A股5分钟 (不复权)", description="个股高频 5 分钟 K 线数据")
 @register_table("aindex.kline.1d.raw", category="timeseries", market="aindex", domain="kline", freq="1d", adj="raw", name="指数日线 (不复权)", description="大盘与主要指数日线 OHLCV 数据")
 @register_table("ashare.adj_factor", category="events", market="ashare", domain="adj_factor", name="A股后复权因子", description="个股历史除权除息与后复权因子")
+@register_table("ashare.basic", category="fields", sort_keys=("symbol",), market="ashare", domain="basic", name="A股标的基础信息 (Baostock)", description="全市场个股基础资料（含历史已退市股票、上市/退市日与状态）")
+@register_table("aindex.basic", category="fields", sort_keys=("symbol",), market="aindex", domain="basic", name="指数标的基础信息 (Baostock)", description="全市场指数基础资料（名称、上市/退市日与状态）")
 class BaostockProvider(BaseProvider):
     """
     Baostock 数据源驱动实现
@@ -180,8 +194,13 @@ class BaostockProvider(BaseProvider):
         if table_id not in self.get_supported_tables():
             raise ValueError(f"Table '{table_id}' is not supported by BaostockProvider.")
 
-        # 2. 从注册表结构化属性获取市场标识 (market)
-        prefix = ProviderManager.get_table_attrs(table_id).get("market", "")
+        # 2. 从注册表结构化属性获取市场标识 (market) 与领域 (domain)
+        attrs = ProviderManager.get_table_attrs(table_id)
+        if attrs.get("domain") == "basic":
+            # query_stock_basic 单次即可返回全市场基础信息，走宽表占位符避免逐股重复请求
+            return ["_ALL_"]
+
+        prefix = attrs.get("market", "")
         
         data_list = self._safe_bs_fetch_rows(bs.query_stock_basic)
             
@@ -210,17 +229,90 @@ class BaostockProvider(BaseProvider):
         if table_id not in supported:
             raise ValueError(f"Table '{table_id}' is not supported by BaostockProvider.")
 
-        # 1. 参数标准化与默认时间边界
+        # 1. 路由逻辑：基础信息表为非时变 fields 宽表，无需日期边界解析
+        domain = ProviderManager.get_table_attrs(table_id).get("domain")
+        if domain == "basic":
+            return self._fetch_basic(table_id, symbol)
+
+        # 2. 参数标准化与默认时间边界
         start_date, end_date = self._normalize_fetch_dates(table_id, start_date, end_date)
 
         # 3. 路由逻辑：基于结构化属性 domain 分发
-        domain = ProviderManager.get_table_attrs(table_id).get("domain")
         if domain == "kline":
             return self._fetch_kline(table_id, symbol, start_date, end_date, **kwargs)
         elif domain == "adj_factor":
             return self._fetch_adj_factor(table_id, symbol, start_date, end_date, **kwargs)
         else:
             raise NotImplementedError(f"Table category not supported by Baostock: {table_id}")
+
+    def _fetch_basic(self, table_id: str, symbol: str) -> pl.DataFrame:
+        """
+        私有方法：下载标的基础信息表 (Fields)
+
+        调用 bs.query_stock_basic 获取 ['code', 'code_name', 'ipoDate', 'outDate', 'type', 'status']，
+        保留全量原始字段并归一化为跨源基准 6 列 + type。
+        """
+        market = ProviderManager.get_table_attrs(table_id).get("market", "")
+        if market == "ashare":
+            target_type = "1"
+        elif market == "aindex":
+            target_type = "2"
+        else:
+            raise ValueError(f"Unsupported Universe market '{market}' for table '{table_id}'.")
+
+        cleaned_symbol = str(symbol or "").strip()
+        if cleaned_symbol == "_ALL_" or not cleaned_symbol:
+            data_list = self._safe_bs_fetch_rows(bs.query_stock_basic)
+        else:
+            data_list = self._safe_bs_fetch_rows(bs.query_stock_basic, code=cleaned_symbol)
+
+        symbols: list[str] = []
+        names: list[str | None] = []
+        exchanges: list[str | None] = []
+        list_dates: list[str | None] = []
+        delist_dates: list[str | None] = []
+        statuses: list[str | None] = []
+        types: list[str | None] = []
+
+        def _opt_str(val: Any) -> str | None:
+            if val is None:
+                return None
+            cleaned = str(val).strip()
+            return cleaned if cleaned else None
+
+        for row in data_list:
+            if len(row) < 6:
+                continue
+            row_type = _opt_str(row[4])
+            if row_type != target_type:
+                continue
+            sym = _opt_str(row[0])
+            if not sym:
+                continue
+            sym = sym.lower()
+            symbols.append(sym)
+            names.append(_opt_str(row[1]))
+            exchanges.append((sym.split(".", 1)[0].strip().upper() or None) if "." in sym else None)
+            list_dates.append(_opt_str(row[2]))
+            delist_dates.append(_opt_str(row[3]))
+            statuses.append(_opt_str(row[5]))
+            types.append(row_type)
+
+        if not symbols:
+            return pl.DataFrame(schema=_EMPTY_BASIC_SCHEMA)
+
+        return pl.DataFrame(
+            {
+                "symbol": symbols,
+                "name": names,
+                "exchange": exchanges,
+                "list_date": list_dates,
+                "delist_date": delist_dates,
+                "status": statuses,
+                "type": types,
+            },
+            schema=_EMPTY_BASIC_SCHEMA,
+        ).sort("symbol")
 
     def _fetch_kline(self, table_id: str, symbol: str, start_date: str, end_date: str, **kwargs) -> pl.DataFrame:
         """

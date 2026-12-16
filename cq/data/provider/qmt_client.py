@@ -306,6 +306,22 @@ def _tick_time_ms(tick: Dict[str, Any]) -> int:
     return extract_tick_time_ms(tick) or 0
 
 
+def _parse_instrument_detail_payload(resp: Dict[str, Any], symbol: str) -> Optional[Dict[str, Any]]:
+    """校验并提取 GET /v1/quote/instruments/{symbol} 的 detail 字典（缺失 detail 键抛错，显式为 None 表示无合约）。"""
+    if "detail" not in resp:
+        raise QmtGatewayError(
+            f"QMT gateway instrument detail payload for '{symbol}' missing 'detail' key"
+        )
+    detail = resp["detail"]
+    if detail is None:
+        return None
+    if not isinstance(detail, dict):
+        raise QmtGatewayError(
+            f"Invalid instrument detail payload for '{symbol}': {type(detail).__name__}"
+        )
+    return detail
+
+
 def _parse_divid_factors_payload(resp: Dict[str, Any], symbol: str) -> Any:
     """校验并返回 GET /v1/quote/instruments/{symbol}/divid-factors 中的 factors 载荷。"""
     if "factors" not in resp:
@@ -706,6 +722,15 @@ class QmtRestClient:
         resp = self._request("GET", "/v1/quote/trading-dates", params=params)
         return _parse_trading_dates_payload(resp)
 
+    def get_instrument_detail(self, symbol: str) -> Optional[Dict[str, Any]]:
+        """获取单标的合约静态/缓变基础详情（GET /v1/quote/instruments/{symbol}）。"""
+        cleaned = str(symbol or "").strip()
+        if not cleaned:
+            raise ValueError("symbol must be a non-empty string.")
+        encoded = quote(cleaned, safe="")
+        resp = self._request("GET", f"/v1/quote/instruments/{encoded}")
+        return _parse_instrument_detail_payload(resp, cleaned)
+
     def get_divid_factors(self, symbol: str, *, date: str = "") -> Dict[str, Any]:
         """获取单标的全历史除权除息原始因子字典（GET /v1/quote/instruments/{symbol}/divid-factors）。"""
         cleaned = str(symbol or "").strip()
@@ -872,6 +897,15 @@ class AsyncQmtRestClient:
             json_body=payload,
             timeout=timeout,
         )
+
+    async def get_instrument_detail(self, symbol: str) -> Optional[Dict[str, Any]]:
+        """异步获取单标的合约静态/缓变基础详情（GET /v1/quote/instruments/{symbol}）。"""
+        cleaned = str(symbol or "").strip()
+        if not cleaned:
+            raise ValueError("symbol must be a non-empty string.")
+        encoded = quote(cleaned, safe="")
+        resp = await self._request("GET", f"/v1/quote/instruments/{encoded}")
+        return _parse_instrument_detail_payload(resp, cleaned)
 
     async def get_divid_factors(self, symbol: str, *, date: str = "") -> Dict[str, Any]:
         """异步获取单标的全历史除权除息原始因子字典。"""

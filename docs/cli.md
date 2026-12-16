@@ -31,8 +31,8 @@ cqdata sync [OPTIONS]
 
 | 参数 | 短选项 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `--tables` | `-t` | `str` | **必填** | 需要同步的表 ID，多表用逗号分隔（如 `ashare.kline.1d.raw.baostock`） |
-| `--formats` | `-f` | `str` | `"parquet,csv"` | 落地存储格式，逗号分隔（`parquet`、`csv` 或 `parquet,csv`） |
+| `--tables` | `-t` | `str` | `None` | 需要同步的表 ID，多表用逗号分隔（如 `ashare.kline.1d.raw.baostock`）；未指定时按配置文件 `offline.sync` 预设执行 |
+| `--formats` | `-f` | `str` | `"parquet"` | 落地存储格式，逗号分隔（`parquet`、`csv` 或 `parquet,csv`） |
 | `--start` | `-s` | `str` | `None` | 起始日期（`YYYY-MM-DD`） |
 | `--end` | `-e` | `str` | `None` | 结束日期（`YYYY-MM-DD`） |
 | `--force` | - | `bool` | `False` | 是否强制全量覆盖刷新水位线 |
@@ -42,11 +42,14 @@ cqdata sync [OPTIONS]
 | `--config` | `-c` | `str` | `None` | 加载指定统一 YAML 配置文件路径（未指定时读环境变量 `CQDATA_CONFIG`） |
 
 ```bash
-# 增量同步 Baostock A 股日线（仅输出 Parquet）
-cqdata sync -c config/cqdata.yaml -t ashare.kline.1d.raw.baostock -f parquet
+# 按配置文件 offline.sync 预设一键批量同步（不传 -t）
+cqdata sync -c config/cqdata.yaml
+
+# 增量同步 Baostock A 股日线（默认仅输出 Parquet）
+cqdata sync -c config/cqdata.yaml -t ashare.kline.1d.raw.baostock
 
 # 同步多张表并限制 10 只标的快速验证
-cqdata sync -c config/cqdata.yaml -t "ashare.kline.1d.raw.baostock,ashare.adj_factor.baostock" -f parquet --limit 10
+cqdata sync -c config/cqdata.yaml -t "ashare.kline.1d.raw.baostock,ashare.adj_factor.baostock" --limit 10
 ```
 
 ---

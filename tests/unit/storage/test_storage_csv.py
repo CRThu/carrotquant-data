@@ -469,3 +469,28 @@ def test_csv_write_series_with_schema_cast(temp_data_dir):
     assert read_df["low"].dtype == pl.Float64
     assert read_df["close"].dtype == pl.Float64
     assert read_df["symbol"].dtype == pl.String
+
+
+def test_csv_fields_dedup_by_sort_keys(temp_data_dir):
+    """验证平铺 fields 表在 CSV append 写入时按 sort_keys 去重，股票改名后不产生同 symbol 冲突行。"""
+    storage = CSVStorage(str(temp_data_dir), category="fields", format_suffix=True)
+    table_id = "ashare.basic.qmt"
+
+    df1 = pl.DataFrame({
+        "symbol": ["sh.600000", "sz.000001"],
+        "name": ["浦发银行", "平安银行"],
+    })
+    storage.write_event(table_id, df1, sort_keys=["symbol"])
+    _stamp_metadata(storage, table_id, df1)
+
+    df2 = pl.DataFrame({
+        "symbol": ["sh.600000"],
+        "name": ["*ST浦发"],
+    })
+    storage.write_event(table_id, df2, sort_keys=["symbol"])
+
+    res = storage.read_event(table_id)
+    assert res.to_dicts() == [
+        {"symbol": "sh.600000", "name": "*ST浦发"},
+        {"symbol": "sz.000001", "name": "平安银行"},
+    ]

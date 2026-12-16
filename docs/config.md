@@ -60,6 +60,31 @@ offline:
   storage:
     dir: "data/offline"
 
+  # 声明式离线批量同步预设（运行 `cqdata sync -c cqdata.yaml` 不传 -t 时按顺序执行；完整 37 表见 schema.md）
+  # sync:
+  #   - table: "ashare.kline.1d.raw.qmt"
+  #     formats: ["parquet"]
+  #     partition: "year"       # 可选: year / month / auto
+  #     batch_size: 100         # 可选: 批处理大小
+  #     enabled: true
+  #   - table: "aindex.kline.1d.raw.qmt"
+  #     enabled: true
+  #   - table: "ashare.kline.1m.raw.qmt"
+  #     partition: "month"
+  #     enabled: true
+  #   - table: "ashare.adj_factor.qmt"
+  #     enabled: true
+  #   - table: "ashare.xdxr.qmt"
+  #     enabled: true
+  #   - table: "ashare.basic.qmt"
+  #     enabled: true
+  #   - table: "aindex.basic.qmt"
+  #     enabled: true
+  #   - table: "ashare.sector.qmt"
+  #     enabled: true
+  #   - table: "ashare.basic.baostock"
+  #     enabled: false
+
   # 数据源驱动专有参数 (透传至各 Provider)
   # providers:
   #   baostock:
@@ -106,6 +131,7 @@ living:
 | `logs.max_message_chars` | `int` | `8192` | 内存广播与接口单条日志最大字符数；`0` 表示不截断 |
 | `logs.buffered` | `bool` | `true` | 后台写盘是否启用 Queue-Drain 合批刷盘（`false` 时严格逐条 `flush`） |
 | `offline.storage.dir` | `string` | `"data/offline"` | 离线主数据根目录（唯一可读写目录，对应 `settings.config.storage.dir`） |
+| `offline.sync` | `list[object]` | `[]` | 声明式离线同步任务预设列表（项含 `table`、`formats` 默认 `["parquet"]`、`partition`、`batch_size`、`enabled` 默认 `true`）；运行 `cqdata sync` 不传 `-t` 时自动按顺序执行所有已启用项 |
 | `providers` / `offline.providers` / `living.providers` | `dict` | `{}` | 各数据源驱动 KV 参数字典；顶层 `providers` 自动按源名二级合并继承给 `offline` 与 `living`（通过 `settings.get_provider_config(source)` / `living_cfg.get_provider_config(source)` 读取） |
 | `offline.plugins` | `list[string]` | `[]` | 启动/配置刷新时自动导入的外部 Provider 模块名或 `.py` 文件路径 |
 | `offline.mounts` | `list[string]` | `[]` | 额外**只读**挂载的数据根目录列表；表发现时主库优先，跨目录重复表记录警告并选用首个有效目录 |

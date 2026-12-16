@@ -250,3 +250,110 @@ def test_metadata_multiple_formats_consistency(temp_data_dir):
                 "CSV 和 Parquet 的 total_bars 应该一致"
             assert csv_stats["symbol_count"] == parquet_stats["symbol_count"], \
                 "CSV 和 Parquet 的 symbol 列表应该一致"
+
+
+def test_sync_fields_full_overwrite_and_limit_append(temp_data_dir):
+    """验证 fields 表全量同步（Parquet 与 CSV）默认走原子 overwrite 清理已移除标的，带 symbol_limit 时走 append 保留全量。"""
+    table_id = "ashare.basic.mock"
+
+    class _FieldsProvider:
+        _REGISTERED_SOURCE = "mock"
+
+        def __init__(self, rows_by_sym: dict[str, dict], *, fail_on: str | None = None):
+            self._rows = rows_by_sym
+            self._fail_on = fail_on
+
+        def get_table_category(self, _tid: str) -> str:
+            return "fields"
+
+        def get_sort_keys(self, _tid: str) -> list[str]:
+            return ["symbol"]
+
+        def get_table_timezone(self, _tid: str) -> str:
+            return "Asia/Shanghai"
+
+        def get_all_symbols(self, _tid: str) -> list[str]:
+            return sorted(self._rows.keys())
+
+        def fetch(self, _tid: str, symbol: str, *_args, **_kwargs) -> pl.DataFrame:
+            if self._fail_on == symbol:
+                raise RuntimeError(f"mock fetch error on {symbol}")
+            return pl.DataFrame([self._rows[symbol]])
+
+    with patch("cq.data.config.settings.settings.config.storage.dir", str(temp_data_dir)):
+        from cq.data.storage.storage_factory import StorageFactory
+
+        sync_mgr = SyncManager()
+        pq_storage = StorageFactory.get_storage("parquet", str(temp_data_dir), category="fields")
+        csv_storage = StorageFactory.get_storage("csv", str(temp_data_dir), category="fields")
+
+        # 1. 首次全量双格式多批次同步（batch_size=1）2 只标的
+        p1 = _FieldsProvider({
+            "sh.600000": {"symbol": "sh.600000", "name": "浦发银行"},
+            "sz.000001": {"symbol": "sz.000001", "name": "平安银行"},
+        })
+        with patch.object(sync_mgr.provider_mgr, "get_provider", return_value=p1):
+            sync_mgr.sync(table_id, ["parquet", "csv"], batch_size=1)
+
+        expected_1 = [
+            {"symbol": "sh.600000", "name": "浦发银行"},
+            {"symbol": "sz.000001", "name": "平安银行"},
+        ]
+        assert pq_storage.read_event(table_id).to_dicts() == expected_1
+        assert csv_storage.read_event(table_id).to_dicts() == expected_1
+
+        # 2. 中途失败保护：第 2 批报错时，Parquet 与 CSV 的既有全量文件均保持完好无损
+        p_fail = _FieldsProvider(
+            {
+                "sh.600000": {"symbol": "sh.600000", "name": "不应落盘"},
+                "sz.000001": {"symbol": "sz.000001", "name": "触发失败"},
+            },
+            fail_on="sz.000001",
+        )
+        with patch.object(sync_mgr.provider_mgr, "get_provider", return_value=p_fail):
+            with pytest.raises(RuntimeError, match="mock fetch error"):
+                sync_mgr.sync(table_id, ["parquet", "csv"], batch_size=1)
+
+        assert pq_storage.read_event(table_id).to_dicts() == expected_1
+        assert csv_storage.read_event(table_id).to_dicts() == expected_1
+
+        # 3. 二次全量同步（不传 force_refresh）：移除 sz.000001、更新 sh.600000，双格式均应自动 overwrite 清理旧标的
+        p2 = _FieldsProvider({
+            "sh.600000": {"symbol": "sh.600000", "name": "浦发银行_新"},
+        })
+        with patch.object(sync_mgr.provider_mgr, "get_provider", return_value=p2):
+            sync_mgr.sync(table_id, ["parquet", "csv"], batch_size=1)
+
+        expected_2 = [{"symbol": "sh.600000", "name": "浦发银行_新"}]
+        assert pq_storage.read_event(table_id).to_dicts() == expected_2
+        assert csv_storage.read_event(table_id).to_dicts() == expected_2
+
+        # 4. 带 symbol_limit=1 同步：应走 append 保留已有标的，不清空全量表
+        p3 = _FieldsProvider({
+            "bj.920000": {"symbol": "bj.920000", "name": "安徽凤凰"},
+            "sh.600000": {"symbol": "sh.600000", "name": "浦发银行_未触发"},
+        })
+        with patch.object(sync_mgr.provider_mgr, "get_provider", return_value=p3):
+            sync_mgr.sync(table_id, ["parquet", "csv"], symbol_limit=1)
+
+        expected_3 = [
+            {"symbol": "bj.920000", "name": "安徽凤凰"},
+            {"symbol": "sh.600000", "name": "浦发银行_新"},
+        ]
+        assert pq_storage.read_event(table_id).to_dicts() == expected_3
+        assert csv_storage.read_event(table_id).to_dicts() == expected_3
+
+        # 5. 带 symbol_limit=1 更新已有标的名称：append 模式下应按 symbol 去重覆盖，无重复行
+        p4 = _FieldsProvider({
+            "bj.920000": {"symbol": "bj.920000", "name": "安徽凤凰_改名"},
+            "sh.600000": {"symbol": "sh.600000", "name": "浦发银行_未触发"},
+        })
+        with patch.object(sync_mgr.provider_mgr, "get_provider", return_value=p4):
+            sync_mgr.sync(table_id, ["parquet", "csv"], symbol_limit=1)
+
+        expected_4 = [
+            {"symbol": "bj.920000", "name": "安徽凤凰_改名"},
+            {"symbol": "sh.600000", "name": "浦发银行_新"},
+        ]
+        assert pq_storage.read_event(table_id).to_dicts() == expected_4
+        assert csv_storage.read_event(table_id).to_dicts() == expected_4

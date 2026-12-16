@@ -166,11 +166,16 @@ class CSVStorage(StorageManager):
                 # 平铺模式：无 Hive 分区，文件路径为 {table_dir}/data.csv
                 path = self._get_flat_event_path(table_id)
                 
+                dedup_subset = (
+                    [k for k in sort_keys if k in df.columns] or None
+                    if (self.category == "fields" and sort_keys)
+                    else None
+                )
                 if mode == "append" and path.exists():
                     old_df = self._read_with_schema(table_id, path, schema_override=df.schema)
-                    merged_df = DataMerger.merge(old_df, df, subset=None)
+                    merged_df = DataMerger.merge(old_df, df, subset=dedup_subset)
                 else:
-                    merged_df = df
+                    merged_df = df.unique(subset=dedup_subset, keep="last", maintain_order=True) if dedup_subset else df
                 
                 final_df = DataMerger.sort(merged_df, keys=sort_keys)
                 

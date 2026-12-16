@@ -286,4 +286,127 @@ class TestThreadSafety:
             assert syms == ["sh.600000", "sz.000001"]
 
 
+class TestBaostockBasicTables:
+    """测试 Baostock 标的基础信息表 (ashare.basic.baostock / aindex.basic.baostock)。"""
+
+    def test_basic_tables_registration_and_discovery(self, provider):
+        from cq.data.provider.provider_manager import ProviderManager
+
+        specs = {s.table_id: s for s in ProviderManager.list_table_specs(source="baostock")}
+        assert specs["ashare.basic.baostock"].category == "fields"
+        assert specs["ashare.basic.baostock"].sort_keys == ("symbol",)
+        assert specs["aindex.basic.baostock"].category == "fields"
+        assert specs["aindex.basic.baostock"].sort_keys == ("symbol",)
+
+        assert provider.get_all_symbols("ashare.basic.baostock") == ["_ALL_"]
+        assert provider.get_all_symbols("aindex.basic.baostock") == ["_ALL_"]
+
+    def test_fetch_basic_ashare_and_aindex(self, provider, mock_baostock):
+        raw_rows = [
+            ["sh.600000", "浦发银行", "1999-11-10", "", "1", "1"],
+            ["sz.000003", "PT金田A", "1991-07-03", "2002-06-14", "1", "0"],
+            ["sh.000001", "上证综合指数", "1991-07-15", "", "2", "1"],
+            ["sh.510300", "沪深300ETF", "2012-05-28", "", "5", "1"],
+        ]
+
+        def _make_rs(*args, **kwargs):
+            rs = MagicMock()
+            rs.error_code = "0"
+            rs.error_msg = ""
+            code_filter = kwargs.get("code")
+            filtered = [r for r in raw_rows if not code_filter or r[0] == code_filter]
+            rs.next.side_effect = [True] * len(filtered) + [False]
+            rs.get_row_data.side_effect = list(filtered)
+            return rs
+
+        mock_baostock.query_stock_basic.side_effect = _make_rs
+
+        stock_df = provider.fetch("ashare.basic.baostock", "_ALL_", None, None)
+        assert stock_df.to_dicts() == [
+            {
+                "symbol": "sh.600000",
+                "name": "浦发银行",
+                "exchange": "SH",
+                "list_date": "1999-11-10",
+                "delist_date": None,
+                "status": "1",
+                "type": "1",
+            },
+            {
+                "symbol": "sz.000003",
+                "name": "PT金田A",
+                "exchange": "SZ",
+                "list_date": "1991-07-03",
+                "delist_date": "2002-06-14",
+                "status": "0",
+                "type": "1",
+            },
+        ]
+
+        idx_df = provider.fetch("aindex.basic.baostock", "_ALL_", None, None)
+        assert idx_df.to_dicts() == [
+            {
+                "symbol": "sh.000001",
+                "name": "上证综合指数",
+                "exchange": "SH",
+                "list_date": "1991-07-15",
+                "delist_date": None,
+                "status": "1",
+                "type": "2",
+            }
+        ]
+
+        single_df = provider.fetch("ashare.basic.baostock", "sh.600000", None, None)
+        assert single_df.height == 1
+        assert single_df["symbol"].to_list() == ["sh.600000"]
+
+    def test_fetch_basic_edge_cases_and_error(self, provider, mock_baostock):
+        """验证空结果、短行、None 字段（不转为 'None'）、带空白 type 与 API 报错传播。"""
+        from cq.data.provider.baostock_provider import BaostockCallError
+
+        # 1. 空结果返回带 7 列 Schema 的空 DataFrame
+        empty_rs = MagicMock()
+        empty_rs.error_code = "0"
+        empty_rs.error_msg = ""
+        empty_rs.next.return_value = False
+        mock_baostock.query_stock_basic.return_value = empty_rs
+        empty_df = provider.fetch("ashare.basic.baostock", "_ALL_", None, None)
+        assert empty_df.is_empty()
+        assert empty_df.columns == ["symbol", "name", "exchange", "list_date", "delist_date", "status", "type"]
+
+        # 2. 短行、空 code、None 字段与带空白的 type
+        messy_rows = [
+            ["short_row"],
+            ["", "空代码", "2020-01-01", "", "1", "1"],
+            ["SH.600000", None, None, None, " 1 ", None],
+        ]
+        messy_rs = MagicMock()
+        messy_rs.error_code = "0"
+        messy_rs.error_msg = ""
+        messy_rs.next.side_effect = [True] * len(messy_rows) + [False]
+        messy_rs.get_row_data.side_effect = messy_rows
+        mock_baostock.query_stock_basic.return_value = messy_rs
+
+        df = provider.fetch("ashare.basic.baostock", "_ALL_", None, None)
+        assert df.to_dicts() == [
+            {
+                "symbol": "sh.600000",
+                "name": None,
+                "exchange": "SH",
+                "list_date": None,
+                "delist_date": None,
+                "status": None,
+                "type": "1",
+            }
+        ]
+
+        # 3. API 持续失败抛出 BaostockCallError
+        fail_rs = MagicMock()
+        fail_rs.error_code = "-1"
+        fail_rs.error_msg = "query error"
+        mock_baostock.query_stock_basic.return_value = fail_rs
+        with pytest.raises(BaostockCallError, match="Baostock API Error"):
+            provider.fetch("ashare.basic.baostock", "_ALL_", None, None)
+
+
 
