@@ -7,7 +7,7 @@
 ## 1. 项目定位与技术栈
 
 - **定位**：本地金融数据增量同步与实时行情服务引擎，采用 **EOD 离线批量同步** + **Living 实时多模态守护进程** 双轮架构。
-- **后端**：Python >= 3.12, Polars, Baostock, curl_cffi, tdxpy, FastAPI, Typer, Loguru, PyYAML, tenacity, pydantic v2, pytest-xdist
+- **后端**：Python >= 3.12, Polars, Baostock, curl_cffi, tdxpy, FastAPI, Typer, PyYAML, tenacity, pydantic v2, pytest-xdist（日志为自研标准库子系统 `cq.data.logger`）
 - **前端**：Bun, React 19, Vite 8, TypeScript, Tailwind CSS v4, TradingView Lightweight Charts 4.2
 
 ---
@@ -38,7 +38,7 @@ carrotquant-data/
 │   │   ├── runtime.py                # LivingRuntime / StreamRunner 异步调度协调器
 │   │   └── server.py                 # LivingWSServer 纯 WebSocket 网关 + Token 握手鉴权
 │   ├── logger/                       # 统一日志子系统 (get_logger, LogManager, Queue-Drain, LogBroadcaster, archive/)
-│   ├── provider/                     # 离线数据源驱动 (Baostock, EastMoney, TDX, StockDB, QMT, DataCleaner, ProviderManager)
+│   ├── provider/                     # 离线数据源驱动 (Baostock, EastMoney, TDX, StockDB, QMT, Yahoo, FRED, DataCleaner, ProviderManager)
 │   ├── service/                      # 离线业务层 (SyncManager, SyncRunner, TableWriteLock, OfflineContext, query, DataReader, MetadataReader, DataWriter, DataAdjuster, TaskPlanner, MetadataManager)
 │   ├── storage/                      # 持久化层 (ParquetStorage, CSVStorage, StorageFactory, DataMerger, resolver.py, metadata.py)
 │   └── utils/                        # 工具 (time_utils.py, memory.py)
@@ -54,7 +54,7 @@ carrotquant-data/
 
 ### 3.1 统一配置与日志契约
 - **单配置文件 + 单环境变量**：`offline` 与 `living` 共用统一 YAML（如 `cqdata.yaml`），环境变量统一为 `CQDATA_CONFIG`（严禁重新引入分立环境变量或隐式查找 `config/*.yaml` 回退）。
-- **单一配置聚合根 (`AppConfig`)**：`cq/data/config/app.py:AppConfig` 作为唯一强类型根模型，顶层 `root`/`logs`/`proxy`/`mounts`/`providers` 单点定义，由 `AppConfig.apply_root()` 统一下发至 `offline` 与 `living` 子段（零子段重复拷贝与多份同步）。
+- **单一配置聚合根 (`AppConfig`)**：`cq/data/config/app.py:AppConfig` 作为唯一强类型根模型，顶层 `root`/`logs`/`proxy`/`mounts`/`providers` 单点定义，由 `AppConfig.apply_root()` 统一下发至 `offline` 与 `living` 子段（零子段重复拷贝与多份同步；所有固定结构配置模型启用 `extra="forbid"`，旧子段或未知键立即 Fail-Fast）。
 - **延迟日志文件创建**：`_LazyRotatingFileHandler` 延迟至首条日志写入时才建目录与文件；`Settings.__init__()` 与 `configure()` 不在 `import` 期急切创建日志文件，仅在 CLI/Server/Living 入口及 FastAPI `lifespan` 显式调用 `configure_logging()` 初始化。
 
 ### 3.2 离线四阶段同步流水线 & 存储不变量

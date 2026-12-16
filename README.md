@@ -9,7 +9,7 @@
 
 ## ✨ 核心特性
 
-- **多源离线同步**：支持国金大 QMT (`qmt-gateway`)、Baostock、东方财富、通达信（在线/本地 `vipdoc`）、StockDB，基于水位线增量同步与断点续接。
+- **多源离线同步**：支持国金大 QMT (`qmt-gateway`)、Baostock、东方财富、通达信（在线/本地 `vipdoc`）、Yahoo Finance、FRED、StockDB，基于水位线增量同步与断点续接。
 - **Living 实时多模态**：支持盘中高频快照采集、交易日历/时段门控、主备源顺位熔断切换、`.staging` 微批暂存与盘后原子归档，以及纯 WebSocket 广播（`ws://127.0.0.1:8765/ws`）。
 - **高性能列式存储**：Parquet（月度/年度 Hive 分区）与 CSV 双格式持久化，Polars 惰性扫描与动态后复权折算。
 - **统一配置体系**：单一 `cqdata.yaml`（`CQDATA_CONFIG`）统筹 `offline` 与 `living`，支持 `.env` 与 `${VAR:-default}` 插值。
@@ -34,7 +34,7 @@ flowchart TB
     end
 
     subgraph Driver["数据源驱动层"]
-        PROV["离线源: QMT · Baostock · 东方财富 · 通达信 TDX · StockDB<br/>实时源: QMT (WS/REST) · 新浪 · 腾讯 · 华尔街见闻 · 雪球 · 东财"]
+        PROV["离线源: QMT · Baostock · 东方财富 · 通达信 TDX · Yahoo · FRED · StockDB<br/>实时源: QMT (WS/REST) · 新浪 · 腾讯 · 华尔街见闻 · 雪球 · 东财"]
     end
 
     subgraph Store["持久化层"]
@@ -57,13 +57,15 @@ flowchart TB
 | **Baostock** | 离线 | A 股日线/5 分钟线（不复权/后复权）、指数日线、复权因子、标的基础信息 | 日线稳定可靠，基础表含退市股 |
 | **通达信 (TDX)** | 离线 | A 股/指数 `1d` / `5m` / `1m` K 线 | 支持在线与本地 `vipdoc` 物理文件 |
 | **东方财富** | 离线 + 实时 | 概念/行业板块、龙虎榜、机构统计、盘中/盘后补全 | 内置源级限流保护 |
+| **Yahoo Finance** | 离线 | 美股指数 (`usindex`) `1d` / `1h` / `5m` 行情 | 支持全局 `proxy` 开关与自动限流 |
+| **FRED** | 离线 | 美债利率等宏观序列 (`macro.rates.1d.fred`) | 无需 API Key，支持全局 `proxy` 开关 |
 | **新浪 / 腾讯 / 华尔街见闻 / 雪球** | 实时 (`living`) | A 股个股与指数盘中连续快照 (`ashare.snapshot` / `aindex.snapshot`) | 多源顺位容错与断路器恢复 |
 | **StockDB (`free-stockdb`)** ⚠️ | 离线 | A 股/ETF 日线、1 分钟线、复权因子、概念/行业 | 仅作兼容保留 |
 
 > [!WARNING]
 > **StockDB 稳定性提示**：实测 StockDB (`free-stockdb`) 0.3.5 版本存在静默截断、TCP 通信丢包、半包粘包等底层数据异常及静默漏数据错误，**不推荐使用**。日线行情推荐首选 **Baostock** 或 **通达信 (TDX)**；高频 1m/5m 行情推荐首选 **通达信 (TDX)**（支持读取本地 `vipdoc` 物理文件，稳定可靠无网络损耗）。
 
-完整 37 张内置表索引与字段字典请参阅 [Schema 与数据结构](docs/schema.md)。
+完整 41 张内置表索引与字段字典请参阅 [Schema 与数据结构](docs/schema.md)。
 
 ---
 
@@ -87,7 +89,7 @@ pip install carrotquant-data
 ### 2. 从 Git Tag 安装（生产版本锁定）
 
 ```bash
-uv tool install "git+https://github.com/CRThu/carrotquant-data.git@v1.8.0"
+uv tool install "git+https://github.com/CRThu/carrotquant-data.git@v2.0.0"
 ```
 
 ### 3. 源码克隆与本地开发
@@ -109,14 +111,16 @@ uv sync
 ```yaml
 root: "."
 
+logs:
+  dir: "logs"
+  level: "INFO"
+
+mounts:
+  - "data/living"
+
 offline:
   storage:
     dir: "data/offline"
-  mounts:
-    - "data/living"
-  log:
-    dir: "logs/offline"
-    level: "INFO"
 
 living:
   server:
@@ -124,9 +128,6 @@ living:
   storage:
     enabled: true
     dir: "data/living"
-  log:
-    dir: "logs/living"
-    level: "INFO"
 ```
 
 ### 2. Python SDK (`import cq.data`)
