@@ -2,12 +2,13 @@
 cq/data/config/settings.py
 
 全局配置管理模块。
-统一由 CQDATA_CONFIG / load_from_file / configure 加载统一 YAML 配置，
-平级暴露 GlobalConfig 共享设施、OfflineConfig（settings.offline）与 LivingConfig（settings.living）。
+由 CQDATA_CONFIG / load_from_file / configure 单一入口加载统一 YAML，
+内部仅维护唯一一份 AppConfig（SSOT），对外提供顶层共享设施与 offline / living 子段视图。
 """
 
 from __future__ import annotations
 
+import copy
 import importlib
 import importlib.util
 import os
@@ -17,14 +18,10 @@ from typing import Any, Dict, List, Optional, Sequence, Union
 
 from dotenv import load_dotenv
 
-from cq.data.config.living import LivingConfig, build_living_config_from_raw
+from cq.data.config.app import AppConfig
+from cq.data.config.living import LivingConfig
 from cq.data.config.loader import load_yaml_with_env, rebase_path
-from cq.data.config.models import (
-    GlobalConfig,
-    LogsConfig,
-    OfflineConfig,
-    ProxyConfig,
-)
+from cq.data.config.models import LogsConfig, OfflineConfig, ProxyConfig
 from cq.data.logger import configure_logging, get_logger, normalize_level_name
 
 logger = get_logger(__name__)
@@ -61,62 +58,71 @@ def _load_plugin_target(target: str) -> None:
 
 
 class Settings:
-    """全库统一配置中心（SSOT）：一次载入统一 YAML，平级提供顶层共享设施、OfflineConfig 与 LivingConfig。"""
+    """全库统一配置中心（SSOT）：内部仅持有一份 AppConfig 实例，零多份拷贝同步。"""
 
     def __init__(self) -> None:
         self._raw: Dict[str, Any] = {}
-        self._global = GlobalConfig()
-        self._offline = OfflineConfig()
-        self._living = LivingConfig()
-        self._sync_attrs_from_config()
+        self._app = AppConfig()
         self._load_initial_config()
-
-    def _sync_attrs_from_config(self) -> None:
-        """将 OfflineConfig 核心字段同步为实例属性。"""
-        self.plugins: List[str] = list(self._offline.plugins)
-
-    @staticmethod
-    def _clear_section_override(raw: Dict[str, Any], key: str) -> None:
-        """清除候选配置字典中 offline / living 子段与顶层显式覆写冲突的同名键。"""
-        for section in ("offline", "living"):
-            sec_val = raw.get(section)
-            if isinstance(sec_val, dict) and key in sec_val:
-                copied = dict(sec_val)
-                copied.pop(key, None)
-                raw[section] = copied
 
     def _commit_raw(self, next_raw: Dict[str, Any], *, load_plugins: bool = False) -> None:
         """
-        基于候选配置字典事务性构建并提交 global / offline / living 三份强类型配置。
-        任意校验失败均不污染当前实例状态。
+        基于候选配置字典事务性构建并提交唯一一份 AppConfig。
+        校验失败不污染当前实例状态。
         """
-        next_global = GlobalConfig.model_validate(next_raw)
-        next_offline = OfflineConfig.model_validate(next_raw)
-        next_living = build_living_config_from_raw(next_raw)
+        next_app = AppConfig.model_validate(next_raw)
         self._raw = next_raw
-        self._global = next_global
-        self._offline = next_offline
-        self._living = next_living
-        self._sync_attrs_from_config()
+        self._app = next_app
         if load_plugins:
-            for plugin in self._offline.plugins:
+            for plugin in self._app.offline.plugins:
                 _load_plugin_target(plugin)
 
     @property
+    def app(self) -> AppConfig:
+        """完整统一配置根对象（AppConfig）。"""
+        return self._app
+
+    @property
+    def root(self) -> str:
+        return self._app.root
+
+    @property
     def mounts(self) -> List[str]:
-        return self._global.mounts
+        return self._app.mounts
 
     @mounts.setter
     def mounts(self, value: Sequence[Union[str, Path]]) -> None:
         raw_mounts = [str(m) for m in value]
         self._raw["mounts"] = list(raw_mounts)
-        root = self._global.root
-        self._global.mounts = (
+        root = self._app.root
+        self._app.mounts = (
             [rebase_path(m, root) or m for m in raw_mounts] if root != "." else list(raw_mounts)
         )
 
+    @property
+    def plugins(self) -> List[str]:
+        return self._app.offline.plugins
+
+    @plugins.setter
+    def plugins(self, value: Sequence[str]) -> None:
+        raw_plugins = [str(p) for p in value]
+        offline_sec = dict(self._raw["offline"]) if isinstance(self._raw.get("offline"), dict) else {}
+        offline_sec["plugins"] = list(raw_plugins)
+        self._raw["offline"] = offline_sec
+        root = self._app.root
+        if root != ".":
+            rebased: List[str] = []
+            for plugin in raw_plugins:
+                if plugin.endswith(".py") or "/" in plugin or "\\" in plugin:
+                    rebased.append(rebase_path(plugin, root) or plugin)
+                else:
+                    rebased.append(plugin)
+            self._app.offline.plugins = rebased
+        else:
+            self._app.offline.plugins = list(raw_plugins)
+
     def _apply_logs_override(self, **updates: Any) -> None:
-        """同步更新 _raw['logs'] 与三方强类型 LogsConfig（按当前 root 即时重基，不扰动其他子段属性）。"""
+        """同步更新 _raw['logs'] 与唯一一份 AppConfig.logs（按当前 root 即时重基）。"""
         base_logs = (
             dict(self._raw["logs"])
             if isinstance(self._raw.get("logs"), dict)
@@ -125,16 +131,13 @@ class Settings:
         base_logs.update(updates)
         resolved = LogsConfig.model_validate(base_logs)
         self._raw["logs"] = resolved.model_dump()
-        self._clear_section_override(self._raw, "logs")
-        if self._global.root != ".":
-            resolved.dir = rebase_path(resolved.dir, self._global.root, "logs") or resolved.dir
-        self._global.logs = resolved
-        self._offline.logs = resolved.model_copy(deep=True)
-        self._living.logs = resolved.model_copy(deep=True)
+        if self._app.root != ".":
+            resolved.dir = rebase_path(resolved.dir, self._app.root, "logs") or resolved.dir
+        self._app.logs = resolved
 
     @property
     def log_dir(self) -> str:
-        return self._global.logs.dir
+        return self._app.logs.dir
 
     @log_dir.setter
     def log_dir(self, value: str) -> None:
@@ -143,7 +146,7 @@ class Settings:
 
     @property
     def log_level(self) -> str:
-        return self._global.logs.level
+        return self._app.logs.level
 
     @log_level.setter
     def log_level(self, value: str) -> None:
@@ -152,31 +155,32 @@ class Settings:
 
     @property
     def offline(self) -> OfflineConfig:
-        """当前统一配置中的 offline 段（自动继承顶层 root/logs/proxy/providers）。"""
-        return self._offline
+        """离线同步引擎配置段（AppConfig.offline）。"""
+        return self._app.offline
 
     @property
     def living(self) -> LivingConfig:
-        """当前统一配置中的 living 段（自动继承顶层 root/logs/proxy/providers）。"""
-        return self._living
+        """Living 实时服务引擎配置段（AppConfig.living）。"""
+        return self._app.living
 
     @property
     def logs(self) -> LogsConfig:
-        return self._global.logs
+        """全局统一日志配置（AppConfig.logs）。"""
+        return self._app.logs
 
     @property
     def proxy(self) -> Optional[ProxyConfig]:
-        """离线/共享默认视图代理配置（优先返回 offline.proxy，否则回退顶层 proxy；Living 视图请使用 settings.living.proxy）。"""
-        return self._offline.proxy if self._offline.proxy is not None else self._global.proxy
+        """全局统一代理配置（AppConfig.proxy）。"""
+        return self._app.proxy
 
     @property
     def providers(self) -> Dict[str, Dict[str, Any]]:
-        """离线视图数据源配置字典（Living 视图请使用 settings.living.providers）。"""
-        return self._offline.providers
+        """全局共享数据源配置字典（AppConfig.providers）。"""
+        return self._app.providers
 
     def get_provider_config(self, source: str) -> Dict[str, Any]:
-        """获取离线视图指定数据源驱动的 KV 配置副本（Living 视图请使用 settings.living.get_provider_config）。"""
-        return dict(self._offline.providers.get(source, {}))
+        """获取指定数据源驱动的 KV 配置副本。"""
+        return self._app.get_provider_config(source)
 
     def _load_initial_config(self) -> None:
         """
@@ -197,7 +201,7 @@ class Settings:
                 logger.warning(f"[Config] CQDATA_CONFIG 指向的配置文件不存在，已回退默认配置: {path}")
 
     def load_from_file(self, config_path: Union[str, Path]) -> "Settings":
-        """显式从指定统一 YAML 配置文件加载全量配置（global / offline / living）并激活外部插件。"""
+        """显式从指定统一 YAML 配置文件加载完整的 AppConfig 并激活外部插件。"""
         raw = load_yaml_with_env(config_path, load_local_dotenv=True)
         self._commit_raw(raw, load_plugins=True)
         return self
@@ -219,7 +223,7 @@ class Settings:
         next_raw = (
             load_yaml_with_env(config_path, load_local_dotenv=True)
             if config_path is not None
-            else dict(self._raw)
+            else copy.deepcopy(self._raw)
         )
         if proxy is not None:
             if isinstance(proxy, ProxyConfig):
@@ -229,7 +233,6 @@ class Settings:
             else:
                 raise TypeError(f"proxy must be ProxyConfig or dict, got {type(proxy).__name__}")
             next_raw["proxy"] = resolved_proxy.model_dump()
-            self._clear_section_override(next_raw, "proxy")
         if logs is not None:
             if isinstance(logs, LogsConfig):
                 resolved_logs = logs.model_copy(deep=True)
@@ -244,17 +247,15 @@ class Settings:
             else:
                 raise TypeError(f"logs must be LogsConfig or dict, got {type(logs).__name__}")
             next_raw["logs"] = resolved_logs.model_dump()
-            self._clear_section_override(next_raw, "logs")
         if mounts is not None:
             next_raw["mounts"] = [str(m) for m in mounts]
         if root is not None:
             next_raw["root"] = str(root).strip() or "."
-            self._clear_section_override(next_raw, "root")
 
         self._commit_raw(next_raw, load_plugins=(config_path is not None))
         if logs is not None:
             # 仅在用户显式传入 logs 参数时立即应用日志管线，保持默认 import / YAML 加载零副作用
-            configure_logging(service="offline", logs=self._global.logs)
+            configure_logging(service="offline", logs=self._app.logs)
         return self
 
 

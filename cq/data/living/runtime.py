@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import time
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Union
 from zoneinfo import ZoneInfo
 
 from cq.data.logger import get_logger
@@ -20,6 +20,7 @@ logger = get_logger(__name__)
 
 from cq.data import __version__
 from cq.data.config import settings
+from cq.data.config.app import AppConfig
 from cq.data.config.models import ProxyConfig
 from cq.data.living.cache import SnapshotCache, now_ms
 from cq.data.living.calendar.service import TradeCalendarService
@@ -558,7 +559,7 @@ class LivingRuntime:
 
     def __init__(
         self,
-        config: LivingConfig,
+        config: Union[AppConfig, LivingConfig],
         *,
         cache: Optional[SnapshotCache] = None,
         provider_factory: Optional[ProviderFactory] = None,
@@ -572,16 +573,34 @@ class LivingRuntime:
         symbols_override: Optional[Dict[str, Sequence[str]]] = None,
         storage_dir: Optional[str] = None,
         storage_enabled: Optional[bool] = None,
+        proxy_config: Optional[ProxyConfig] = None,
     ) -> None:
-        self.config = config
-        resolved_storage_enabled = config.storage.enabled if storage_enabled is None else storage_enabled
-        resolved_storage_dir = storage_dir or config.storage.dir or settings.offline.storage.dir
+        if isinstance(config, AppConfig):
+            living_cfg = config.living
+            resolved_proxy = config.proxy if proxy_config is None else proxy_config
+            fallback_storage_dir = config.offline.storage.dir
+            resolved_storage_dir = storage_dir or living_cfg.storage.dir or fallback_storage_dir
+        elif isinstance(config, LivingConfig):
+            resolved_proxy = proxy_config
+            fallback_storage_dir = settings.offline.storage.dir
+            resolved_storage_dir = storage_dir or config.storage.dir or fallback_storage_dir
+            # 独立构造 LivingConfig 未经过 AppConfig.finalize_config，需按目标存储目录解析纯文件名状态路径
+            living_cfg = config.model_copy(deep=True)
+            living_cfg._resolve_file_paths(".", fallback_storage_dir=resolved_storage_dir)
+        else:
+            raise TypeError(f"Unsupported config type for LivingRuntime: {type(config)!r}")
+
+        config = living_cfg
+        self.config = living_cfg
+        self._proxy_config = resolved_proxy
+        resolved_storage_enabled = living_cfg.storage.enabled if storage_enabled is None else storage_enabled
 
         self.context = LivingContext(
-            config,
+            living_cfg,
             cache=cache,
             storage_dir=resolved_storage_dir,
             storage_enabled=resolved_storage_enabled,
+            proxy=resolved_proxy,
         )
         self.cache = self.context.cache
 
@@ -676,7 +695,7 @@ class LivingRuntime:
                 on_status=self.context.emit_status,
                 storage=stream_storage,
                 limiters=self.context.limiters,
-                proxy_config=self.config.proxy,
+                proxy_config=self._proxy_config,
             )
             self.runners[stream.table] = runner
             self.scheduler.add_job(runner)
@@ -797,14 +816,14 @@ class LivingRuntime:
         )
 
     def _default_calendar_factory(self, cal_cfg: CalendarConfig, market: str) -> TradeCalendarService:
-        return TradeCalendarService(config=cal_cfg, market=market, proxy_config=self.config.proxy)
+        return TradeCalendarService(config=cal_cfg, market=market, proxy_config=self._proxy_config)
 
     def _default_symbol_pool_factory(self, sym_cfg: SymbolsConfig, pool_name: str) -> SymbolPoolService:
         return SymbolPoolService(
             config=sym_cfg,
             pool_name=pool_name,
             limiters=self.context.limiters,
-            proxy_config=self.config.proxy,
+            proxy_config=self._proxy_config,
         )
 
     def _get_or_create_calendar(self, name: str) -> TradeCalendarService:

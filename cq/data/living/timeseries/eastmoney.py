@@ -19,7 +19,7 @@ class EastMoneyDailyKlineSource(BaseTableSource):
     def __init__(self, config: SourceItemConfig | None = None, **kwargs) -> None:
         super().__init__(config=config, **kwargs)
         timeout = float(config.get("timeout", 5.0)) if config is not None else 5.0
-        proxy_cfg = self._context.config.proxy if self._context is not None else None
+        proxy_cfg = self._context.proxy if self._context is not None else None
         provider_cfg = ProviderConfig(
             name=self.name,
             timeout=timeout,

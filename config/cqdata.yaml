@@ -27,7 +27,7 @@ mounts:
 #   # username: ""                  # 可选代理认证用户名
 #   # password: ""                  # 可选代理认证密码
 
-# 全局共享数据源连接配置（offline 与 living 自动继承，子段可按需局部覆写）
+# 全局共享数据源连接配置（顶层单点定义，offline 与 living 共用；Living 具体源项仍支持内联覆盖单源参数）
 # providers:
 #   qmt:
 #     url: "http://127.0.0.1:18800"

@@ -9,11 +9,12 @@ Offline 显式运行时上下文 (OfflineContext)。
 from __future__ import annotations
 
 from pathlib import Path
-from typing import List, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 
 import polars as pl
 
-from cq.data.config.models import OfflineConfig, load_global_config, load_offline_config
+from cq.data.config.app import AppConfig, load_config
+from cq.data.config.models import OfflineConfig, ProxyConfig
 from cq.data.service.reader import DataReader
 from cq.data.service.writer import DataWriter
 from cq.data.service.metadata_manager import MetadataManager
@@ -22,15 +23,28 @@ from cq.data.service.sync_manager import SyncManager
 
 
 class OfflineContext:
-    """Offline 显式上下文容器（无全局单例副作用）。"""
+    """Offline 显式上下文容器（读写与存储目录隔离；sync_configured 底层 Provider 实例化当前仍经全局 ProviderManager 读取 settings）。"""
 
-    def __init__(self, config: Optional[Union[OfflineConfig, str, Path]] = None) -> None:
+    def __init__(self, config: Optional[Union[AppConfig, OfflineConfig, str, Path]] = None) -> None:
         mount_list: List[str] = []
+        self.app: Optional[AppConfig] = None
+        self.proxy: Optional[ProxyConfig] = None
+        self.providers: Dict[str, Dict[str, Any]] = {}
         if config is None:
             self.config = OfflineConfig()
         elif isinstance(config, (str, Path)):
-            self.config = load_offline_config(config)
-            mount_list = load_global_config(config).mounts
+            app_cfg = load_config(config)
+            self.app = app_cfg
+            self.config = app_cfg.offline
+            self.proxy = app_cfg.proxy
+            self.providers = {k: dict(v) for k, v in app_cfg.providers.items()}
+            mount_list = list(app_cfg.mounts)
+        elif isinstance(config, AppConfig):
+            self.app = config
+            self.config = config.offline
+            self.proxy = config.proxy
+            self.providers = {k: dict(v) for k, v in config.providers.items()}
+            mount_list = list(config.mounts)
         elif isinstance(config, OfflineConfig):
             self.config = config
         else:

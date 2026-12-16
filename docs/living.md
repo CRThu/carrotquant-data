@@ -50,16 +50,16 @@
 ```yaml
 root: "."
 
+# 统一日志配置（Offline 与 Living 共享顶层 logs）
+logs:
+  dir: "logs"
+  level: "INFO"
+
 living:
   # WebSocket 实时服务配置 (CarrotQuant Realtime Protocol v1 - Pure WS)
   server:
     ws: "ws://127.0.0.1:8765/ws"
     # token: null                   # 可选鉴权令牌 (Header Authorization: Bearer <token> 或 ?token=<token>)
-
-  # 统一日志配置 (默认继承顶层 logs)
-  logs:
-    dir: "logs"
-    level: "INFO"
 
   # 数据持久化落盘配置 (默认落盘至 data/living；设为 null 则沿用全局 offline.storage.dir)
   storage:
@@ -156,6 +156,9 @@ living:
         - name: eastmoney
           interval: 60s
       # interval: 3s
+      flush:
+        chunk: 10m
+        archive: "15:05"
 
   # 每日强时效事件表 (Events - 跨交易日自动失效清空，变更驱动 WS 广播)
   events:
@@ -232,10 +235,8 @@ living:
 
 | 字段路径 | 类型 | 缺省默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `living.root` | `string` | `"."` | 运行时基准根目录（默认继承顶层 `root`，支持 YAML `${VAR:-default}` 插值，所有相对路径均基于此目录解析）。 |
 | `living.server.ws` | `string` | `"ws://127.0.0.1:8765/ws"` | WebSocket 服务完整地址（自动解析 `host`、`port`、`ws_path`）。 |
 | `living.server.token` | `string \| null` | `null` | 可选握手鉴权令牌（支持 `Authorization: Bearer <token>` 或 `?token=<token>`）。 |
-| `living.logs` | `LogsConfig` | 继承顶层 `logs` | 统一日志落盘配置（`dir` 默认 `"logs"`，`level` 默认 `"INFO"`，支持 `console`/`file`/`max_size_mb`/`rotate_daily`/`compress`/`retention_days`）。 |
 | `living.storage.enabled` | `bool` | `true` | 是否启用实时流与定时表的 Parquet 持久化落盘。 |
 | `living.storage.dir` | `string \| null` | `null` | 数据持久化根目录（`null` 时沿用 `offline.storage.dir`；`config/cqdata.yaml` 默认显式设为 `"data/living"`）。 |
 | `living.calendars` | `dict` | `{"cn_stock": ...}` | 市场交易日历定义库（统筹交易日历与交易时段）。 |
@@ -250,7 +251,6 @@ living:
 | `symbols.<key>.update_at` | `string \| null` | `"09:15"` | 每日全量刷新时间（`HH:MM`）；超 7 天未更新视为缓存失效。 |
 | `symbols.<key>.sources` | `list` | `[]` | 标的池顺位发现数据源列表。 |
 | `living.limiters` | `dict` | `{}` | 源级共享限流策略库（按源名自动匹配或由 `limiter` 字段引用）。 |
-| `living.providers` | `dict` | 继承顶层 `providers` | 源级共享连接参数（如 `qmt` 的 `url`/`token`/`timeout`），自动注入到 `streams`/`events`/`fields`/`timeseries`/`calendars`/`symbols` 中同名的源配置（支持简写与字典展开，内联参数优先）。 |
 | `limiters.<key>.concurrency` | `int \| null` | `null` | 最大并发请求数。 |
 | `limiters.<key>.min_interval` | `float` | `0.0` | 相邻请求最小间隔（秒）。 |
 | `limiters.<key>.jitter` | `tuple[float, float]` | `(0.0, 0.0)` | 随机附加抖动区间（秒）。 |

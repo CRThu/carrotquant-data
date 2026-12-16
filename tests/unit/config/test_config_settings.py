@@ -33,13 +33,13 @@ logs:
   level: "${{TEST_LOG_LEVEL:-DEBUG}}"
 mounts:
   - "external_mount"
+providers:
+  eastmoney:
+    min_interval: 1.5
+    proxy: "${{TEST_EM_PROXY:-}}"
 offline:
   storage:
     dir: "data/offline"
-  providers:
-    eastmoney:
-      min_interval: 1.5
-      proxy: "${{TEST_EM_PROXY:-}}"
 """,
         encoding="utf-8",
     )
@@ -198,12 +198,11 @@ def test_mounts_readonly_and_provider_null_sync_guard(tmp_path, monkeypatch):
     assert df_primary["score"][0] == pytest.approx(0.12)
 
 
-def test_unified_config_shared_root_and_child_override(tmp_path, monkeypatch):
-    """验证统一 cqdata.yaml 顶层 root 由 offline 与 living 共同继承，且子段显式 root 可局部覆写。"""
-    from cq.data.config.living import load_living_config
+def test_unified_config_shared_root_and_single_app_config(tmp_path, monkeypatch):
+    """验证统一 cqdata.yaml 由单一 AppConfig 承载：顶层 root/logs/mounts/providers 为唯一事实来源。"""
+    from cq.data.config import AppConfig, load_config
 
     shared_root = tmp_path / "quant_prod"
-    living_override_root = tmp_path / "living_custom"
     unified_yaml = tmp_path / "cqdata.yaml"
     unified_yaml.write_text(
         f"""
@@ -233,37 +232,18 @@ living:
 
     monkeypatch.setenv("CQDATA_CONFIG", str(unified_yaml))
     s = Settings()
-    lc = load_living_config(unified_yaml)
+    app_cfg = load_config(unified_yaml)
 
+    assert isinstance(s.app, AppConfig)
     assert Path(s.offline.storage.dir) == shared_root / "data/offline"
     assert [Path(m) for m in s.mounts] == [shared_root / "data/offline", shared_root / "data/living"]
     assert Path(s.log_dir) == shared_root / "logs"
     assert s.log_level == "WARNING"
     assert s.logs.max_size_mb == 80
-    assert Path(lc.storage.dir) == shared_root / "data/living"
-    assert Path(lc.logs.dir) == shared_root / "logs"
-    assert lc.logs.level == "WARNING"
-
-    # 子段显式 root 优先于顶层 root
-    override_yaml = tmp_path / "cqdata_override.yaml"
-    override_yaml.write_text(
-        f"""
-root: "{shared_root.as_posix()}"
-
-offline:
-  storage:
-    dir: "data/offline"
-
-living:
-  root: "{living_override_root.as_posix()}"
-  storage:
-    dir: "data/living"
-  streams: []
-""",
-        encoding="utf-8",
-    )
-    lc_override = load_living_config(override_yaml)
-    assert Path(lc_override.storage.dir) == living_override_root / "data/living"
+    assert Path(s.living.storage.dir) == shared_root / "data/living"
+    assert Path(app_cfg.living.storage.dir) == shared_root / "data/living"
+    assert Path(app_cfg.logs.dir) == shared_root / "logs"
+    assert app_cfg.logs.level == "WARNING"
 
 
 def test_top_level_mounts_readonly_without_offline_and_dedup(tmp_path, monkeypatch):
@@ -310,13 +290,14 @@ mounts:
 
 
 def test_settings_peer_offline_and_living_symmetry(tmp_path: Path, monkeypatch) -> None:
-    """Settings 平级暴露 offline 与 living（零旧版 .config 兼容垫片），并同步顶层共享参数。"""
-    from cq.data.config import LivingConfig, OfflineConfig
+    """Settings 单一 AppConfig 承载顶层共享设施与 offline / living 子段（零旧版 .config 兼容垫片）。"""
+    from cq.data.config import AppConfig, LivingConfig, OfflineConfig
 
     monkeypatch.delenv("CQDATA_CONFIG", raising=False)
     monkeypatch.chdir(tmp_path)
 
     s = Settings()
+    assert isinstance(s.app, AppConfig)
     assert isinstance(s.offline, OfflineConfig)
     assert isinstance(s.living, LivingConfig)
     assert not hasattr(s, "config")
@@ -324,11 +305,7 @@ def test_settings_peer_offline_and_living_symmetry(tmp_path: Path, monkeypatch) 
     s.log_dir = "custom_logs"
     s.log_level = "debug"
     assert s.logs.dir == "custom_logs"
-    assert s.offline.logs.dir == "custom_logs"
-    assert s.living.logs.dir == "custom_logs"
     assert s.logs.level == "DEBUG"
-    assert s.offline.logs.level == "DEBUG"
-    assert s.living.logs.level == "DEBUG"
 
     cfg_file = tmp_path / "cqdata.yaml"
     cfg_file.write_text(
@@ -347,16 +324,14 @@ living:
         encoding="utf-8",
     )
     s.load_from_file(cfg_file)
-    assert s.offline.proxy is not None and s.offline.proxy.address == "127.0.0.1:7890"
-    assert s.living.proxy is not None and s.living.proxy.address == "127.0.0.1:7890"
+    assert s.proxy is not None and s.proxy.address == "127.0.0.1:7890"
 
     s.configure(proxy={"type": "socks5", "address": "127.0.0.1:10808"})
-    assert s.offline.proxy is not None and s.offline.proxy.address == "127.0.0.1:10808"
-    assert s.living.proxy is not None and s.living.proxy.address == "127.0.0.1:10808"
+    assert s.proxy is not None and s.proxy.address == "127.0.0.1:10808"
 
 
 def test_settings_multi_step_configure_and_setter_ssot_consistency(tmp_path: Path, monkeypatch) -> None:
-    """验证多步 configure() 与 log_dir/log_level setter 经 _raw SSOT 重建后三方状态严格一致。"""
+    """验证多步 configure() 与 log_dir/log_level/mounts setter 经单一 AppConfig 保持严格一致。"""
     monkeypatch.delenv("CQDATA_CONFIG", raising=False)
     monkeypatch.chdir(tmp_path)
 
@@ -387,38 +362,29 @@ living:
     assert Path(s.offline.storage.dir) == root_a / "data/offline"
     assert Path(s.living.storage.dir) == root_a / "data/living"
 
-    # 1. log_dir / log_level setter 后再调用 configure(proxy=...)，living.logs 不得回退
+    # 1. log_dir / log_level setter 后再调用 configure(proxy=...)，logs 不得回退
     s.log_dir = "custom_logs"
     s.log_level = "warning"
     s.configure(proxy={"type": "http", "address": "127.0.0.1:7890"})
     assert Path(s.logs.dir) == root_a / "custom_logs"
-    assert Path(s.offline.logs.dir) == root_a / "custom_logs"
-    assert Path(s.living.logs.dir) == root_a / "custom_logs"
     assert s.logs.level == "WARNING"
-    assert s.offline.logs.level == "WARNING"
-    assert s.living.logs.level == "WARNING"
 
-    # 2. 已有 root 下再调用 configure(logs=...)，三方 logs.dir 均应基于当前 root 重基
+    # 2. 已有 root 下再调用 configure(logs=...)，logs.dir 应基于当前 root 重基
     s.configure(logs={"dir": "rebased_logs", "level": "DEBUG"})
     assert Path(s.logs.dir) == root_a / "rebased_logs"
-    assert Path(s.offline.logs.dir) == root_a / "rebased_logs"
-    assert Path(s.living.logs.dir) == root_a / "rebased_logs"
 
-    # 3. 二次切换 root（root_a -> root_b），mounts / offline / living 全部对称迁移至 root_b
+    # 3. 二次切换 root（root_a -> root_b），mounts / logs / offline / living 全部对称迁移至 root_b
     s.configure(root=root_b)
     assert [Path(m) for m in s.mounts] == [root_b / "data/offline", root_b / "data/living"]
     assert Path(s.offline.storage.dir) == root_b / "data/offline"
     assert Path(s.living.storage.dir) == root_b / "data/living"
     assert Path(s.logs.dir) == root_b / "rebased_logs"
-    assert Path(s.offline.logs.dir) == root_b / "rebased_logs"
-    assert Path(s.living.logs.dir) == root_b / "rebased_logs"
 
     # 4. 直接赋值 mounts 后再调用 configure(logs=...)，mounts 不得被 _raw 旧值覆写
     s.mounts = []
     s.configure(logs={"level": "ERROR"})
     assert s.mounts == []
     assert s.logs.level == "ERROR"
-    assert s.living.logs.level == "ERROR"
 
 
 def test_settings_transactional_configure_and_setter_rebase_edge_cases(tmp_path: Path, monkeypatch) -> None:
@@ -436,8 +402,6 @@ def test_settings_transactional_configure_and_setter_rebase_edge_cases(tmp_path:
     assert Path(s1.log_dir) == Path("sub/logs")
     s1.configure(proxy={"type": "http", "address": "127.0.0.1:7890"})
     assert Path(s1.log_dir) == Path("sub/logs")
-    assert Path(s1.offline.logs.dir) == Path("sub/logs")
-    assert Path(s1.living.logs.dir) == Path("sub/logs")
 
     # 2. 无 logs 段 + 绝对 root_a 下改 log_level，切换至 root_b 时 logs.dir 必须跟着迁移
     root_a = tmp_path / "root_a"
@@ -448,16 +412,13 @@ def test_settings_transactional_configure_and_setter_rebase_edge_cases(tmp_path:
     assert Path(s2.log_dir) == root_a / "logs"
     s2.configure(root=root_b)
     assert Path(s2.log_dir) == root_b / "logs"
-    assert Path(s2.living.logs.dir) == root_b / "logs"
 
     # 3. configure(logs=LogsConfig(...)) 在非 "." root 下：相对路径重基，绝对路径保持不变
     s2.configure(logs=LogsConfig(dir="rel_logs", level="INFO", file=False))
     assert Path(s2.log_dir) == root_b / "rel_logs"
-    assert Path(s2.living.logs.dir) == root_b / "rel_logs"
     abs_log = tmp_path / "abs_logs"
     s2.configure(logs=LogsConfig(dir=str(abs_log), level="INFO", file=False))
     assert Path(s2.log_dir) == abs_log
-    assert Path(s2.living.logs.dir) == abs_log
 
     # 4. configure(config_path=..., proxy=...) 单遍校验：YAML 中 living 含 proxy: true 但缺顶层 proxy 时可被参数补齐
     for env_key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
@@ -498,7 +459,7 @@ living:
         Settings().load_from_file(proxy_yaml)
     s3 = Settings()
     s3.configure(proxy_yaml, proxy={"type": "http", "address": "127.0.0.1:7890"})
-    assert s3.living.proxy is not None and s3.living.proxy.address == "127.0.0.1:7890"
+    assert s3.proxy is not None and s3.proxy.address == "127.0.0.1:7890"
     assert len(s3.living.streams[0].sources) == 1
     assert s3.living.streams[0].sources[0].proxy is True
 
@@ -527,3 +488,15 @@ offline:
         s3.configure(proxy={"type": "socks5", "address": "127.0.0.1:10808"}, logs="bad_type")  # type: ignore[arg-type]
     assert (s3.proxy.model_dump() if s3.proxy else None) == before_proxy
     assert s3._raw == before_raw
+
+    # 7. plugins.setter 同步写回 _raw 并按当前 root 重基，后续 configure() 不丢失
+    s5 = Settings()
+    s5.configure(root=root_a)
+    s5.plugins = ["my_pkg.drv", "plugins/local_drv.py"]
+    assert s5.plugins[0] == "my_pkg.drv"
+    assert Path(s5.plugins[1]) == root_a / "plugins/local_drv.py"
+    s5.configure(proxy={"type": "http", "address": "127.0.0.1:7890"})
+    assert s5.plugins[0] == "my_pkg.drv"
+    assert Path(s5.plugins[1]) == root_a / "plugins/local_drv.py"
+    s5.configure(root=root_b)
+    assert Path(s5.plugins[1]) == root_b / "plugins/local_drv.py"

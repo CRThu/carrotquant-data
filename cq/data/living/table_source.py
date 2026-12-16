@@ -201,7 +201,7 @@ class EastMoneyScheduledBase(BaseTableSource):
             else RateLimiterRegistry.get(limiter_key)
         )
         proxy_flag = self.config.get("proxy", False) if self.config is not None else False
-        global_proxy = self._context.config.proxy if self._context is not None else None
+        global_proxy = self._context.proxy if self._context is not None else None
         async with limiter.slot():
             with em_proxy_context(proxy_flag, global_proxy):
                 cols, rows = await asyncio.to_thread(self._fetch_sync, trade_date)

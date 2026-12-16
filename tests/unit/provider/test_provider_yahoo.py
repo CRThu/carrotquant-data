@@ -289,7 +289,7 @@ def test_yahoo_session_proxy_bool_modes_and_close(monkeypatch):
     assert s1.closed is True
 
     # 2. proxy=True 且顶层未配置 proxy：无环境代理时立即报错，设置环境代理后继承
-    monkeypatch.setattr(settings._offline, "proxy", None)
+    monkeypatch.setattr(settings._app, "proxy", None)
     for k in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
         monkeypatch.delenv(k, raising=False)
     with pytest.raises(ValueError, match="HTTP_PROXY"):
@@ -303,7 +303,7 @@ def test_yahoo_session_proxy_bool_modes_and_close(monkeypatch):
 
     # 3. proxy=True 消费顶层 ProxyConfig
     monkeypatch.setattr(
-        settings._offline,
+        settings._app,
         "proxy",
         ProxyConfig(type="http", address="127.0.0.1:7890"),
     )
@@ -357,7 +357,9 @@ def test_top_level_proxy_config_and_provider_bool_switch(monkeypatch):
     with pytest.raises(ValueError, match="仅接受布尔值"):
         resolve_proxy_setting("http://127.0.0.1:7890", p_http)  # type: ignore[arg-type]
 
-    cfg = OfflineConfig.model_validate(
+    from cq.data.config.app import AppConfig
+
+    cfg = AppConfig.model_validate(
         {
             "proxy": {"type": "http", "address": "127.0.0.1:7890"},
             "providers": {"yahoo": {"proxy": True}},

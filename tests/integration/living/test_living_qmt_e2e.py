@@ -19,6 +19,7 @@ from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconne
 
 from cq.data.living.cache import SnapshotCache
 from cq.data.living.calendar.service import TradeCalendarService
+from cq.data.config.app import AppConfig
 from cq.data.config.living import (
     CalendarConfig,
     FallbackConfig,
@@ -259,26 +260,28 @@ async def test_living_qmt_ws_shared_stream_and_scheduled_tables_e2e(mock_qmt_gat
         sources=["baostock"],
         sessions=["09:30-11:30", "13:00-15:00"],
     )
-    living_cfg = LivingConfig(
+    living_cfg = AppConfig(
         providers={"qmt": {"url": base_url, "token": MOCK_TOKEN, "timeout": 5.0}},
-        calendars={"cn_stock": cal_cfg},
-        timeseries=[
-            TimeseriesConfig(
-                table="ashare.kline.1d",
-                calendar="cn_stock",
-                update_at="15:15",
-                sources=["qmt"],
-            )
-        ],
-        fields=[
-            FieldConfig(
-                table="ashare.sector",
-                calendar="cn_stock",
-                update_at="15:30",
-                sources=["qmt"],
-            )
-        ],
-    )
+        living=LivingConfig(
+            calendars={"cn_stock": cal_cfg},
+            timeseries=[
+                TimeseriesConfig(
+                    table="ashare.kline.1d",
+                    calendar="cn_stock",
+                    update_at="15:15",
+                    sources=["qmt"],
+                )
+            ],
+            fields=[
+                FieldConfig(
+                    table="ashare.sector",
+                    calendar="cn_stock",
+                    update_at="15:30",
+                    sources=["qmt"],
+                )
+            ],
+        ),
+    ).living
 
     storage_dir = tmp_path / "living_data"
     cache = SnapshotCache()
@@ -509,41 +512,43 @@ async def test_living_qmt_ws_push_full_chain_e2e(controllable_qmt_gateway, tmp_p
     _write_e2e_calendar(cal_file)
     storage_dir = tmp_path / "living_data"
 
-    cfg = LivingConfig(
+    cfg = AppConfig(
         providers={"qmt": {"url": base_url, "token": MOCK_TOKEN, "mode": "ws", "timeout": 5.0}},
-        storage=StorageConfig(enabled=True, dir=str(storage_dir)),
-        server=ServerConfig(ws="ws://127.0.0.1:0/ws"),
-        calendars={
-            "cn_stock": CalendarConfig(
-                sources=[SourceItemConfig(name="szse")],
-                sessions=["09:30-11:30", "13:00-15:00"],
-                timezone="Asia/Shanghai",
-                file=str(cal_file),
-                update_at=None,
-            )
-        },
-        streams=[
-            StreamConfig(
-                table="ashare.snapshot",
-                calendar="cn_stock",
-                # 故意设置超大 interval，验证 push 模式完全不受 interval 阻塞
-                interval="60s",
-                push_window="20ms",
-                close_delay="0s",
-                flush=FlushConfig(chunk="10m", archive="15:05"),
-                sources=[ProviderConfig(name="qmt", priority=1)],
-            ),
-            StreamConfig(
-                table="aindex.snapshot",
-                calendar="cn_stock",
-                interval="60s",
-                push_window="20ms",
-                close_delay="0s",
-                flush=FlushConfig(chunk="10m", archive="15:05"),
-                sources=[ProviderConfig(name="qmt", priority=1)],
-            ),
-        ],
-    )
+        living=LivingConfig(
+            storage=StorageConfig(enabled=True, dir=str(storage_dir)),
+            server=ServerConfig(ws="ws://127.0.0.1:0/ws"),
+            calendars={
+                "cn_stock": CalendarConfig(
+                    sources=[SourceItemConfig(name="szse")],
+                    sessions=["09:30-11:30", "13:00-15:00"],
+                    timezone="Asia/Shanghai",
+                    file=str(cal_file),
+                    update_at=None,
+                )
+            },
+            streams=[
+                StreamConfig(
+                    table="ashare.snapshot",
+                    calendar="cn_stock",
+                    # 故意设置超大 interval，验证 push 模式完全不受 interval 阻塞
+                    interval="60s",
+                    push_window="20ms",
+                    close_delay="0s",
+                    flush=FlushConfig(chunk="10m", archive="15:05"),
+                    sources=[ProviderConfig(name="qmt", priority=1)],
+                ),
+                StreamConfig(
+                    table="aindex.snapshot",
+                    calendar="cn_stock",
+                    interval="60s",
+                    push_window="20ms",
+                    close_delay="0s",
+                    flush=FlushConfig(chunk="10m", archive="15:05"),
+                    sources=[ProviderConfig(name="qmt", priority=1)],
+                ),
+            ],
+        ),
+    ).living
 
     rt = LivingRuntime(
         cfg,
@@ -691,35 +696,37 @@ async def test_living_qmt_ws_1008_failover_rebaseline_and_recovery_e2e(controlla
                 for s in (symbols or [])
             ]
 
-    cfg = LivingConfig(
+    cfg = AppConfig(
         providers={"qmt": {"url": base_url, "token": MOCK_TOKEN, "mode": "ws", "timeout": 5.0}},
-        storage=StorageConfig(enabled=False, dir=str(tmp_path)),
-        server=ServerConfig(ws="ws://127.0.0.1:0/ws"),
-        calendars={
-            "cn_stock": CalendarConfig(
-                sources=[SourceItemConfig(name="szse")],
-                sessions=["09:30-11:30", "13:00-15:00"],
-                timezone="Asia/Shanghai",
-                file=str(cal_file),
-                update_at=None,
-            )
-        },
-        streams=[
-            StreamConfig(
-                table="ashare.snapshot",
-                calendar="cn_stock",
-                interval="0.1s",
-                push_window="20ms",
-                close_delay="0s",
-                flush=FlushConfig(chunk="10m", archive="15:05"),
-                fallback=FallbackConfig(max_failures=1, health_check="0.1s"),
-                sources=[
-                    ProviderConfig(name="qmt", priority=1),
-                    ProviderConfig(name="tencent", priority=2),
-                ],
-            )
-        ],
-    )
+        living=LivingConfig(
+            storage=StorageConfig(enabled=False, dir=str(tmp_path)),
+            server=ServerConfig(ws="ws://127.0.0.1:0/ws"),
+            calendars={
+                "cn_stock": CalendarConfig(
+                    sources=[SourceItemConfig(name="szse")],
+                    sessions=["09:30-11:30", "13:00-15:00"],
+                    timezone="Asia/Shanghai",
+                    file=str(cal_file),
+                    update_at=None,
+                )
+            },
+            streams=[
+                StreamConfig(
+                    table="ashare.snapshot",
+                    calendar="cn_stock",
+                    interval="0.1s",
+                    push_window="20ms",
+                    close_delay="0s",
+                    flush=FlushConfig(chunk="10m", archive="15:05"),
+                    fallback=FallbackConfig(max_failures=1, health_check="0.1s"),
+                    sources=[
+                        ProviderConfig(name="qmt", priority=1),
+                        ProviderConfig(name="tencent", priority=2),
+                    ],
+                )
+            ],
+        ),
+    ).living
 
     def _factory(pcfg: ProviderConfig, table: str) -> BaseQuoteProvider:
         if pcfg.name == "qmt":
@@ -798,30 +805,32 @@ async def test_living_qmt_rest_poll_full_chain_e2e(controllable_qmt_gateway, tmp
     cal_file = tmp_path / "cal.json"
     _write_e2e_calendar(cal_file)
 
-    cfg = LivingConfig(
+    cfg = AppConfig(
         providers={"qmt": {"url": base_url, "token": MOCK_TOKEN, "mode": "rest", "timeout": 5.0}},
-        storage=StorageConfig(enabled=False, dir=str(tmp_path)),
-        server=ServerConfig(ws="ws://127.0.0.1:0/ws"),
-        calendars={
-            "cn_stock": CalendarConfig(
-                sources=[SourceItemConfig(name="szse")],
-                sessions=["09:30-11:30", "13:00-15:00"],
-                timezone="Asia/Shanghai",
-                file=str(cal_file),
-                update_at=None,
-            )
-        },
-        streams=[
-            StreamConfig(
-                table="ashare.snapshot",
-                calendar="cn_stock",
-                interval="0.08s",
-                close_delay="0s",
-                flush=FlushConfig(chunk="10m", archive="15:05"),
-                sources=[ProviderConfig(name="qmt", priority=1)],
-            )
-        ],
-    )
+        living=LivingConfig(
+            storage=StorageConfig(enabled=False, dir=str(tmp_path)),
+            server=ServerConfig(ws="ws://127.0.0.1:0/ws"),
+            calendars={
+                "cn_stock": CalendarConfig(
+                    sources=[SourceItemConfig(name="szse")],
+                    sessions=["09:30-11:30", "13:00-15:00"],
+                    timezone="Asia/Shanghai",
+                    file=str(cal_file),
+                    update_at=None,
+                )
+            },
+            streams=[
+                StreamConfig(
+                    table="ashare.snapshot",
+                    calendar="cn_stock",
+                    interval="0.08s",
+                    close_delay="0s",
+                    flush=FlushConfig(chunk="10m", archive="15:05"),
+                    sources=[ProviderConfig(name="qmt", priority=1)],
+                )
+            ],
+        ),
+    ).living
 
     rt = LivingRuntime(
         cfg,

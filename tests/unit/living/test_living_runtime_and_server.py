@@ -587,8 +587,9 @@ def test_cli_living_run_wiring(config_dir):
     captured: Dict[str, Any] = {}
 
     async def fake_serve(cfg, *, stream_filter=None):
-        captured["ws"] = cfg.server.ws
-        captured["token"] = cfg.server.token
+        living_cfg = cfg.living if hasattr(cfg, "living") else cfg
+        captured["ws"] = living_cfg.server.ws
+        captured["token"] = living_cfg.server.token
         captured["stream_filter"] = stream_filter
 
     with patch("cq.data.living.cli._serve_living", side_effect=fake_serve):

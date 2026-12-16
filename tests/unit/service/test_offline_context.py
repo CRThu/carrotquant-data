@@ -1,7 +1,7 @@
 """
 tests/unit/service/test_offline_context.py
 
-覆盖 resolve_config_path、load_offline_config、OfflineContext 显式依赖隔离、
+覆盖 resolve_config_path、load_config、OfflineContext 显式依赖隔离、
 以及 CLI sync 命令基于 offline.sync 预设执行与参数缺失校验分支。
 """
 
@@ -15,7 +15,8 @@ from typer.testing import CliRunner
 
 from cq.data.config import settings
 from cq.data.config.loader import resolve_config_path
-from cq.data.config.models import OfflineConfig, load_offline_config
+from cq.data.config.app import load_config
+from cq.data.config.models import OfflineConfig
 from cq.data.entrypoints.cli import app as cli_app
 from cq.data.service.context import OfflineContext
 
@@ -40,6 +41,12 @@ def test_offline_context_isolated_from_global_settings(tmp_path):
     cfg_file.write_text(
         f"""
 root: "{tmp_path.as_posix()}"
+proxy:
+  type: "http"
+  address: "127.0.0.1:7890"
+providers:
+  qmt:
+    url: "http://127.0.0.1:18800"
 mounts:
   - "living_mount"
 offline:
@@ -61,6 +68,9 @@ offline:
     ctx = OfflineContext(cfg_file)
     assert ctx.data_dir == main_dir
     assert ctx.mount_dirs == [mount_dir]
+    assert ctx.app is not None
+    assert ctx.proxy is not None and ctx.proxy.address == "127.0.0.1:7890"
+    assert ctx.providers["qmt"]["url"] == "http://127.0.0.1:18800"
     # 不污染全局 settings
     assert settings.offline.storage.dir == prev_global_dir
 
@@ -125,12 +135,12 @@ def test_offline_context_constructors_and_read_routing(tmp_path):
     assert ctx.read("custom.events.test").height == 1
 
 
-def test_load_offline_config_and_cli_sync_presets(tmp_path, monkeypatch):
+def test_load_config_and_cli_sync_presets(tmp_path, monkeypatch):
     """验证 cqdata sync 未传 --tables 时使用 offline.sync 预设，无预设时报错。"""
     runner = CliRunner()
 
     # 1. 无 --tables 且无预设时应拒绝执行
-    monkeypatch.setattr(settings, "_offline", OfflineConfig())
+    monkeypatch.setattr(settings._app, "offline", OfflineConfig())
     res_err = runner.invoke(cli_app, ["sync"])
     assert res_err.exit_code != 0
 
@@ -149,7 +159,7 @@ offline:
 """,
         encoding="utf-8",
     )
-    loaded = load_offline_config(cfg_file)
+    loaded = load_config(cfg_file).offline
     assert len(loaded.sync) == 1
 
     with patch("cq.data.entrypoints.cli.api_sync") as mock_api_sync, \

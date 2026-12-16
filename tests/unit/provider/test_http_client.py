@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 import threading
 from unittest.mock import MagicMock
 
@@ -12,7 +13,7 @@ import pytest
 from typer.testing import CliRunner
 
 from cq.data.config import settings
-from cq.data.config.loader import unwrap_config_section
+from cq.data.config.app import AppConfig
 from cq.data.config.models import ProxyConfig
 from cq.data.entrypoints.cli import app as cli_app
 from cq.data.living.calendar.sources.registry import CalendarSourceRegistry
@@ -182,7 +183,7 @@ def test_curl_http_client_real_loopback_bypasses_env_proxy(monkeypatch):
     thread.start()
 
     try:
-        monkeypatch.setattr(settings._offline, "proxy", None)
+        monkeypatch.setattr(settings._app, "proxy", None)
         # 指向不可达死端口并清空 NO_PROXY，确保 libcurl 若读环境代理必然失败
         for k in ("NO_PROXY", "no_proxy"):
             monkeypatch.delenv(k, raising=False)
@@ -266,7 +267,7 @@ def test_em_utils_client_rebuild_non_destructive_and_strict_bool(monkeypatch):
 
     # 切换顶层 proxy 并开启 proxy=True -> 原子替换新客户端，不强杀旧实例
     monkeypatch.setattr(
-        settings._offline,
+        settings._app,
         "proxy",
         ProxyConfig(type="http", address="127.0.0.1:7890"),
     )
@@ -277,7 +278,7 @@ def test_em_utils_client_rebuild_non_destructive_and_strict_bool(monkeypatch):
 
     # 动态解析函数跟随配置生效
     monkeypatch.setattr(
-        settings._offline,
+        settings._app,
         "providers",
         {"eastmoney": {"proxy": True, "min_interval": 2.5}},
     )
@@ -293,9 +294,9 @@ def test_provider_manager_rebuilds_on_global_proxy_change(monkeypatch):
     """验证仅修改顶层 settings.proxy 时，ProviderManager 缓存失效并重建携带新代理的 Provider。"""
     ProviderManager.close_all()
     try:
-        monkeypatch.setattr(settings._offline, "providers", {"yahoo": {"proxy": True}})
+        monkeypatch.setattr(settings._app, "providers", {"yahoo": {"proxy": True}})
         monkeypatch.setattr(
-            settings._offline,
+            settings._app,
             "proxy",
             ProxyConfig(type="http", address="127.0.0.1:7890"),
         )
@@ -308,7 +309,7 @@ def test_provider_manager_rebuilds_on_global_proxy_change(monkeypatch):
 
         # 仅修改顶层 proxy.address -> 缓存失效重建
         monkeypatch.setattr(
-            settings._offline,
+            settings._app,
             "proxy",
             ProxyConfig(type="socks5", address="127.0.0.1:10808"),
         )
@@ -319,16 +320,15 @@ def test_provider_manager_rebuilds_on_global_proxy_change(monkeypatch):
         ProviderManager.close_all()
 
 
-def test_living_config_inherits_proxy_and_proxy_config_strict_validation():
-    """验证 LivingConfig 继承并校验顶层 proxy，以及 ProxyConfig 对地址与凭证的严格校验。"""
+def test_app_config_proxy_and_proxy_config_strict_validation():
+    """验证 AppConfig 顶层 proxy 单点校验，以及 ProxyConfig 对地址与凭证的严格校验。"""
     raw = {
         "proxy": {"type": "http", "address": "127.0.0.1:7890"},
         "living": {"streams": []},
     }
-    unwrapped = unwrap_config_section(raw, "living")
-    living_cfg = LivingConfig.model_validate(unwrapped)
-    assert living_cfg.proxy is not None
-    assert living_cfg.proxy.to_url() == "http://127.0.0.1:7890"
+    app_cfg = AppConfig.model_validate(raw)
+    assert app_cfg.proxy is not None
+    assert app_cfg.proxy.to_url() == "http://127.0.0.1:7890"
 
     # 非法地址格式与孤立/空白 username 均应 Fail-Fast
     for bad_addr in (
@@ -367,50 +367,42 @@ def test_living_config_inherits_proxy_and_proxy_config_strict_validation():
     ipv6_cfg = ProxyConfig(type="http", address="[::1]:7890")
     assert ipv6_cfg.to_url() == "http://[::1]:7890"
 
-    # 顶层 proxy.env=true 被子段 proxy.address 覆写时自动退出 env 模式
-    merged_raw = {
-        "proxy": {"env": True},
-        "living": {"proxy": {"address": "127.0.0.1:8888"}, "streams": []},
-    }
-    merged_living = LivingConfig.model_validate(unwrap_config_section(merged_raw, "living"))
-    assert merged_living.proxy is not None
-    assert merged_living.proxy.env is False
-    assert merged_living.proxy.to_url() == "http://127.0.0.1:8888"
-
 
 @pytest.mark.asyncio
 async def test_living_proxy_three_modes_and_real_async_loopback(monkeypatch):
     """验证 living 配置期 proxy 绑定、三态 AsyncSession 装配与默认强制直连绕过系统代理。"""
-    monkeypatch.setattr(settings._offline, "proxy", None)
+    monkeypatch.setattr(settings._app, "proxy", None)
 
     def _make_raw(proxy_node: dict | None, em_proxy_flag: bool) -> dict:
         cfg: dict = {
-            "calendars": {
-                "cn": {
-                    "timezone": "Asia/Shanghai",
-                    "update_at": "08:30",
-                    "sources": ["szse"],
-                    "sessions": ["09:30-11:30"],
-                }
-            },
-            "symbols": {
-                "cn_a": {
-                    "kind": "ashare",
-                    "calendar": "cn",
-                    "update_at": "08:30",
-                    "sources": [{"name": "eastmoney", "proxy": em_proxy_flag}],
-                }
-            },
             "providers": {"eastmoney": {"proxy": em_proxy_flag}},
-            "streams": [
-                {
-                    "table": "ashare.snapshot",
-                    "calendar": "cn",
-                    "symbols": "cn_a",
-                    "flush": {"interval": "5s", "max_rows": 1000, "archive": "15:10"},
-                    "sources": ["eastmoney"],
-                }
-            ],
+            "living": {
+                "calendars": {
+                    "cn": {
+                        "timezone": "Asia/Shanghai",
+                        "update_at": "08:30",
+                        "sources": ["szse"],
+                        "sessions": ["09:30-11:30"],
+                    }
+                },
+                "symbols": {
+                    "cn_a": {
+                        "kind": "ashare",
+                        "calendar": "cn",
+                        "update_at": "08:30",
+                        "sources": [{"name": "eastmoney", "proxy": em_proxy_flag}],
+                    }
+                },
+                "streams": [
+                    {
+                        "table": "ashare.snapshot",
+                        "calendar": "cn",
+                        "symbols": "cn_a",
+                        "flush": {"chunk": "5s", "archive": "15:10"},
+                        "sources": ["eastmoney"],
+                    }
+                ],
+            },
         }
         if proxy_node is not None:
             cfg["proxy"] = proxy_node
@@ -437,14 +429,14 @@ async def test_living_proxy_three_modes_and_real_async_loopback(monkeypatch):
         monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
         monkeypatch.setenv("ALL_PROXY", "http://127.0.0.1:1")
 
-        direct_cfg = LivingConfig.model_validate(_make_raw(None, False))
+        direct_app = AppConfig.model_validate(_make_raw(None, False))
         p_direct = EastMoneyAShareProvider(
-            config=direct_cfg.streams[0].sources[0],
-            proxy_config=direct_cfg.proxy,
+            config=direct_app.living.streams[0].sources[0],
+            proxy_config=direct_app.proxy,
         )
         s_direct = EastMoneyAShareSymbolSource(
-            config=direct_cfg.symbols["cn_a"].sources[0],
-            proxy_config=direct_cfg.proxy,
+            config=direct_app.living.symbols["cn_a"].sources[0],
+            proxy_config=direct_app.proxy,
         )
         try:
             sess = await p_direct._ensure_session()
@@ -464,7 +456,7 @@ async def test_living_proxy_three_modes_and_real_async_loopback(monkeypatch):
         server.server_close()
         thread.join(timeout=2.0)
 
-    # 2. 显式 proxy: true + living.proxy(address)：不依赖离线 settings.proxy，精准注入 proxies
+    # 2. 显式 proxy: true + 顶层 proxy(address)：精准注入 proxies
     captured: list[dict] = []
 
     class DummyAsyncSession:
@@ -476,12 +468,12 @@ async def test_living_proxy_three_modes_and_real_async_loopback(monkeypatch):
 
     monkeypatch.setattr("cq.data.provider.http_client.AsyncSession", DummyAsyncSession)
 
-    addr_cfg = LivingConfig.model_validate(
+    addr_app = AppConfig.model_validate(
         _make_raw({"type": "http", "address": "127.0.0.1:7890"}, True)
     )
     p_addr = EastMoneyAShareProvider(
-        config=addr_cfg.streams[0].sources[0],
-        proxy_config=addr_cfg.proxy,
+        config=addr_app.living.streams[0].sources[0],
+        proxy_config=addr_app.proxy,
     )
     await p_addr.open()
     assert captured[-1]["proxies"] == {
@@ -495,13 +487,13 @@ async def test_living_proxy_three_modes_and_real_async_loopback(monkeypatch):
     for k in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
         monkeypatch.delenv(k, raising=False)
     with pytest.raises(ValueError, match="HTTP_PROXY"):
-        LivingConfig.model_validate(_make_raw({"env": True}, True))
+        AppConfig.model_validate(_make_raw({"env": True}, True))
 
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
-    env_cfg = LivingConfig.model_validate(_make_raw({"env": True}, True))
+    env_app = AppConfig.model_validate(_make_raw({"env": True}, True))
     p_env = EastMoneyAShareProvider(
-        config=env_cfg.streams[0].sources[0],
-        proxy_config=env_cfg.proxy,
+        config=env_app.living.streams[0].sources[0],
+        proxy_config=env_app.proxy,
     )
     await p_env.open()
     assert "proxies" not in captured[-1]
@@ -534,9 +526,9 @@ async def test_living_proxy_three_modes_and_real_async_loopback(monkeypatch):
 
     # 5. 验证 LivingRuntime 端到端工厂链（StreamRunner / TradeCalendarService / SymbolPoolService）与盘后日线源透传 proxy_config
     ts_raw = _make_raw({"type": "http", "address": "127.0.0.1:7890"}, True)
-    ts_raw["calendars"]["cn"]["sources"] = [{"name": "szse", "proxy": True}]
+    ts_raw["living"]["calendars"]["cn"]["sources"] = [{"name": "szse", "proxy": True}]
     ts_raw["providers"]["sina"] = {"proxy": True}
-    ts_raw["timeseries"] = [
+    ts_raw["living"]["timeseries"] = [
         {
             "table": "ashare.kline.1d",
             "calendar": "cn",
@@ -544,8 +536,9 @@ async def test_living_proxy_three_modes_and_real_async_loopback(monkeypatch):
             "sources": ["eastmoney", "sina"],
         }
     ]
-    ts_cfg = LivingConfig.model_validate(ts_raw)
-    rt = LivingRuntime(ts_cfg, storage_enabled=False)
+    ts_app = AppConfig.model_validate(ts_raw)
+    ts_cfg = ts_app.living
+    rt = LivingRuntime(ts_cfg, storage_enabled=False, proxy_config=ts_app.proxy)
 
     runner = rt.runners["ashare.snapshot"]
     rt_provider = runner._default_provider_factory(ts_cfg.streams[0].sources[0], "ashare.snapshot")
@@ -567,13 +560,12 @@ async def test_living_proxy_three_modes_and_real_async_loopback(monkeypatch):
     )
     assert sym_src._http.proxy_url == "http://127.0.0.1:7890"
 
-    ctx = LivingContext(ts_cfg)
+    ctx = LivingContext(ts_cfg, proxy=ts_app.proxy)
     em_daily = EastMoneyDailyKlineSource(config=ts_cfg.timeseries[0].sources[0], context=ctx)
     sina_daily = SinaDailyKlineSource(config=ts_cfg.timeseries[0].sources[1], context=ctx)
     assert em_daily._provider._http.proxy_url == "http://127.0.0.1:7890"
     assert sina_daily._provider._http.proxy_url == "http://127.0.0.1:7890"
     assert sina_daily._symbol_source._http.proxy_url == "http://127.0.0.1:7890"
-
 
     # 6. 验证 AsyncCurlClient.close() 异常路径仍清空内部 _session
     broken_client = AsyncCurlClient()
@@ -588,7 +580,7 @@ async def test_living_proxy_three_modes_and_real_async_loopback(monkeypatch):
         await broken_client.close()
     assert broken_client.session is None
 
-    # 7. 验证 EastMoneyScheduledBase 通过 em_proxy_context 透传 living.proxy 到 asyncio.to_thread
+    # 7. 验证 EastMoneyScheduledBase 通过 em_proxy_context 透传 context.proxy 到 asyncio.to_thread
     captured_em_proxies: list[str | None] = []
 
     class _DummyScheduledSource(EastMoneyScheduledBase):
@@ -596,8 +588,8 @@ async def test_living_proxy_three_modes_and_real_async_loopback(monkeypatch):
             captured_em_proxies.append(em_utils.get_em_proxy())
             return ["symbol", "val"], [{"symbol": "sh.600000", "val": 1}]
 
-    monkeypatch.setattr(settings._offline, "proxy", None)
-    monkeypatch.setattr(settings._offline, "providers", {})
+    monkeypatch.setattr(settings._app, "proxy", None)
+    monkeypatch.setattr(settings._app, "providers", {})
     sched_src = _DummyScheduledSource(
         config=ts_cfg.timeseries[0].sources[0],
         context=ctx,
@@ -610,7 +602,7 @@ async def test_living_proxy_three_modes_and_real_async_loopback(monkeypatch):
 
 
 def test_unified_settings_loads_living_and_shares_proxy_with_cli(tmp_path, monkeypatch):
-    """验证统一配置入口 Settings 同时承载 offline/living，living CLI 自动载入顶层 proxy 到 settings。"""
+    """验证统一配置入口 Settings 仅维护单一 AppConfig，living CLI 自动载入顶层 proxy 到 settings。"""
     yaml_file = tmp_path / "unified.yaml"
     yaml_file.write_text(
         """
@@ -644,8 +636,7 @@ living:
       calendar: "cn"
       symbols: "cn_a"
       flush:
-        interval: "5s"
-        max_rows: 1000
+        chunk: "5s"
         archive: "15:10"
       sources: ["eastmoney"]
 """,
@@ -653,45 +644,43 @@ living:
     )
 
     old_raw = dict(settings._raw)
-    old_global = settings._global.model_copy(deep=True)
-    old_config = settings._offline.model_copy(deep=True)
-    old_living = settings._living
+    old_app = settings._app.model_copy(deep=True)
     try:
-        # 1. Settings 一次载入，同时提供 offline / living / 顶层 proxy
+        # 1. Settings 一次载入单一 AppConfig，同时提供 offline / living / 顶层 proxy
         settings.load_from_file(yaml_file)
         assert settings.proxy is not None
         assert settings.proxy.to_url() == "http://127.0.0.1:7890"
-        assert settings.living.proxy is not None
-        assert settings.living.proxy.to_url() == "http://127.0.0.1:7890"
         assert settings.living.streams[0].sources[0].get("proxy") is True
 
         # 2. 不传 proxy_config 独立构造 living 驱动，也能对称消费统一的 settings.proxy
         p_living = EastMoneyAShareProvider(config=ProviderConfig(name="eastmoney", proxy=True))
         assert p_living._http.proxy_url == "http://127.0.0.1:7890"
 
-        # 3. configure(proxy/root/logs) 动态更新顶层配置并同步失效/刷新 settings.living
+        # 3. configure(proxy/root/logs) 动态更新顶层配置并同步重基 offline / living
         settings.configure(
             proxy={"type": "socks5", "address": "127.0.0.1:10808"},
             root=str(tmp_path),
         )
         assert settings.proxy is not None
         assert settings.proxy.to_url() == "socks5://127.0.0.1:10808"
-        assert settings.living.proxy is not None
-        assert settings.living.proxy.to_url() == "socks5://127.0.0.1:10808"
-        assert settings.living.root == str(tmp_path)
+        assert settings.root == str(tmp_path)
+        assert Path(settings.offline.storage.dir) == tmp_path / "data/offline"
+        assert settings.living.storage.dir is None
+        assert Path(settings.living.calendars["cn"].file) == tmp_path / "data/offline/trade_calendar.json"
 
-        # 4. 独立 Living YAML（无 offline 段且 storage.dir: null）也能经统一入口正常加载
-        standalone_living = tmp_path / "standalone_living.yaml"
-        standalone_living.write_text(
+        # 4. 仅含 living 段（无 offline 段且 storage.dir: null）也能经统一入口正常加载
+        living_only = tmp_path / "living_only.yaml"
+        living_only.write_text(
             """
-storage:
-  enabled: false
-  dir: null
-streams: []
+living:
+  storage:
+    enabled: false
+    dir: null
+  streams: []
 """,
             encoding="utf-8",
         )
-        settings.load_from_file(standalone_living)
+        settings.load_from_file(living_only)
         assert settings.offline.storage.dir == "data/offline"
         assert settings.living.storage.enabled is False
 
@@ -723,9 +712,7 @@ streams: []
         assert seen_proxies == ["http://127.0.0.1:7890"]
     finally:
         settings._raw = old_raw
-        settings._global = old_global
-        settings._offline = old_config
-        settings._living = old_living
+        settings._app = old_app
 
 
 def test_normalize_ymd():

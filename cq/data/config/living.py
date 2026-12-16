@@ -13,8 +13,8 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from cq.data.config.loader import load_yaml_with_env, rebase_path, unwrap_config_section
-from cq.data.config.models import LogsConfig, ProxyConfig, resolve_proxy_setting
+from cq.data.config.loader import rebase_path
+from cq.data.config.models import ProxyConfig, resolve_proxy_setting
 
 
 def parse_update_at(value: Optional[str]) -> Optional[str]:
@@ -56,6 +56,7 @@ def parse_duration(val: Union[str, float, int]) -> float:
 
 class SessionItem(BaseModel):
     """单一时段区间解析对象"""
+    model_config = ConfigDict(extra="forbid")
     start: str
     end: str
     cross_midnight: bool = False
@@ -107,6 +108,7 @@ class SourceItemConfig(BaseModel):
 def _normalize_source_items(data: Any) -> Any:
     """将纯字符串或字典混写的 sources 列表统一归一化为带顺位 priority 的配置项。"""
     if isinstance(data, dict) and isinstance(data.get("sources"), list):
+        data = dict(data)
         norm = []
         for idx, s in enumerate(data["sources"]):
             if isinstance(s, str):
@@ -128,6 +130,7 @@ def _normalize_source_items(data: Any) -> Any:
 
 class CachedSourceConfig(BaseModel):
     """带本地 JSON 缓存、每日定时刷新 (update_at) 与顺位回退数据源的公共配置基类。"""
+    model_config = ConfigDict(extra="forbid")
     file: str = Field(..., description="本地缓存文件路径")
     update_at: Optional[str] = Field(default="08:30", description="每日自动刷新时间 (HH:MM)；设为 null 关闭自动更新")
     retry_interval: str = Field(default="15m", description="拉取失败时的冷却重试间隔")
@@ -227,6 +230,7 @@ class ProviderConfig(BaseModel):
 
 class FlushConfig(BaseModel):
     """存储分级落盘周期配置"""
+    model_config = ConfigDict(extra="forbid")
     chunk: str = Field(default="10m", description="盘中微批分块暂存周期")
     archive: str = Field(..., description="盘后原子合并归档触发时间 (HH:MM)")
 
@@ -241,6 +245,7 @@ class FlushConfig(BaseModel):
 
 class FallbackConfig(BaseModel):
     """驱动顺位回退与恢复心跳配置"""
+    model_config = ConfigDict(extra="forbid")
     max_failures: int = Field(default=2, ge=1, description="连续失败切换阈值")
     health_check: str = Field(default="30s", description="心跳探测主力源恢复间隔")
 
@@ -255,6 +260,7 @@ class StreamConfig(BaseModel):
     独立行情流通道配置。
     物理对应单一目标数据表，显式关联市场交易日历与驱动顺位回退链。
     """
+    model_config = ConfigDict(extra="forbid")
     table: str = Field(..., description="目标物理存储表标识 (如 ashare.snapshot, aindex.snapshot)")
     calendar: str = Field(..., description="显式关联的市场日历标识 (对应顶层 calendars 中的定义)")
     symbols: Optional[str] = Field(default=None, description="显式关联的标的代码池标识 (对应顶层 symbols 中的定义)")
@@ -274,6 +280,7 @@ class StreamConfig(BaseModel):
     @classmethod
     def normalize_fields(cls, data: Any) -> Any:
         if isinstance(data, dict):
+            data = dict(data)
             # 归一化 sources: 支持纯字符串、字典与 ProviderConfig 实例混写，自动按序赋予 priority
             if "sources" in data and isinstance(data["sources"], list):
                 normalized = []
@@ -331,6 +338,7 @@ class StreamConfig(BaseModel):
 
 class _ScheduledTableConfig(BaseModel):
     """events、fields 与 timeseries 的公共定时配置基类。"""
+    model_config = ConfigDict(extra="forbid")
     table: str = Field(..., description="目标表标识 (如 ashare.dragon_tiger, ashare.concept)")
     name: Optional[str] = Field(default=None, description="通道别名 (默认等于 table)")
     calendar: str = Field(..., description="显式关联的市场日历标识")
@@ -354,6 +362,7 @@ class _ScheduledTableConfig(BaseModel):
         if isinstance(data, dict):
             data = _normalize_source_items(data)
             if not data.get("name") and data.get("table"):
+                data = dict(data)
                 data["name"] = data["table"]
         return data
 
@@ -378,6 +387,7 @@ class TimeseriesConfig(_ScheduledTableConfig):
 
 class StorageConfig(BaseModel):
     """Living 实时数据持久化落盘配置"""
+    model_config = ConfigDict(extra="forbid")
     enabled: bool = Field(default=True, description="是否启用实时流数据持久化落盘")
     dir: Optional[str] = Field(default=None, description="数据持久化根目录 (None 时沿用全局 offline.storage.dir)")
 
@@ -392,6 +402,7 @@ class StorageConfig(BaseModel):
 
 class ServerConfig(BaseModel):
     """Living WebSocket 服务监听与鉴权配置 (CarrotQuant Realtime Protocol v1)"""
+    model_config = ConfigDict(extra="forbid")
     ws: str = Field(
         default="ws://127.0.0.1:8765/ws",
         description="WebSocket 服务监听地址 (如 ws://127.0.0.1:8765/ws)",
@@ -443,6 +454,7 @@ class ServerConfig(BaseModel):
 
 class LimiterConfig(BaseModel):
     """源级共享限流策略配置，供 symbols 与 streams 跨数据集复用。"""
+    model_config = ConfigDict(extra="forbid")
     concurrency: Optional[int] = Field(default=None, ge=1, description="最大并发请求数")
     min_interval: float = Field(default=0.0, ge=0.0, description="单次 HTTP 请求最小间隔 (秒)")
     jitter: Tuple[float, float] = Field(default=(0.0, 0.0), description="随机防指纹抖动范围 [min, max] (秒)")
@@ -492,14 +504,11 @@ def _resolve_storage_file(
 
 
 class LivingConfig(BaseModel):
-    """Living 守护服务全局配置聚合根"""
-    root: str = Field(default=".", description="Living 运行时基准根目录 (默认当前工作目录 cwd)")
+    """Living 实时服务子配置模型（仅保留 Living 引擎专属字段；root/logs/proxy/providers 统一由顶层 AppConfig 承载）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
     server: ServerConfig = Field(default_factory=ServerConfig, description="WebSocket 服务监听与鉴权配置")
-    logs: LogsConfig = Field(default_factory=LogsConfig, description="统一日志落盘配置")
-    proxy: Optional[ProxyConfig] = Field(
-        default=None,
-        description="全局代理节点配置（自动继承顶层 proxy，可局部覆写）",
-    )
     storage: StorageConfig = Field(default_factory=StorageConfig, description="数据持久化落盘配置")
     calendars: Dict[str, CalendarConfig] = Field(
         default_factory=dict,
@@ -513,26 +522,14 @@ class LivingConfig(BaseModel):
         default_factory=dict,
         description="源级共享限流策略定义库 (按源名自动匹配或通过 limiter 字段显式引用)"
     )
-    providers: Dict[str, Dict[str, Any]] = Field(
-        default_factory=dict,
-        description="数据源连接参数配置（自动继承顶层 providers，可局部覆写）"
-    )
     streams: List[StreamConfig] = Field(default_factory=list, description="多流通道配置列表")
     events: List[EventConfig] = Field(default_factory=list, description="强时效事件表配置列表 (如龙虎榜、除权除息)")
     fields: List[FieldConfig] = Field(default_factory=list, description="缓变维度映射表配置列表 (如概念/行业板块)")
     timeseries: List[TimeseriesConfig] = Field(default_factory=list, description="盘后定时时序表配置列表 (如日线 1d)")
 
-    @field_validator("root")
-    @classmethod
-    def normalize_root(cls, value: Optional[str]) -> str:
-        if value is None:
-            return "."
-        cleaned = str(value).strip()
-        return cleaned or "."
-
     @model_validator(mode="after")
     def resolve_and_validate(self) -> "LivingConfig":
-        """校验表名唯一性、calendar/symbols 引用完整性，并在 root 非默认 '.' 时重定向相对路径。"""
+        """校验表名唯一性及 calendar/symbols 引用完整性（状态文件路径由 AppConfig 或 LivingRuntime 按存储根目录解析）。"""
         seen: Dict[str, str] = {}
         for section, items in (
             ("streams", self.streams),
@@ -563,76 +560,72 @@ class LivingConfig(BaseModel):
             if sym.timezone is None:
                 sym.timezone = self.calendars[sym.calendar].timezone
 
-        if self.providers:
-            self._apply_provider_defaults()
-        self._validate_proxy_settings()
-
-        if self.root != ".":
-            self.apply_root(self.root)
-        else:
-            self._resolve_file_paths(".")
         return self
 
-    def _validate_proxy_settings(self) -> None:
-        """在配置加载期 Fail-Fast 校验所有源项的 proxy 布尔开关与代理可用性（纯校验，零隐藏状态）。"""
+    def validate_proxy_settings(self, proxy: Optional[ProxyConfig]) -> None:
+        """基于顶层 AppConfig.proxy 在配置加载期 Fail-Fast 校验所有源项的 proxy 布尔开关。"""
         for stream in self.streams:
             for src in stream.sources:
-                resolve_proxy_setting(src.get("proxy", False), self.proxy)
+                resolve_proxy_setting(src.get("proxy", False), proxy)
         for items in (self.events, self.fields, self.timeseries):
             for cfg in items:
                 for src in cfg.sources:
-                    resolve_proxy_setting(src.get("proxy", False), self.proxy)
+                    resolve_proxy_setting(src.get("proxy", False), proxy)
         for container in (self.calendars.values(), self.symbols.values()):
             for cfg in container:
                 for src in cfg.sources:
-                    resolve_proxy_setting(src.get("proxy", False), self.proxy)
+                    resolve_proxy_setting(src.get("proxy", False), proxy)
 
-    def _apply_provider_defaults(self) -> None:
-        """为 streams/events/fields/timeseries/calendars/symbols 的所有源项注入 providers.<name> 默认连接参数。"""
+    def apply_provider_defaults(self, providers: Dict[str, Dict[str, Any]]) -> None:
+        """为 streams/events/fields/timeseries/calendars/symbols 的所有源项注入顶层 providers.<name> 默认连接参数。"""
+        if not providers:
+            return
         for stream in self.streams:
             stream.sources = [
-                _merge_provider_defaults(src, self.providers[src.name])
-                if isinstance(self.providers.get(src.name), dict) and self.providers[src.name]
+                _merge_provider_defaults(src, providers[src.name])
+                if isinstance(providers.get(src.name), dict) and providers[src.name]
                 else src
                 for src in stream.sources
             ]
         for items in (self.events, self.fields, self.timeseries):
             for cfg in items:
                 cfg.sources = [
-                    _merge_provider_defaults(src, self.providers[src.name])
-                    if isinstance(self.providers.get(src.name), dict) and self.providers[src.name]
+                    _merge_provider_defaults(src, providers[src.name])
+                    if isinstance(providers.get(src.name), dict) and providers[src.name]
                     else src
                     for src in cfg.sources
                 ]
         for container in (self.calendars.values(), self.symbols.values()):
             for cfg in container:
                 cfg.sources = [
-                    _merge_provider_defaults(src, self.providers[src.name])
-                    if isinstance(self.providers.get(src.name), dict) and self.providers[src.name]
+                    _merge_provider_defaults(src, providers[src.name])
+                    if isinstance(providers.get(src.name), dict) and providers[src.name]
                     else src
                     for src in cfg.sources
                 ]
 
-    def _resolve_file_paths(self, root_dir: str) -> None:
-        base_storage = self.storage.dir or (
-            "data/living" if root_dir == "." else (Path(root_dir) / "data/living").as_posix()
-        )
+    def _resolve_file_paths(self, root_dir: str, *, fallback_storage_dir: str = "data/living") -> None:
+        base_storage = self.storage.dir or fallback_storage_dir
         for cal in self.calendars.values():
             cal.file = _resolve_storage_file(cal.file, base_storage, root_dir) or cal.file
         for sym in self.symbols.values():
             sym.file = _resolve_storage_file(sym.file, base_storage, root_dir) or sym.file
 
-    def apply_root(self, root_dir: Union[str, Path]) -> "LivingConfig":
-        """将 root 及所有相对路径（storage/log/file）统一基于 root_dir 解析；绝对路径保持不变。"""
+    def apply_root(
+        self,
+        root_dir: Union[str, Path],
+        *,
+        fallback_storage_dir: str = "data/living",
+    ) -> "LivingConfig":
+        """将 Living 引擎相对路径（非 null 的 storage.dir 与日历/标的池缓存文件）基于顶层 root_dir 解析；绝对路径保持不变。"""
         cleaned = str(root_dir).strip() or "."
-        self.root = cleaned
         if cleaned == ".":
-            self._resolve_file_paths(".")
+            self._resolve_file_paths(".", fallback_storage_dir=fallback_storage_dir)
             return self
 
-        self.storage.dir = rebase_path(self.storage.dir, cleaned, "data/living")
-        self.logs.dir = rebase_path(self.logs.dir, cleaned, "logs") or self.logs.dir
-        self._resolve_file_paths(cleaned)
+        if self.storage.dir is not None:
+            self.storage.dir = rebase_path(self.storage.dir, cleaned)
+        self._resolve_file_paths(cleaned, fallback_storage_dir=fallback_storage_dir)
         return self
 
     def get_calendar(self, name: str) -> Optional[CalendarConfig]:
@@ -646,10 +639,6 @@ class LivingConfig(BaseModel):
     def get_limiter(self, name: str) -> Optional[LimiterConfig]:
         """获取指定标识的限流策略配置"""
         return self.limiters.get(name)
-
-    def get_provider_config(self, source: str) -> Dict[str, Any]:
-        """获取指定数据源驱动的 KV 配置副本"""
-        return dict(self.providers.get(source, {}))
 
     def get_stream(self, table_or_name: str) -> Optional[StreamConfig]:
         """按表名或流通道别名获取对应配置"""
@@ -678,35 +667,3 @@ class LivingConfig(BaseModel):
             if ts_cfg.table == table_or_name or ts_cfg.name == table_or_name:
                 return ts_cfg
         return None
-
-
-def build_living_config_from_raw(
-    raw_dict: Dict[str, Any],
-    *,
-    root: Optional[str] = None,
-    storage_dir: Optional[str] = None,
-) -> LivingConfig:
-    """从已展开环境变量的统一配置字典构建并校验 LivingConfig（供 Settings.living 与 load_living_config 共用）。"""
-    root_data = unwrap_config_section(raw_dict, "living")
-    if root is not None and root.strip():
-        root_data["root"] = root.strip()
-    if storage_dir is not None and storage_dir.strip():
-        storage_sec = dict(root_data.get("storage") or {})
-        storage_sec["dir"] = storage_dir.strip()
-        root_data["storage"] = storage_sec
-
-    return LivingConfig.model_validate(root_data)
-
-
-def load_living_config(
-    config_path: Union[str, Path],
-    *,
-    root: Optional[str] = None,
-    storage_dir: Optional[str] = None,
-) -> LivingConfig:
-    """
-    从 YAML 或 JSON 文件加载并校验 LivingConfig（支持 ${VAR:-default} 环境变量插值）。
-    root 优先级：显式参数 root > YAML living.root > YAML 顶层 root > '.' (cwd)。
-    """
-    raw_dict = load_yaml_with_env(config_path, load_local_dotenv=True)
-    return build_living_config_from_raw(raw_dict, root=root, storage_dir=storage_dir)

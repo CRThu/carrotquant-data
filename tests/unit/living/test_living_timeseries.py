@@ -20,7 +20,8 @@ from zoneinfo import ZoneInfo
 import polars as pl
 import pytest
 
-from cq.data.config.living import LivingConfig, SourceItemConfig, SymbolsConfig, load_living_config
+from cq.data.config.app import AppConfig, load_config
+from cq.data.config.living import LivingConfig, SourceItemConfig, SymbolsConfig
 from cq.data.living.model import AShareSnapshotFrame, TableFetchResult
 from cq.data.living.runtime import LivingRuntime
 from cq.data.living.table_source import BaseTableSource
@@ -39,28 +40,33 @@ TZ_SH = ZoneInfo("Asia/Shanghai")
 
 
 def test_living_config_timeseries_validation_and_root(tmp_path: Path) -> None:
-    cfg = LivingConfig.model_validate(
+    from cq.data.config.app import AppConfig
+
+    app_cfg = AppConfig.model_validate(
         {
             "root": str(tmp_path),
-            "calendars": {
-                "cn_stock": {
-                    "timezone": "Asia/Shanghai",
-                    "update_at": None,
-                    "sources": ["szse"],
-                    "sessions": ["09:30-11:30", "13:00-15:00"],
-                    "file": "trade_calendar.json",
-                }
+            "living": {
+                "calendars": {
+                    "cn_stock": {
+                        "timezone": "Asia/Shanghai",
+                        "update_at": None,
+                        "sources": ["szse"],
+                        "sessions": ["09:30-11:30", "13:00-15:00"],
+                        "file": "trade_calendar.json",
+                    }
+                },
+                "timeseries": [
+                    {
+                        "table": "ashare.kline.1d",
+                        "calendar": "cn_stock",
+                        "update_at": "15:05",
+                        "sources": ["eastmoney"],
+                    }
+                ],
             },
-            "timeseries": [
-                {
-                    "table": "ashare.kline.1d",
-                    "calendar": "cn_stock",
-                    "update_at": "15:05",
-                    "sources": ["eastmoney"],
-                }
-            ],
         }
     )
+    cfg = app_cfg.living
     assert cfg.get_timeseries("ashare.kline.1d") is not None
     assert cfg.timeseries[0].update_at == "15:05"
 
@@ -227,7 +233,7 @@ async def test_sina_daily_kline_source_and_living_yaml_valid(tmp_path: Path) -> 
     assert len(res.rows) == 1
     assert res.rows[0]["close"] == pytest.approx(10.5)
 
-    cfg = load_living_config("config/cqdata.yaml")
+    cfg = load_config("config/cqdata.yaml").living
     assert cfg.storage.dir == "data/living"
     assert Path(cfg.calendars["cn_stock"].file) == Path("data/living/trade_calendar.json")
     assert Path(cfg.symbols["cn_ashare"].file) == Path("data/living/symbols_ashare.json")
@@ -237,28 +243,30 @@ async def test_sina_daily_kline_source_and_living_yaml_valid(tmp_path: Path) -> 
     assert ts_cfg is not None
     assert ts_cfg.symbols == "cn_ashare"
 
-    rebased = LivingConfig.model_validate(
+    rebased = AppConfig.model_validate(
         {
             "root": str(tmp_path),
-            "storage": {"dir": "custom_living"},
-            "calendars": {
-                "cn_stock": {
-                    "timezone": "Asia/Shanghai",
-                    "file": "trade_calendar.json",
-                    "update_at": None,
-                    "sources": ["szse"],
-                    "sessions": ["09:30-11:30", "13:00-15:00"],
-                },
-                "custom_sub": {
-                    "timezone": "Asia/Shanghai",
-                    "file": "nested/cal.json",
-                    "update_at": None,
-                    "sources": ["szse"],
-                    "sessions": ["09:30-11:30", "13:00-15:00"],
+            "living": {
+                "storage": {"dir": "custom_living"},
+                "calendars": {
+                    "cn_stock": {
+                        "timezone": "Asia/Shanghai",
+                        "file": "trade_calendar.json",
+                        "update_at": None,
+                        "sources": ["szse"],
+                        "sessions": ["09:30-11:30", "13:00-15:00"],
+                    },
+                    "custom_sub": {
+                        "timezone": "Asia/Shanghai",
+                        "file": "nested/cal.json",
+                        "update_at": None,
+                        "sources": ["szse"],
+                        "sessions": ["09:30-11:30", "13:00-15:00"],
+                    },
                 },
             },
         }
-    )
+    ).living
     assert Path(rebased.storage.dir) == tmp_path / "custom_living"
     assert Path(rebased.calendars["cn_stock"].file) == tmp_path / "custom_living/trade_calendar.json"
     assert Path(rebased.calendars["custom_sub"].file) == tmp_path / "nested/cal.json"

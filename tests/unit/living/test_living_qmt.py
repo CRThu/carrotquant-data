@@ -12,11 +12,11 @@ import pytest
 from websockets.exceptions import ConnectionClosedError
 from websockets.frames import Close
 
+from cq.data.config.app import load_config
 from cq.data.config.living import (
     LivingConfig,
     ProviderConfig,
     SourceItemConfig,
-    load_living_config,
 )
 from cq.data.living.context import LivingContext
 from cq.data.living.events import EventSourceRegistry, QmtAdjFactorEventSource, QmtXdxrEventSource
@@ -715,7 +715,7 @@ living:
         encoding="utf-8",
     )
 
-    living_cfg = load_living_config(cfg_file)
+    living_cfg = load_config(cfg_file).living
     s_ashare = living_cfg.get_stream("ashare.snapshot")
     assert s_ashare is not None
     qmt_src = s_ashare.sources[0]
@@ -878,7 +878,9 @@ async def test_ws_heartbeat_pong_timeout_triggers_reconnect() -> None:
 
 def test_living_provider_defaults_never_override_name_or_priority() -> None:
     """P2-4: providers.<name> 中即便误含 name/priority 也不得劫持源标识与顺位优先级。"""
-    cfg = LivingConfig.model_validate(
+    from cq.data.config.app import AppConfig
+
+    cfg = AppConfig.model_validate(
         {
             "providers": {
                 "qmt": {
@@ -888,24 +890,26 @@ def test_living_provider_defaults_never_override_name_or_priority() -> None:
                     "token": "tok-safe",
                 }
             },
-            "calendars": {
-                "cn_stock": {
-                    "timezone": "Asia/Shanghai",
-                    "update_at": None,
-                    "sources": ["baostock"],
-                    "sessions": ["09:30-11:30", "13:00-15:00"],
-                }
+            "living": {
+                "calendars": {
+                    "cn_stock": {
+                        "timezone": "Asia/Shanghai",
+                        "update_at": None,
+                        "sources": ["baostock"],
+                        "sessions": ["09:30-11:30", "13:00-15:00"],
+                    }
+                },
+                "streams": [
+                    {
+                        "table": "ashare.snapshot",
+                        "calendar": "cn_stock",
+                        "flush": {"archive": "15:05"},
+                        "sources": ["sina", "qmt"],
+                    }
+                ],
             },
-            "streams": [
-                {
-                    "table": "ashare.snapshot",
-                    "calendar": "cn_stock",
-                    "flush": {"archive": "15:05"},
-                    "sources": ["sina", "qmt"],
-                }
-            ],
         }
-    )
+    ).living
     qmt_src = cfg.streams[0].sources[1]
     assert qmt_src.name == "qmt"
     assert qmt_src.priority == 2
@@ -1183,7 +1187,7 @@ living:
 """,
         encoding="utf-8",
     )
-    living_cfg = load_living_config(cfg_file)
+    living_cfg = load_config(cfg_file).living
     for pool_key in ("cn_ashare", "cn_aindex"):
         sym_qmt = living_cfg.symbols[pool_key].sources[0]
         assert sym_qmt.name == "qmt"

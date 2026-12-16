@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from cq.data.config.app import load_config
 from cq.data.config.living import (
     LivingConfig,
     StreamConfig,
@@ -20,7 +21,6 @@ from cq.data.config.living import (
     SymbolsConfig,
     FlushConfig,
     FallbackConfig,
-    load_living_config,
     parse_duration,
     parse_session,
 )
@@ -135,15 +135,16 @@ def test_load_living_yaml(config_dir):
     yaml_path = config_dir / "cqdata.yaml"
     assert yaml_path.exists(), f"config/cqdata.yaml not found at {yaml_path}"
 
-    cfg = load_living_config(yaml_path)
+    app_cfg = load_config(yaml_path)
+    cfg = app_cfg.living
     assert cfg.server.ws == "ws://127.0.0.1:8765/ws"
     assert cfg.server.host == "127.0.0.1"
     assert cfg.server.port == 8765
     assert cfg.server.ws_path == "/ws"
     assert cfg.server.token is None
     assert cfg.server.ws_url == "ws://127.0.0.1:8765/ws"
-    assert cfg.logs.dir == "logs"
-    assert cfg.logs.level == "INFO"
+    assert app_cfg.logs.dir == "logs"
+    assert app_cfg.logs.level == "INFO"
     assert cfg.storage.enabled is True
     assert cfg.storage.dir == "data/living"
     assert "cn_stock" in cfg.calendars
@@ -295,17 +296,16 @@ def test_cli_living_commands(config_dir, monkeypatch):
 
 
 def test_living_root_resolution_and_precedence(config_dir, tmp_path, monkeypatch):
-    """测试 living.root 重定向相对路径、保留绝对路径，以及 CLI > ENV > YAML 优先级。"""
+    """测试顶层 root 重定向相对路径、保留绝对路径，以及 CLI > ENV > YAML 优先级。"""
     from pathlib import Path
-    from cq.data.config.living import load_living_config
 
     yaml_path = config_dir / "cqdata.yaml"
 
     # 1. 默认 root="." 保持相对路径解析至 storage.dir
-    cfg_default = load_living_config(yaml_path)
-    assert cfg_default.root == "."
-    assert cfg_default.calendars["cn_stock"].file == "data/living/trade_calendar.json"
-    assert cfg_default.symbols["cn_ashare"].file == "data/living/symbols_ashare.json"
+    app_default = load_config(yaml_path)
+    assert app_default.root == "."
+    assert app_default.living.calendars["cn_stock"].file == "data/living/trade_calendar.json"
+    assert app_default.living.symbols["cn_ashare"].file == "data/living/symbols_ashare.json"
 
     # 2. YAML 中 ${CQDATA_LIVING_ROOT} 插值重定向相对路径
     env_root = tmp_path / "env_root"
@@ -315,23 +315,23 @@ def test_living_root_resolution_and_precedence(config_dir, tmp_path, monkeypatch
         yaml_path.read_text(encoding="utf-8").replace('root: "."', 'root: "${CQDATA_LIVING_ROOT:-.}"', 1),
         encoding="utf-8",
     )
-    cfg_env = load_living_config(interp_yaml)
-    assert Path(cfg_env.storage.dir) == env_root / "data/living"
-    assert Path(cfg_env.logs.dir) == env_root / "logs"
-    assert Path(cfg_env.calendars["cn_stock"].file) == env_root / "data/living/trade_calendar.json"
-    assert Path(cfg_env.symbols["cn_ashare"].file) == env_root / "data/living/symbols_ashare.json"
-    assert cfg_env.get_field("ashare.concept") is not None
+    app_env = load_config(interp_yaml)
+    assert Path(app_env.living.storage.dir) == env_root / "data/living"
+    assert Path(app_env.logs.dir) == env_root / "logs"
+    assert Path(app_env.living.calendars["cn_stock"].file) == env_root / "data/living/trade_calendar.json"
+    assert Path(app_env.living.symbols["cn_ashare"].file) == env_root / "data/living/symbols_ashare.json"
+    assert app_env.living.get_field("ashare.concept") is not None
 
-    # 3. 显式参数 root 覆盖环境变量，且绝对路径保持不变
+    # 3. 显式参数 root 覆盖 YAML root，且绝对路径保持不变
     cli_root = tmp_path / "cli_root"
     abs_cal = (tmp_path / "abs_cal.json").resolve()
     custom_yaml = tmp_path / "custom_cqdata.yaml"
     custom_yaml.write_text(
         f"""
+root: "."
+logs:
+  dir: "logs"
 living:
-  root: "."
-  logs:
-    dir: "logs"
   storage:
     dir: "data/living"
   calendars:
@@ -344,10 +344,10 @@ living:
 """,
         encoding="utf-8",
     )
-    cfg_cli = load_living_config(custom_yaml, root=str(cli_root))
-    assert Path(cfg_cli.storage.dir) == cli_root / "data/living"
-    assert Path(cfg_cli.logs.dir) == cli_root / "logs"
-    assert Path(cfg_cli.calendars["cn_stock"].file) == abs_cal
+    app_cli = load_config(custom_yaml, root=str(cli_root))
+    assert Path(app_cli.living.storage.dir) == cli_root / "data/living"
+    assert Path(app_cli.logs.dir) == cli_root / "logs"
+    assert Path(app_cli.living.calendars["cn_stock"].file) == abs_cal
 
     # 4. CLI status 支持 --config 与 CQDATA_CONFIG 环境变量
     res_status = runner.invoke(app, ["living", "status", "--config", str(yaml_path)])
@@ -523,8 +523,7 @@ def test_living_runtime_wires_registered_attrs_and_yaml_overrides(tmp_path):
     from cq.data.living.runtime import LivingRuntime
 
     cfg = LivingConfig(
-        root=str(tmp_path),
-        storage=StorageConfig(enabled=True, dir="data/living"),
+        storage=StorageConfig(enabled=True, dir=str(tmp_path / "data/living")),
         calendars={"cn_stock": CalendarConfig(update_at=None, sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai")},
         streams=[
             StreamConfig(
@@ -593,3 +592,46 @@ def test_living_runtime_wires_registered_attrs_and_yaml_overrides(tmp_path):
         "freq": "1d",
         "adj": "qfq",
     }
+
+
+def test_living_runtime_standalone_living_config_resolves_state_files(tmp_path):
+    """独立构造 LivingConfig 传入 LivingRuntime 时，纯文件名状态缓存应解析至 storage.dir 且不污染原对象。"""
+    from pathlib import Path
+    from cq.data.config.living import (
+        CalendarConfig,
+        LivingConfig,
+        SourceItemConfig,
+        StorageConfig,
+        SymbolsConfig,
+    )
+    from cq.data.living.runtime import LivingRuntime
+
+    living_dir = tmp_path / "standalone_living"
+    cfg = LivingConfig(
+        storage=StorageConfig(enabled=False, dir=str(living_dir)),
+        calendars={
+            "cn_stock": CalendarConfig(
+                timezone="Asia/Shanghai",
+                file="trade_calendar.json",
+                update_at=None,
+                sources=[SourceItemConfig(name="szse")],
+                sessions=["09:30-11:30"],
+            )
+        },
+        symbols={
+            "cn_ashare": SymbolsConfig(
+                kind="ashare",
+                calendar="cn_stock",
+                file="ashare_symbols.json",
+                update_at=None,
+                sources=[SourceItemConfig(name="eastmoney")],
+            )
+        },
+    )
+
+    rt = LivingRuntime(cfg, storage_enabled=False)
+    assert Path(rt.config.calendars["cn_stock"].file) == living_dir / "trade_calendar.json"
+    assert Path(rt.config.symbols["cn_ashare"].file) == living_dir / "ashare_symbols.json"
+    # 不污染调用方传入的原始 LivingConfig
+    assert cfg.calendars["cn_stock"].file == "trade_calendar.json"
+    assert cfg.symbols["cn_ashare"].file == "ashare_symbols.json"

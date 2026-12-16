@@ -15,6 +15,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence
 from cq.data.living.cache import SnapshotCache, now_ms
 from cq.data.living.calendar.service import TradeCalendarService
 from cq.data.config.living import LivingConfig
+from cq.data.config.models import ProxyConfig
 from cq.data.living.limiter import LimiterManager
 from cq.data.living.symbols.service import SymbolPoolService
 
@@ -60,8 +61,10 @@ class LivingContext:
         limiters: Optional[LimiterManager] = None,
         storage_dir: str = "data/living",
         storage_enabled: bool = True,
+        proxy: Optional[ProxyConfig] = None,
     ) -> None:
         self.config = config
+        self.proxy = proxy
         self.cache = cache or SnapshotCache()
         self.limiters = limiters or LimiterManager()
         self.storage_dir = storage_dir

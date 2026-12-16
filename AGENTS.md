@@ -19,7 +19,7 @@ carrotquant-data/
 ├── config/cqdata.yaml                # 统一配置文件模板 (不打包进 wheel)
 ├── cq/data/
 │   ├── __init__.py                   # 统一导出 (timeseries, events, fields, read, scan, write, sync 等)，0 业务逻辑
-│   ├── config/                       # 统一配置 (models.py: Global/OfflineConfig, living.py: LivingConfig, settings.py: Settings, loader.py)
+│   ├── config/                       # 统一配置 (app.py: AppConfig/load_config, models.py: OfflineConfig, living.py: LivingConfig, settings.py: Settings, loader.py)
 │   ├── entrypoints/
 │   │   ├── api/                      # 模块化 REST 路由 (tables, query, sync, logs, system)
 │   │   ├── python_api.py             # SDK 核心 API (timeseries, events, fields, read, scan, write, sync 等)
@@ -54,7 +54,7 @@ carrotquant-data/
 
 ### 3.1 统一配置与日志契约
 - **单配置文件 + 单环境变量**：`offline` 与 `living` 共用统一 YAML（如 `cqdata.yaml`），环境变量统一为 `CQDATA_CONFIG`（严禁重新引入分立环境变量或隐式查找 `config/*.yaml` 回退）。
-- **顶层 `root` 继承**：`cq/data/config/loader.py:unwrap_config_section()` 从统一 YAML 提取 `offline`/`living` 段，子段未覆写 `root` 时自动继承顶层 `root`。
+- **单一配置聚合根 (`AppConfig`)**：`cq/data/config/app.py:AppConfig` 作为唯一强类型根模型，顶层 `root`/`logs`/`proxy`/`mounts`/`providers` 单点定义，由 `AppConfig.apply_root()` 统一下发至 `offline` 与 `living` 子段（零子段重复拷贝与多份同步）。
 - **延迟日志文件创建**：`_LazyRotatingFileHandler` 延迟至首条日志写入时才建目录与文件；`Settings.__init__()` 与 `configure()` 不在 `import` 期急切创建日志文件，仅在 CLI/Server/Living 入口及 FastAPI `lifespan` 显式调用 `configure_logging()` 初始化。
 
 ### 3.2 离线四阶段同步流水线 & 存储不变量

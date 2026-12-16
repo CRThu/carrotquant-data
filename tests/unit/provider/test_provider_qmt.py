@@ -31,18 +31,14 @@ from cq.data.service.adjuster import DataAdjuster
 @contextmanager
 def _isolated_settings_and_providers() -> Iterator[None]:
     """保存并在退出时完整还原全局 settings 单例与 ProviderManager 缓存，确保测试零污染。"""
-    orig_global = copy.deepcopy(settings._global)
-    orig_config = copy.deepcopy(settings._offline)
-    orig_mounts = list(settings.mounts)
-    orig_plugins = list(settings.plugins)
+    orig_raw = copy.deepcopy(settings._raw)
+    orig_app = copy.deepcopy(settings._app)
     try:
         yield
     finally:
         ProviderManager.close_all()
-        settings._global = orig_global
-        settings._offline = orig_config
-        settings.mounts = orig_mounts
-        settings.plugins = orig_plugins
+        settings._raw = orig_raw
+        settings._app = orig_app
 
 
 class _FakeResponse:
@@ -404,10 +400,7 @@ providers:
     url: "http://127.0.0.1:19900"
     token: "top-token"
     timeout: 12.5
-offline:
-  providers:
-    qmt:
-      download_before_read: false
+    download_before_read: false
 """,
             encoding="utf-8",
         )

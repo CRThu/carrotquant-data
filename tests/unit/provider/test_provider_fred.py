@@ -209,7 +209,7 @@ def test_fred_session_proxy_bool_modes_and_close(monkeypatch):
 
     monkeypatch.setattr("cq.data.provider.http_client.curl_requests.Session", DummySession)
     monkeypatch.setattr(
-        settings._offline,
+        settings._app,
         "proxy",
         ProxyConfig(type="http", address="127.0.0.1:7890"),
     )

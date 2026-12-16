@@ -622,7 +622,6 @@ async def test_runtime_persistence_lifecycle_and_disabled_flag(tmp_path):
             FieldConfig(
                 table="ashare.concept",
                 calendar="cn_stock",
-                file=str(tmp_path / "concept.json"),
                 update_at="00:00",
                 sources=[SourceItemConfig(name="eastmoney")],
             )

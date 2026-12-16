@@ -12,14 +12,16 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 from urllib.parse import quote
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from cq.data.config.loader import load_yaml_with_env, rebase_path, unwrap_config_section
+from cq.data.config.loader import rebase_path
 from cq.data.logger import normalize_level_name
 
 
 class OfflineSyncJobConfig(BaseModel):
     """声明式离线同步任务预设（可选，用于 cqdata sync 默认批量同步）"""
+
+    model_config = ConfigDict(extra="forbid")
 
     table: str = Field(..., description="目标表 ID")
     formats: List[str] = Field(default_factory=lambda: ["parquet"], description="落盘格式列表")
@@ -30,6 +32,8 @@ class OfflineSyncJobConfig(BaseModel):
 
 class OfflineStorageConfig(BaseModel):
     """离线主存储配置（唯一可读写数据根目录）"""
+
+    model_config = ConfigDict(extra="forbid")
 
     dir: str = Field(default="data/offline", description="离线主数据存储根目录")
 
@@ -44,6 +48,8 @@ class OfflineStorageConfig(BaseModel):
 
 class LogsConfig(BaseModel):
     """全局统一日志配置（Offline 与 Living 共享 SSOT）。"""
+
+    model_config = ConfigDict(extra="forbid")
 
     dir: str = Field(default="logs", description="统一日志输出根目录")
     level: str = Field(default="INFO", description="日志输出级别")
@@ -83,6 +89,8 @@ VALID_PROXY_TYPES = frozenset({"http", "https", "socks5", "socks5h"})
 
 class ProxyConfig(BaseModel):
     """全局代理节点配置（offline 与 living 自动继承，由显式配置 proxy: true 的数据源消费）。"""
+
+    model_config = ConfigDict(extra="forbid")
 
     type: str = Field(default="http", description="代理协议类型 (http / https / socks5 / socks5h)")
     address: Optional[str] = Field(default=None, description="代理服务地址 (host:port，如 127.0.0.1:7890)")
@@ -215,69 +223,12 @@ def resolve_proxy_setting(
     return None
 
 
-class GlobalConfig(BaseModel):
-    """顶层全局基础设施配置（不依赖 offline / living 同步引擎，供读取侧独立消费）。"""
-
-    root: str = Field(default=".", description="相对路径解析基准根目录")
-    logs: LogsConfig = Field(default_factory=LogsConfig, description="全局统一日志配置")
-    proxy: Optional[ProxyConfig] = Field(
-        default=None,
-        description="全局代理节点配置（供显式设置 proxy: true 的海外数据源复用）",
-    )
-    mounts: List[str] = Field(
-        default_factory=list,
-        description="全局只读数据挂载根目录列表 (供 SDK / CLI / Server 统一读取)",
-    )
-    providers: Dict[str, Dict[str, Any]] = Field(
-        default_factory=dict,
-        description="全局共享数据源连接参数配置（offline 与 living 自动继承）",
-    )
-
-    @field_validator("root")
-    @classmethod
-    def normalize_root(cls, value: Optional[str]) -> str:
-        if value is None:
-            return "."
-        cleaned = str(value).strip()
-        return cleaned or "."
-
-    @model_validator(mode="after")
-    def resolve_paths(self) -> "GlobalConfig":
-        if self.root != ".":
-            self.apply_root(self.root)
-        return self
-
-    def apply_root(self, root_dir: Union[str, Path]) -> "GlobalConfig":
-        """将 root 及相对路径统一基于 root_dir 解析；绝对路径保持不变。"""
-        cleaned = str(root_dir).strip() or "."
-        self.root = cleaned
-        if cleaned == ".":
-            return self
-        self.logs.dir = rebase_path(self.logs.dir, cleaned, "logs") or self.logs.dir
-        self.mounts = [rebase_path(m, cleaned) or m for m in self.mounts]
-        return self
-
-
-def load_global_config(config_path: Union[str, Path]) -> GlobalConfig:
-    """从统一 YAML 配置文件加载顶层 GlobalConfig（解析 root / logs / mounts / providers）。"""
-    raw = load_yaml_with_env(config_path, load_local_dotenv=True)
-    return GlobalConfig.model_validate(raw)
-
-
 class OfflineConfig(BaseModel):
-    """离线同步配置顶层模型（与 LivingConfig 对称，仅聚焦离线同步与主库写入）"""
+    """离线同步子配置模型（仅保留离线引擎专属字段；root/logs/proxy/providers 统一由顶层 AppConfig 承载）。"""
 
-    root: str = Field(default=".", description="相对路径解析基准根目录")
+    model_config = ConfigDict(extra="forbid")
+
     storage: OfflineStorageConfig = Field(default_factory=OfflineStorageConfig)
-    logs: LogsConfig = Field(default_factory=LogsConfig)
-    proxy: Optional[ProxyConfig] = Field(
-        default=None,
-        description="全局代理节点配置（自动继承顶层 proxy，供 proxy: true 的数据源复用）",
-    )
-    providers: Dict[str, Dict[str, Any]] = Field(
-        default_factory=dict,
-        description="各数据源驱动连接、限流与重试参数配置",
-    )
     plugins: List[str] = Field(
         default_factory=list,
         description="外部自定义 Provider Python 模块名或 .py 文件路径列表",
@@ -287,36 +238,13 @@ class OfflineConfig(BaseModel):
         description="声明式离线同步任务预设清单",
     )
 
-    @field_validator("root")
-    @classmethod
-    def normalize_root(cls, value: Optional[str]) -> str:
-        if value is None:
-            return "."
-        cleaned = str(value).strip()
-        return cleaned or "."
-
-    @model_validator(mode="before")
-    @classmethod
-    def unwrap_and_normalize(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        return unwrap_config_section(data, "offline")
-
-    @model_validator(mode="after")
-    def resolve_paths(self) -> "OfflineConfig":
-        if self.root != ".":
-            self.apply_root(self.root)
-        return self
-
     def apply_root(self, root_dir: Union[str, Path]) -> "OfflineConfig":
-        """将 root 及所有相对路径统一基于 root_dir 解析；绝对路径保持不变。"""
+        """将离线引擎相对路径（storage.dir 与 .py 插件路径）基于顶层 root_dir 解析；绝对路径保持不变。"""
         cleaned = str(root_dir).strip() or "."
-        self.root = cleaned
         if cleaned == ".":
             return self
 
         self.storage.dir = rebase_path(self.storage.dir, cleaned, "data/offline") or self.storage.dir
-        self.logs.dir = rebase_path(self.logs.dir, cleaned, "logs") or self.logs.dir
         rebased_plugins: List[str] = []
         for plugin in self.plugins:
             if plugin.endswith(".py") or "/" in plugin or "\\" in plugin:
@@ -325,9 +253,3 @@ class OfflineConfig(BaseModel):
                 rebased_plugins.append(plugin)
         self.plugins = rebased_plugins
         return self
-
-
-def load_offline_config(config_path: Union[str, Path]) -> OfflineConfig:
-    """从统一 YAML 配置文件加载并校验 OfflineConfig（与 load_living_config 对称）。"""
-    raw = load_yaml_with_env(config_path, load_local_dotenv=True)
-    return OfflineConfig.model_validate(raw)

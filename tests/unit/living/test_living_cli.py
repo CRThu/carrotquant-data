@@ -102,10 +102,11 @@ def test_living_status_and_run_from_yaml(tmp_path: Path, monkeypatch):
     captured: Dict[str, Any] = {}
 
     async def fake_serve(cfg, *, stream_filter=None):
-        captured["enabled"] = cfg.storage.enabled
-        captured["dir"] = cfg.storage.dir
-        captured["cal_file"] = cfg.calendars["cn_stock"].file
-        captured["sym_file"] = cfg.symbols["cn_ashare"].file
+        living_cfg = cfg.living if hasattr(cfg, "living") else cfg
+        captured["enabled"] = living_cfg.storage.enabled
+        captured["dir"] = living_cfg.storage.dir
+        captured["cal_file"] = living_cfg.calendars["cn_stock"].file
+        captured["sym_file"] = living_cfg.symbols["cn_ashare"].file
 
     with patch("cq.data.living.cli._serve_living", side_effect=fake_serve):
         res = runner.invoke(app, ["living", "run", "-c", str(yaml_path)])

@@ -6,13 +6,15 @@ Living 模块 Typer 命令行控制台接口定义。
 """
 
 import asyncio
-from typing import Optional
+from typing import Optional, Union
 
 import typer
 
 from cq.data.config import settings
+from cq.data.config.app import AppConfig
 from cq.data.config.loader import resolve_config_path
 from cq.data.config.living import LivingConfig
+from cq.data.config.models import ProxyConfig
 from cq.data.living.provider import LivingProviderRegistry, ProbeResult
 from cq.data.living.runtime import LivingRuntime
 from cq.data.living.server import LivingWSServer
@@ -39,27 +41,33 @@ def _resolve_living_config_path(config: Optional[str]) -> str:
 
 
 async def _serve_living(
-    cfg: LivingConfig,
+    cfg: Union[AppConfig, LivingConfig],
     *,
     stream_filter: Optional[str] = None,
+    proxy_config: Optional[ProxyConfig] = None,
 ) -> None:
     """构建 LivingRuntime 与纯 WebSocket 网关并阻塞运行直至收到退出信号。"""
+    living_cfg = cfg.living if isinstance(cfg, AppConfig) else cfg
     runtime = LivingRuntime(
         cfg,
         stream_filter=stream_filter,
+        proxy_config=proxy_config,
     )
-    server = LivingWSServer(runtime, cfg.server)
+    server = LivingWSServer(runtime, living_cfg.server)
     await server.serve_forever()
 
 
 async def _probe_streams(
-    cfg: LivingConfig,
+    cfg: Union[AppConfig, LivingConfig],
     *,
     stream_filter: Optional[str] = None,
+    proxy_config: Optional[ProxyConfig] = None,
 ) -> bool:
     """逐流逐源执行真实网络连通性与单包格式探针，返回是否全部健康。"""
+    living_cfg = cfg.living if isinstance(cfg, AppConfig) else cfg
+    resolved_proxy = (cfg.proxy if isinstance(cfg, AppConfig) else None) if proxy_config is None else proxy_config
     all_ok = True
-    matched = [s for s in cfg.streams if stream_filter is None or s.table == stream_filter or s.name == stream_filter]
+    matched = [s for s in living_cfg.streams if stream_filter is None or s.table == stream_filter or s.name == stream_filter]
     if stream_filter is not None and not matched:
         raise typer.BadParameter(f"未在配置中找到匹配的数据流: {stream_filter}", param_hint="--stream")
 
@@ -67,7 +75,7 @@ async def _probe_streams(
         typer.echo(f"--- 数据流 [{s.table}] ---")
         for p in s.sources:
             try:
-                create_kwargs = {"proxy_config": cfg.proxy} if cfg.proxy is not None else {}
+                create_kwargs = {"proxy_config": resolved_proxy} if resolved_proxy is not None else {}
                 provider = LivingProviderRegistry.create(p, table=s.table, **create_kwargs)
                 async with provider:
                     res: ProbeResult = await provider.probe()
@@ -110,7 +118,7 @@ def run_cmd(
     cfg = settings.living
     resolved_storage_enabled = cfg.storage.enabled
     resolved_data_dir = cfg.storage.dir or settings.offline.storage.dir
-    configure_logging(service="living", logs=cfg.logs, broadcaster=True)
+    configure_logging(service="living", logs=settings.logs, broadcaster=True)
 
     active_streams = [s for s in cfg.streams if stream is None or s.table == stream or s.name == stream]
     active_events = [e for e in cfg.events if stream is None or e.table == stream or e.name == stream]
@@ -147,7 +155,7 @@ def run_cmd(
     try:
         asyncio.run(
             _serve_living(
-                cfg,
+                settings.app,
                 stream_filter=stream,
             )
         )
@@ -165,9 +173,8 @@ def probe_cmd(
     """
     resolved_config = _resolve_living_config_path(config)
     settings.load_from_file(resolved_config)
-    cfg = settings.living
     typer.secho("[*] 启动数据源探针健康检测...", fg=typer.colors.CYAN)
-    all_ok = asyncio.run(_probe_streams(cfg, stream_filter=stream))
+    all_ok = asyncio.run(_probe_streams(settings.app, stream_filter=stream))
     if not all_ok:
         raise typer.Exit(code=1)
 
@@ -182,16 +189,17 @@ def status_cmd(
     resolved_config = _resolve_living_config_path(config)
     settings.load_from_file(resolved_config)
     cfg = settings.living
+    resolved_data_dir = cfg.storage.dir or settings.offline.storage.dir
     typer.echo("==================== Living 服务状态摘要 ====================")
     typer.echo(f"Living 服务配置地址: {cfg.server.ws}")
-    typer.echo(f"存储目录 (storage.dir): {cfg.storage.dir} (enabled={cfg.storage.enabled})")
-    typer.echo(f"日志目录 (logs.dir): {cfg.logs.dir}")
+    typer.echo(f"存储目录 (storage.dir): {resolved_data_dir} (enabled={cfg.storage.enabled})")
+    typer.echo(f"日志目录 (logs.dir): {settings.logs.dir}")
     typer.echo(f"已定义数据流数: {len(cfg.streams)}")
     typer.echo(f"已定义事件表数: {len(cfg.events)}")
     typer.echo(f"已定义维度表数: {len(cfg.fields)}")
     typer.echo(f"已定义时序表数: {len(cfg.timeseries)}")
 
-    reader = MetadataReader(data_dir=cfg.storage.dir, mount_dirs=[])
+    reader = MetadataReader(data_dir=resolved_data_dir, mount_dirs=[])
     local_tables = set(
         reader.list_series_tables(format="parquet")
         + reader.list_event_tables(format="parquet")

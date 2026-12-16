@@ -271,7 +271,7 @@ class ProviderManager:
 
     def get_provider_by_source(self, source: str, **kwargs) -> BaseProvider:
         """
-        根据 source 标识符直接获取对应的 Provider 实例，自动合入 offline.providers 配置。
+        根据 source 标识符直接获取对应的 Provider 实例，自动合入顶层 providers 配置。
         - 无显式 kwargs：线程安全地复用共享实例；当配置快照变更时原子重建（不强杀在途旧实例）。
         - 显式传入 kwargs：返回独立临时实例，不污染或销毁共享缓存。
         """

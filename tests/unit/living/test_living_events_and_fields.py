@@ -1167,15 +1167,15 @@ async def test_daily_runner_executes_startup_fn_and_isolates_errors(tmp_path: Pa
 
 def test_living_runtime_wires_startup_fn_only_for_events(tmp_path: Path):
     """验证 LivingRuntime 仅为 events 定时表绑定 seed_prev_day 启动预热钩子。"""
-    from cq.data.config.living import CalendarConfig, LivingConfig
+    from cq.data.config.living import CalendarConfig, LivingConfig, StorageConfig
     from cq.data.living.runtime import LivingRuntime
 
     cal_file = tmp_path / "cal.json"
     cal_file.write_text('{"dates": ["2026-11-25", "2026-11-26"]}', encoding="utf-8")
 
     cfg = LivingConfig(
-        data_dir=str(tmp_path / "data"),
-        calendars={"cn_a": CalendarConfig(update_at=None, sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", cache_file=str(cal_file))},
+        storage=StorageConfig(dir=str(tmp_path / "data")),
+        calendars={"cn_a": CalendarConfig(update_at=None, sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(cal_file))},
         events=[
             EventConfig(
                 table="ashare.dragon_tiger",
@@ -1439,7 +1439,7 @@ async def test_baostock_adj_factor_cold_start_and_relogin_retry(tmp_path: Path):
             ])
 
     data_dir = tmp_path / "data"
-    ctx = LivingContext(LivingConfig(data_dir=str(data_dir)), storage_dir=str(data_dir), storage_enabled=True)
+    ctx = LivingContext(LivingConfig(), storage_dir=str(data_dir), storage_enabled=True)
     src = BaostockAdjFactorSource(context=ctx, bs_module=_FakeBS())
 
     # 1. 首次拉取：全量 (1990-01-01 ~ 2026-12-01)，按 (symbol, trade_date) 去重，且 overwrite=True
