@@ -42,7 +42,7 @@ import math
 import threading
 import time
 from datetime import date, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import polars as pl
 
@@ -57,6 +57,7 @@ from cq.data.provider.qmt_client import (
     DEFAULT_QMT_TIMEOUT_SECONDS,
     QMT_AINDEX_UNIVERSE_SECTORS,
     QMT_ASHARE_UNIVERSE_SECTOR,
+    QmtChannelUnavailableError,
     QmtGatewayError,
     QmtRestClient,
     compute_qmt_divid_rows,
@@ -517,11 +518,56 @@ class QmtProvider(BaseProvider):
         self._trading_dates_cache: Dict[Tuple[str, str], List[str]] = {}
         self._divid_refresh_lock = threading.Lock()
         self._divid_refreshed_at: Dict[str, float] = {}
+        # 网关返回 503（未配置 QMT_GATEWAY_DATADIR）时在当前实例内跳过后续清理，避免重复无效请求与刷屏告警
+        self._cache_clear_disabled = False
 
     def close(self) -> None:
         """释放内部自建的 QmtRestClient。"""
         if self._owns_client:
             self._client.close()
+
+    def on_batch_written(self, table_id: str, symbols: Sequence[str]) -> None:
+        """每批处理结束后最佳努力清理大 QMT 本地对应周期缓存，失败仅告警绝不阻断同步主流程。"""
+        if not self._download_before_read or not symbols or self._cache_clear_disabled:
+            return
+
+        attrs = ProviderManager.get_table_attrs(table_id)
+        domain = attrs.get("domain", "")
+        if domain == "tick":
+            period = "tick"
+        elif domain == "kline":
+            freq = attrs.get("freq", "")
+            if freq not in ("1d", "1m", "5m"):
+                return
+            period = freq
+        else:
+            return
+
+        try:
+            res = self._client.clear_cache(symbols, period=period)
+        except QmtChannelUnavailableError as exc:
+            self._cache_clear_disabled = True
+            logger.warning(
+                f"[QMT] 网关未启用本地缓存清理（后续批次自动跳过，不影响同步）({table_id}, period={period}): {exc}"
+            )
+            return
+        except QmtGatewayError as exc:
+            logger.warning(
+                f"[QMT] 本批缓存清理失败，已跳过继续同步 ({table_id}, period={period}, symbols={len(symbols)}): {exc}"
+            )
+            return
+
+        locked = res.get("locked_symbols") or []
+        deleted_files = res.get("deleted_files", 0)
+        logger.debug(
+            f"[QMT] Cleared local cache for {table_id} (period={period}, "
+            f"symbols={len(symbols)}, deleted_files={deleted_files}, locked={len(locked)})"
+        )
+        if locked:
+            logger.warning(
+                f"[QMT] 部分标的缓存文件被进程占用未删除 ({table_id}, period={period}, locked={len(locked)}): "
+                f"{locked[:5]}"
+            )
 
     def _load_public_sectors(self, *, refresh: bool = False) -> Dict[str, str]:
         """拉取并缓存排除个人/杂项根节点后的 QMT 公共板块字典 {sector_path: sector_name}。"""

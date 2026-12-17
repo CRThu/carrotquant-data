@@ -1197,3 +1197,243 @@ def test_qmt_provider_adj_factor_xdxr_and_data_adjuster_e2e():
     assert adjusted["close"].to_list() == pytest.approx([10.0, 10.5, 10.92])
     # volume 与 amount 严禁复权
     assert adjusted["volume"].to_list() == pytest.approx([100000.0, 100000.0, 100000.0])
+
+
+def test_qmt_rest_client_clear_cache_sync_and_async() -> None:
+    """QmtRestClient / AsyncQmtRestClient.clear_cache 校验参数、保序去重、10000 分块聚合且 503/422 不重试。"""
+    import asyncio
+    from cq.data.provider.qmt_client import (
+        AsyncQmtRestClient,
+        MAX_QMT_CLEAR_CACHE_SYMBOLS,
+        QmtChannelUnavailableError,
+        QmtGatewayError,
+        QmtRestClient,
+    )
+
+    captured: List[Dict[str, Any]] = []
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: Dict[str, Any]) -> None:
+            self.status_code = status_code
+            self._payload = payload
+            self.text = str(payload)
+
+        def json(self) -> Dict[str, Any]:
+            return self._payload
+
+    class _FakeSession:
+        def request(self, method: str, url: str, **kwargs: Any) -> _FakeResp:
+            captured.append({"method": method, "url": url, "json": kwargs.get("json")})
+            syms = kwargs["json"]["symbols"]
+            return _FakeResp(
+                200,
+                {
+                    "period": kwargs["json"]["period"],
+                    "deleted_files": len(syms),
+                    "deleted_symbols": list(syms),
+                    "missing_symbols": [],
+                    "locked_symbols": [],
+                },
+            )
+
+        def close(self) -> None:
+            return None
+
+    client = QmtRestClient(url="http://127.0.0.1:18800", token="tok", max_retries=3)
+    client._session = _FakeSession()  # type: ignore[assignment]
+
+    # 保序去重 + start_time/end_time 透传
+    res = client.clear_cache(
+        ["sh.600000", "sz.000001", "sh.600000"],
+        period="tick",
+        start_time="20261215",
+        end_time="20261216",
+    )
+    assert res["deleted_files"] == 2
+    assert captured[-1] == {
+        "method": "POST",
+        "url": "http://127.0.0.1:18800/v1/quote/clear-cache",
+        "json": {
+            "symbols": ["sh.600000", "sz.000001"],
+            "period": "tick",
+            "start_time": "20261215",
+            "end_time": "20261216",
+        },
+    }
+
+    # 超过 MAX_QMT_CLEAR_CACHE_SYMBOLS (10000) 时自动分块并聚合返回
+    captured.clear()
+    many_syms = [f"sh.{i:06d}" for i in range(MAX_QMT_CLEAR_CACHE_SYMBOLS + 5)]
+    merged = client.clear_cache(many_syms, period="1m")
+    assert len(captured) == 2
+    assert len(captured[0]["json"]["symbols"]) == MAX_QMT_CLEAR_CACHE_SYMBOLS
+    assert len(captured[1]["json"]["symbols"]) == 5
+    assert merged["deleted_files"] == MAX_QMT_CLEAR_CACHE_SYMBOLS + 5
+    assert len(merged["deleted_symbols"]) == MAX_QMT_CLEAR_CACHE_SYMBOLS + 5
+
+    with pytest.raises(ValueError, match="symbols must be a non-empty"):
+        client.clear_cache([], period="1m")
+    with pytest.raises(ValueError, match="symbols must be a non-empty"):
+        client.clear_cache("", period="1m")
+    with pytest.raises(ValueError, match="period must be a non-empty"):
+        client.clear_cache(["sh.600000"], period="")
+
+    # 支持单只股票字符串直接传入（不会拆成单字符）
+    captured.clear()
+    single_res = client.clear_cache("sh.600000", period="1d")
+    assert single_res["deleted_files"] == 1
+    assert captured[-1]["json"]["symbols"] == ["sh.600000"]
+
+    # 默认 max_retries=3 下，clear-cache 的 503（未配置 QMT_GATEWAY_DATADIR）与 422 均绝不重试（仅发 1 次请求）
+    fail_attempts = {"count": 0, "status": 503}
+
+    class _FailStatusSession:
+        def request(self, method: str, url: str, **kwargs: Any) -> _FakeResp:
+            fail_attempts["count"] += 1
+            return _FakeResp(fail_attempts["status"], {"detail": "QMT_GATEWAY_DATADIR is not configured"})
+
+        def close(self) -> None:
+            return None
+
+    client._session = _FailStatusSession()  # type: ignore[assignment]
+    with pytest.raises(QmtChannelUnavailableError, match="QMT_GATEWAY_DATADIR"):
+        client.clear_cache(["sh.600000"], period="tick")
+    assert fail_attempts["count"] == 1
+
+    fail_attempts["count"] = 0
+    fail_attempts["status"] = 422
+    with pytest.raises(QmtGatewayError):
+        client.clear_cache(["sh.600000"], period="tick")
+    assert fail_attempts["count"] == 1
+
+    # 异步客户端同样保序去重并发送相同协议体
+    async_captured: List[Dict[str, Any]] = []
+
+    class _FakeAsyncSession:
+        async def request(self, method: str, url: str, **kwargs: Any) -> _FakeResp:
+            async_captured.append({"method": method, "url": url, "json": kwargs.get("json")})
+            return _FakeResp(
+                200,
+                {
+                    "period": "tick",
+                    "deleted_files": 1,
+                    "deleted_symbols": ["sh.600000"],
+                    "missing_symbols": [],
+                    "locked_symbols": [],
+                },
+            )
+
+        async def close(self) -> None:
+            return None
+
+    async def _run_async() -> None:
+        ac = AsyncQmtRestClient(url="http://127.0.0.1:18800", token="tok")
+        ac._session = _FakeAsyncSession()  # type: ignore[assignment]
+        out = await ac.clear_cache(["sh.600000", "sh.600000"], period="tick")
+        assert out["deleted_files"] == 1
+        assert async_captured[-1]["json"] == {
+            "symbols": ["sh.600000"],
+            "period": "tick",
+            "start_time": "",
+            "end_time": "",
+        }
+
+    asyncio.run(_run_async())
+
+
+def test_qmt_provider_on_batch_written_best_effort_cleanup() -> None:
+    """QmtProvider.on_batch_written 默认按批最佳努力清理全周期缓存：locked/503/超时均告警不阻断。"""
+    from unittest.mock import patch
+    import cq.data.provider.qmt_provider as qmt_provider_mod
+    from cq.data.provider.qmt_client import QmtChannelUnavailableError, QmtTimeoutError
+
+    class _CacheMockClient:
+        def __init__(self) -> None:
+            self.calls: List[Dict[str, Any]] = []
+            self.next_locked: List[str] = []
+            self.next_exc: Optional[Exception] = None
+
+        def clear_cache(
+            self,
+            symbols: Any,
+            *,
+            period: str = "tick",
+            start_time: str = "",
+            end_time: str = "",
+        ) -> Dict[str, Any]:
+            self.calls.append(
+                {"symbols": list(symbols), "period": period, "start_time": start_time, "end_time": end_time}
+            )
+            if self.next_exc is not None:
+                exc = self.next_exc
+                self.next_exc = None
+                raise exc
+            return {
+                "period": period,
+                "deleted_files": len(symbols) - len(self.next_locked),
+                "deleted_symbols": [s for s in symbols if s not in self.next_locked],
+                "missing_symbols": [],
+                "locked_symbols": list(self.next_locked),
+            }
+
+    mc = _CacheMockClient()
+    provider = QmtProvider(client=mc)  # type: ignore[arg-type]
+
+    provider.on_batch_written("ashare.kline.1d.raw.qmt", ["sh.600000", "sz.000001"])
+    provider.on_batch_written("ashare.kline.1m.raw.qmt", ["sh.600000"])
+    provider.on_batch_written("aindex.kline.1d.raw.qmt", ["sh.000300"])
+    provider.on_batch_written("aindex.kline.1m.raw.qmt", ["sh.000300"])
+    provider.on_batch_written("ashare.tick.raw.qmt", ["sh.600000"])
+    provider.on_batch_written("aindex.tick.raw.qmt", ["sh.000300"])
+    # 非行情表与空列表不得触发 clear_cache
+    provider.on_batch_written("ashare.sector.qmt", ["SW1银行"])
+    provider.on_batch_written("ashare.adj_factor.qmt", ["sh.600000"])
+    provider.on_batch_written("ashare.xdxr.qmt", ["sh.600000"])
+    provider.on_batch_written("ashare.basic.qmt", ["sh.600000"])
+    provider.on_batch_written("aindex.basic.qmt", ["sh.000300"])
+    provider.on_batch_written("ashare.kline.1d.raw.qmt", [])
+
+    assert mc.calls == [
+        {"symbols": ["sh.600000", "sz.000001"], "period": "1d", "start_time": "", "end_time": ""},
+        {"symbols": ["sh.600000"], "period": "1m", "start_time": "", "end_time": ""},
+        {"symbols": ["sh.000300"], "period": "1d", "start_time": "", "end_time": ""},
+        {"symbols": ["sh.000300"], "period": "1m", "start_time": "", "end_time": ""},
+        {"symbols": ["sh.600000"], "period": "tick", "start_time": "", "end_time": ""},
+        {"symbols": ["sh.000300"], "period": "tick", "start_time": "", "end_time": ""},
+    ]
+
+    # download_before_read=False 时不触发清理
+    mc_no_dl = _CacheMockClient()
+    provider_no_dl = QmtProvider(client=mc_no_dl, download_before_read=False)  # type: ignore[arg-type]
+    provider_no_dl.on_batch_written("ashare.kline.1d.raw.qmt", ["sh.600000"])
+    assert mc_no_dl.calls == []
+
+    with patch.object(qmt_provider_mod.logger, "warning") as mock_warn:
+        # 1) locked_symbols 仅输出 WARNING 不抛错
+        mc.next_locked = ["sh.600000"]
+        provider.on_batch_written("ashare.kline.1m.raw.qmt", ["sh.600000"])
+        assert mock_warn.call_count == 1
+        assert "被进程占用" in mock_warn.call_args[0][0]
+        mc.next_locked = []
+
+        # 2) 瞬时超时告警不抛错，且下一批仍会继续尝试清理
+        mc.next_exc = QmtTimeoutError("timeout")
+        provider.on_batch_written("ashare.kline.1m.raw.qmt", ["sh.600000"])
+        assert mock_warn.call_count == 2
+        assert "已跳过继续同步" in mock_warn.call_args[0][0]
+
+        calls_before = len(mc.calls)
+        provider.on_batch_written("ashare.kline.1m.raw.qmt", ["sz.000001"])
+        assert len(mc.calls) == calls_before + 1
+
+        # 3) 网关 503（未配置 QMT_GATEWAY_DATADIR）告警不抛错，并自动跳过同实例后续批次
+        mc.next_exc = QmtChannelUnavailableError("QMT_GATEWAY_DATADIR is not configured", status_code=503)
+        provider.on_batch_written("ashare.kline.1m.raw.qmt", ["sh.600000"])
+        assert mock_warn.call_count == 3
+        assert "后续批次自动跳过" in mock_warn.call_args[0][0]
+
+        calls_after_503 = len(mc.calls)
+        provider.on_batch_written("ashare.kline.1m.raw.qmt", ["sz.000001"])
+        assert len(mc.calls) == calls_after_503
+
+

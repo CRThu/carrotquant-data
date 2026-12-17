@@ -2,13 +2,14 @@ import pytest
 import polars as pl
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from cq.data.provider.base import BaseProvider
 from cq.data.service.sync_manager import SyncManager
 from cq.data.service.metadata_manager import MetadataManager
 from cq.data.storage.csv_storage import CSVStorage
 from cq.data.storage.parquet_storage import ParquetStorage
 
 
-class FakeTSProvider:
+class FakeTSProvider(BaseProvider):
     """模拟 TS 类型 Provider"""
 
     def __init__(self, symbols=None):
@@ -35,7 +36,7 @@ class FakeTSProvider:
         })
 
 
-class FakeEVProvider:
+class FakeEVProvider(BaseProvider):
     """模拟 EV 类型 Provider"""
 
     def __init__(self, symbols=None):
@@ -62,7 +63,7 @@ class FakeEVProvider:
         })
 
 
-class FakeEmptyProvider:
+class FakeEmptyProvider(BaseProvider):
     """模拟返回空数据的 Provider"""
 
     def get_supported_tables(self):

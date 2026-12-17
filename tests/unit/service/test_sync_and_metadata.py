@@ -256,7 +256,7 @@ def test_sync_fields_full_overwrite_and_limit_append(temp_data_dir):
     """验证 fields 表全量同步（Parquet 与 CSV）默认走原子 overwrite 清理已移除标的，带 symbol_limit 时走 append 保留全量。"""
     table_id = "ashare.basic.mock"
 
-    class _FieldsProvider:
+    class _FieldsProvider(BaseProvider):
         _REGISTERED_SOURCE = "mock"
 
         def __init__(self, rows_by_sym: dict[str, dict], *, fail_on: str | None = None):
@@ -357,3 +357,75 @@ def test_sync_fields_full_overwrite_and_limit_append(temp_data_dir):
         ]
         assert pq_storage.read_event(table_id).to_dicts() == expected_4
         assert csv_storage.read_event(table_id).to_dicts() == expected_4
+
+
+def test_sync_manager_calls_on_batch_written_per_batch_and_on_empty_batch(temp_data_dir):
+    """验证 SyncManager 按批回调 on_batch_written（含空 DataFrame 批次），fetch 失败的批次不触发回调。"""
+    table_id = "ashare.kline.1d.raw.mock"
+
+    class _BatchTrackProvider(BaseProvider):
+        _REGISTERED_SOURCE = "mock"
+
+        def __init__(self, symbols: list[str], *, empty_all: bool = False, fail_on: str | None = None):
+            self._symbols = symbols
+            self._empty_all = empty_all
+            self._fail_on = fail_on
+            self.written_batches: list[tuple[str, list[str]]] = []
+
+        def get_table_category(self, _tid: str) -> str:
+            return "timeseries"
+
+        def get_sort_keys(self, _tid: str) -> list[str]:
+            return ["symbol", "timestamp"]
+
+        def get_table_timezone(self, _tid: str) -> str:
+            return "Asia/Shanghai"
+
+        def get_all_symbols(self, _tid: str) -> list[str]:
+            return list(self._symbols)
+
+        def fetch(self, _tid: str, symbol: str, *_args, **_kwargs) -> pl.DataFrame:
+            if self._fail_on == symbol:
+                raise RuntimeError(f"boom on {symbol}")
+            if self._empty_all:
+                return pl.DataFrame(
+                    schema={"symbol": pl.String, "datetime": pl.String, "timestamp": pl.Int64, "close": pl.Float64}
+                )
+            return pl.DataFrame(
+                {
+                    "symbol": [symbol],
+                    "datetime": ["2026-12-10T15:00:00.000+08:00"],
+                    "timestamp": [1796886000000],
+                    "close": [10.0],
+                }
+            )
+
+        def on_batch_written(self, tid: str, symbols) -> None:
+            self.written_batches.append((tid, list(symbols)))
+
+    with patch("cq.data.config.settings.settings.offline.storage.dir", str(temp_data_dir)):
+        sync_mgr = SyncManager()
+
+        # 1) 5 只标的按 batch_size=2 分为 3 批依次回调
+        p1 = _BatchTrackProvider(["sh.600001", "sh.600002", "sh.600003", "sh.600004", "sh.600005"])
+        with patch.object(sync_mgr.provider_mgr, "get_provider", return_value=p1):
+            sync_mgr.sync(table_id, ["parquet"], start_date="2026-12-10", end_date="2026-12-10", batch_size=2, force_refresh=True)
+        assert p1.written_batches == [
+            (table_id, ["sh.600001", "sh.600002"]),
+            (table_id, ["sh.600003", "sh.600004"]),
+            (table_id, ["sh.600005"]),
+        ]
+
+        # 2) batch_dfs 为空时依然触发 on_batch_written（清理上游已下载的空结果缓存）
+        p2 = _BatchTrackProvider(["sh.600001", "sh.600002"], empty_all=True)
+        with patch.object(sync_mgr.provider_mgr, "get_provider", return_value=p2):
+            sync_mgr.sync(table_id, ["parquet"], start_date="2026-12-10", end_date="2026-12-10", batch_size=2, force_refresh=True)
+        assert p2.written_batches == [(table_id, ["sh.600001", "sh.600002"])]
+
+        # 3) 第 2 批 fetch 失败时，仅第 1 批回调，第 2 批不得触发 on_batch_written
+        p3 = _BatchTrackProvider(["sh.600001", "sh.600002", "sh.600003"], fail_on="sh.600003")
+        with patch.object(sync_mgr.provider_mgr, "get_provider", return_value=p3):
+            with pytest.raises(RuntimeError, match="boom on sh.600003"):
+                sync_mgr.sync(table_id, ["parquet"], start_date="2026-12-10", end_date="2026-12-10", batch_size=2, force_refresh=True)
+        assert p3.written_batches == [(table_id, ["sh.600001", "sh.600002"])]
+

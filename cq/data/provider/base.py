@@ -1,7 +1,7 @@
 import abc
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Self, Tuple
+from typing import Any, Dict, List, Optional, Self, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
 import polars as pl
@@ -126,6 +126,9 @@ class BaseProvider(abc.ABC):
             end_str = datetime.now(ZoneInfo(table_tz)).strftime("%Y-%m-%d")
 
         return start_str, end_str
+
+    def on_batch_written(self, table_id: str, symbols: Sequence[str]) -> None:
+        """每批处理结束后（无论是否产生非空行）触发的可选回调，供驱动按批最佳努力释放上游本地缓存。"""
 
     def close(self) -> None:
         """释放驱动持有的底层连接或会话资源（无状态驱动默认空实现）。"""

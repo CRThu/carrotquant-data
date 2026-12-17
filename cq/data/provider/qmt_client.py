@@ -39,6 +39,8 @@ DEFAULT_QMT_MAX_RETRIES = 3
 DEFAULT_QMT_WS_MAX_SIZE = 16 * 1024 * 1024
 # full-tick 统一分批上限：每批 ~150ms / <0.5MB，避免单次大包阻塞大 QMT 主线程或逼近 16MB 帧上限
 DEFAULT_QMT_TICK_BATCH_SIZE = 1000
+# clear-cache 单次标的数上限，严格对齐 qmt-gateway 的 MAX_CLEAR_CACHE_SYMBOLS
+MAX_QMT_CLEAR_CACHE_SYMBOLS = 10000
 # 盘前切日后触发 QMT 全市场除权缓存同步落盘的默认单股哨兵（~15ms，Offline 与 Living 共享 SSOT）
 DEFAULT_QMT_DIVID_SENTINEL_SYMBOL = "sh.600000"
 # Offline 长驻单例复用时的单股哨兵去重 TTL（秒）：覆盖单次全市场同步(~25s)与紧邻双表同步，同时避免跨时段/跨日缓存永不失效
@@ -116,9 +118,11 @@ class QmtTransportError(QmtGatewayError):
     """本地与网关之间的底层传输连接异常（连接重置、断连等瞬时故障）。"""
 
 
-def _is_retryable_qmt_error(exc: BaseException) -> bool:
+def _is_retryable_qmt_error(exc: BaseException, *, retry_on_503: bool = True) -> bool:
     """判定 QMT REST 异常是否属于瞬时可恢复故障（鉴权/4xx 参数错/客户端已关闭/JSON 畸形绝不重试）。"""
-    if isinstance(exc, (QmtTimeoutError, QmtChannelUnavailableError, QmtTransportError)):
+    if isinstance(exc, (QmtTimeoutError, QmtTransportError)):
+        return True
+    if retry_on_503 and isinstance(exc, QmtChannelUnavailableError):
         return True
     if isinstance(exc, QmtGatewayError) and exc.status_code == 502:
         return True
@@ -197,6 +201,59 @@ def _parse_json_object(response: Any, method: str, path: str) -> Dict[str, Any]:
         status_code=status,
         detail=detail,
     )
+
+
+def _normalize_clear_cache_args(
+    symbols: str | Sequence[str],
+    *,
+    period: str = "tick",
+    start_time: str = "",
+    end_time: str = "",
+) -> Tuple[List[str], str, str, str]:
+    """校验并保序去重 clear-cache 入参（支持单标的 str 或标的序列 Sequence[str]）。"""
+    if isinstance(symbols, bytes):
+        raise ValueError("symbols must be a str or non-empty sequence of str.")
+    raw_items: Sequence[str] = [symbols] if isinstance(symbols, str) else symbols
+    deduped: List[str] = []
+    seen: Set[str] = set()
+    for raw in raw_items:
+        cleaned = str(raw).strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            deduped.append(cleaned)
+    cleaned_period = str(period or "").strip()
+    if not deduped:
+        raise ValueError("symbols must be a non-empty sequence.")
+    if not cleaned_period:
+        raise ValueError("period must be a non-empty string.")
+    return (
+        deduped,
+        cleaned_period,
+        str(start_time or "").strip(),
+        str(end_time or "").strip(),
+    )
+
+
+def _merge_clear_cache_responses(period: str, responses: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """聚合多个分块 clear-cache 响应为统一返回结构。"""
+    if len(responses) == 1:
+        return responses[0]
+    deleted_files = 0
+    deleted_symbols: List[str] = []
+    missing_symbols: List[str] = []
+    locked_symbols: List[str] = []
+    for resp in responses:
+        deleted_files += int(resp.get("deleted_files") or 0)
+        deleted_symbols.extend(resp.get("deleted_symbols") or [])
+        missing_symbols.extend(resp.get("missing_symbols") or [])
+        locked_symbols.extend(resp.get("locked_symbols") or [])
+    return {
+        "period": period,
+        "deleted_files": deleted_files,
+        "deleted_symbols": deleted_symbols,
+        "missing_symbols": missing_symbols,
+        "locked_symbols": locked_symbols,
+    }
 
 
 def _parse_sectors_payload(resp: Dict[str, Any]) -> Dict[str, str]:
@@ -565,6 +622,7 @@ class QmtRestClient:
         json_body: Optional[Dict[str, Any]] = None,
         require_auth: bool = True,
         timeout: Optional[float] = None,
+        retry_on_503: bool = True,
     ) -> Dict[str, Any]:
         if self._closed:
             raise QmtGatewayError("QmtRestClient is already closed.")
@@ -588,7 +646,7 @@ class QmtRestClient:
         for attempt in Retrying(
             stop=stop_after_attempt(self.max_retries),
             wait=wait_exponential(multiplier=1, min=0.5, max=5),
-            retry=retry_if_exception(_is_retryable_qmt_error),
+            retry=retry_if_exception(lambda exc: _is_retryable_qmt_error(exc, retry_on_503=retry_on_503)),
             before_sleep=_log_retry,
             reraise=True,
         ):
@@ -647,6 +705,43 @@ class QmtRestClient:
             json_body=payload,
             timeout=timeout,
         )
+
+    def clear_cache(
+        self,
+        symbols: str | Sequence[str],
+        *,
+        period: str = "tick",
+        start_time: str = "",
+        end_time: str = "",
+        timeout: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """清理大 QMT 本地历史行情磁盘缓存（POST /v1/quote/clear-cache，自动保序去重与 10000 标的分块）。"""
+        deduped, cleaned_period, cleaned_start, cleaned_end = _normalize_clear_cache_args(
+            symbols,
+            period=period,
+            start_time=start_time,
+            end_time=end_time,
+        )
+        responses: List[Dict[str, Any]] = []
+        for idx in range(0, len(deduped), MAX_QMT_CLEAR_CACHE_SYMBOLS):
+            chunk = deduped[idx : idx + MAX_QMT_CLEAR_CACHE_SYMBOLS]
+            payload = {
+                "symbols": chunk,
+                "period": cleaned_period,
+                "start_time": cleaned_start,
+                "end_time": cleaned_end,
+            }
+            # 网关 503 在 clear-cache 上代表未配置 QMT_GATEWAY_DATADIR，属静态配置缺失，不重试
+            responses.append(
+                self._request(
+                    "POST",
+                    "/v1/quote/clear-cache",
+                    json_body=payload,
+                    timeout=timeout,
+                    retry_on_503=False,
+                )
+            )
+        return _merge_clear_cache_responses(cleaned_period, responses)
 
     def get_market_data(
         self,
@@ -897,6 +992,41 @@ class AsyncQmtRestClient:
             json_body=payload,
             timeout=timeout,
         )
+
+    async def clear_cache(
+        self,
+        symbols: str | Sequence[str],
+        *,
+        period: str = "tick",
+        start_time: str = "",
+        end_time: str = "",
+        timeout: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """异步清理大 QMT 本地历史行情磁盘缓存（POST /v1/quote/clear-cache，自动保序去重与 10000 标的分块）。"""
+        deduped, cleaned_period, cleaned_start, cleaned_end = _normalize_clear_cache_args(
+            symbols,
+            period=period,
+            start_time=start_time,
+            end_time=end_time,
+        )
+        responses: List[Dict[str, Any]] = []
+        for idx in range(0, len(deduped), MAX_QMT_CLEAR_CACHE_SYMBOLS):
+            chunk = deduped[idx : idx + MAX_QMT_CLEAR_CACHE_SYMBOLS]
+            payload = {
+                "symbols": chunk,
+                "period": cleaned_period,
+                "start_time": cleaned_start,
+                "end_time": cleaned_end,
+            }
+            responses.append(
+                await self._request(
+                    "POST",
+                    "/v1/quote/clear-cache",
+                    json_body=payload,
+                    timeout=timeout,
+                )
+            )
+        return _merge_clear_cache_responses(cleaned_period, responses)
 
     async def get_instrument_detail(self, symbol: str) -> Optional[Dict[str, Any]]:
         """异步获取单标的合约静态/缓变基础详情（GET /v1/quote/instruments/{symbol}）。"""

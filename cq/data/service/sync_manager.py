@@ -289,6 +289,9 @@ class SyncManager:
                     batch_dfs.clear()
                     del big_df
 
+                # 每批暂存落盘后通知驱动按批释放上游本地缓存，避免全量同步期间本地缓存爆盘
+                provider.on_batch_written(table_id, [t["symbol"] for t in batch_tasks])
+
             # 全表所有批次成功采集并暂存后，统一触发流式合并与排序刷盘 (Finalize)
             if data_written:
                 sort_keys = provider.get_sort_keys(table_id) if category in ("events", "fields") else None
