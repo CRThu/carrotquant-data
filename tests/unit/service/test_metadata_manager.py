@@ -206,6 +206,8 @@ class TestMetadataManagerGenerate:
             MetadataManager.generate(table_dir, category="fields")
 
         # 显式传入已注册表名时，自动继承 ProviderManager TableSpec.attrs
+        from cq.data.provider.provider_manager import ProviderManager
+        ProviderManager.ensure_builtin_provider("eastmoney")
         meta = MetadataManager.generate(
             table_dir,
             category="fields",

@@ -201,17 +201,34 @@ def test_rest_api_dynamic_routes_ashare(temp_data_dir, monkeypatch):
         "back_adj_factor": [1.5],
     })
 
-    writer.write("ashare.kline.1d.raw.baostock", df_ashare_1d, category="timeseries", formats=["parquet"], mode="overwrite")
-    writer.write("ashare.kline.1d.raw.tdx", df_ashare_1d, category="timeseries", formats=["parquet", "csv"], mode="overwrite")
-    writer.write("ashare.kline.5m.raw.tdx", df_ashare_5m, category="timeseries", formats=["parquet"], mode="overwrite")
-    writer.write("ashare.kline.1m.raw.tdx", df_ashare_1m, category="timeseries", formats=["parquet"], mode="overwrite")
-    writer.write("ashare.adj_factor.baostock", df_ashare_factor, category="events", formats=["parquet", "csv"], mode="overwrite")
+    writer.write(
+        "ashare.kline.1d.raw.baostock", df_ashare_1d, category="timeseries", formats=["parquet"], mode="overwrite",
+        attrs={"market": "ashare", "domain": "kline", "freq": "1d", "adj": "raw", "source": "baostock"}, tz="Asia/Shanghai",
+    )
+    writer.write(
+        "ashare.kline.1d.raw.tdx", df_ashare_1d, category="timeseries", formats=["parquet", "csv"], mode="overwrite",
+        attrs={"market": "ashare", "domain": "kline", "freq": "1d", "adj": "raw", "source": "tdx"}, tz="Asia/Shanghai",
+    )
+    writer.write(
+        "ashare.kline.5m.raw.tdx", df_ashare_5m, category="timeseries", formats=["parquet"], mode="overwrite",
+        attrs={"market": "ashare", "domain": "kline", "freq": "5m", "adj": "raw", "source": "tdx"}, tz="Asia/Shanghai",
+    )
+    writer.write(
+        "ashare.kline.1m.raw.tdx", df_ashare_1m, category="timeseries", formats=["parquet"], mode="overwrite",
+        attrs={"market": "ashare", "domain": "kline", "freq": "1m", "adj": "raw", "source": "tdx"}, tz="Asia/Shanghai",
+    )
+    writer.write(
+        "ashare.adj_factor.baostock", df_ashare_factor, category="events", formats=["parquet", "csv"], mode="overwrite",
+        attrs={"market": "ashare", "domain": "adj_factor", "source": "baostock"}, tz="Asia/Shanghai",
+    )
     writer.write(
         "ashare.kline.1d.adj.baostock",
         df_ashare_1d.with_columns(pl.lit(88.0).alias("close")),
         category="timeseries",
         formats=["parquet"],
         mode="overwrite",
+        attrs={"market": "ashare", "domain": "kline", "freq": "1d", "adj": "adj", "source": "baostock"},
+        tz="Asia/Shanghai",
     )
 
     _assert_route_cases([
@@ -243,9 +260,18 @@ def test_rest_api_dynamic_routes_etf_index_and_custom_attrs(temp_data_dir, monke
         "timestamp": [1717570800000],
         "back_adj_factor": [1.2],
     })
-    writer.write("aetf.kline.1d.raw.stockdb", df_etf_1d, category="timeseries", formats=["parquet"], mode="overwrite")
-    writer.write("aetf.kline.1m.raw.stockdb", df_etf_1m, category="timeseries", formats=["parquet"], mode="overwrite")
-    writer.write("aetf.adj_factor.stockdb", df_etf_factor, category="events", formats=["parquet"], mode="overwrite")
+    writer.write(
+        "aetf.kline.1d.raw.stockdb", df_etf_1d, category="timeseries", formats=["parquet"], mode="overwrite",
+        attrs={"market": "aetf", "domain": "kline", "freq": "1d", "adj": "raw", "source": "stockdb"}, tz="Asia/Shanghai",
+    )
+    writer.write(
+        "aetf.kline.1m.raw.stockdb", df_etf_1m, category="timeseries", formats=["parquet"], mode="overwrite",
+        attrs={"market": "aetf", "domain": "kline", "freq": "1m", "adj": "raw", "source": "stockdb"}, tz="Asia/Shanghai",
+    )
+    writer.write(
+        "aetf.adj_factor.stockdb", df_etf_factor, category="events", formats=["parquet"], mode="overwrite",
+        attrs={"market": "aetf", "domain": "adj_factor", "source": "stockdb"}, tz="Asia/Shanghai",
+    )
 
     writer.write(
         "aindex.kline.1d.raw.baostock",
@@ -253,6 +279,8 @@ def test_rest_api_dynamic_routes_etf_index_and_custom_attrs(temp_data_dir, monke
         category="timeseries",
         formats=["parquet"],
         mode="overwrite",
+        attrs={"market": "aindex", "domain": "kline", "freq": "1d", "adj": "raw", "source": "baostock"},
+        tz="Asia/Shanghai",
     )
     writer.write(
         "aindex.kline.1m.raw.tdx",
@@ -260,6 +288,8 @@ def test_rest_api_dynamic_routes_etf_index_and_custom_attrs(temp_data_dir, monke
         category="timeseries",
         formats=["parquet"],
         mode="overwrite",
+        attrs={"market": "aindex", "domain": "kline", "freq": "1m", "adj": "raw", "source": "tdx"},
+        tz="Asia/Shanghai",
     )
 
     _assert_route_cases([
@@ -312,7 +342,7 @@ def test_rest_api_dynamic_routes_etf_index_and_custom_attrs(temp_data_dir, monke
         category="timeseries",
         table_id="crypto_5m_adj_okx",
         provider="okx",
-        attrs={"market": "crypto", "domain": "kline", "freq": "5m", "adj": "adj"},
+        attrs={"market": "crypto", "domain": "kline", "freq": "5m", "adj": "adj", "source": "okx"},
     )
     resp_okx = client.get("/api/v1/timeseries?market=crypto&domain=kline&source=okx&freq=5m&adj=adj&symbols=BTC.USDT")
     assert resp_okx.status_code == 200

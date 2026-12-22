@@ -17,7 +17,7 @@ from cq.data import __version__
 from cq.data.config import settings
 from cq.data.entrypoints.api.common import TdxDownloadRequest, handle_endpoint_exception
 from cq.data.logger import get_logger
-from cq.data.provider.tdx_utils import discover_tdx_symbols_from_local
+from cq.data.provider.tdx_downloader import discover_tdx_symbols_from_local
 from cq.data.service.sync_runner import TDX_DOWNLOAD_TASK_ID, sync_runner
 
 logger = get_logger(__name__)

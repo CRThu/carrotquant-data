@@ -23,6 +23,7 @@ from cq.data.entrypoints.python_api import write
 from cq.data.service.sync_broadcaster import sync_broadcaster
 from cq.data.service.sync_runner import sync_runner
 from cq.data.service.sync_tracker import sync_tracker
+from cq.data.utils.deps import require_extra
 
 router = APIRouter(prefix="/api/v1", tags=["sync"])
 
@@ -60,6 +61,11 @@ def api_write_data(request: TableWriteRequest):
 @router.post("/sync")
 async def api_sync_data(request: SyncRequest):
     """异步触发数据同步 (受控线程池 + sync_tracker 单一运行态占位)"""
+    try:
+        require_extra("providers", feature="POST /api/v1/sync")
+    except ImportError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
     processing_tables, locked_tables = sync_runner.submit_sync_batch(
         table_ids=request.table_ids,
         formats=request.formats,

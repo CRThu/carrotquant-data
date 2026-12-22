@@ -133,7 +133,10 @@ async def test_daily_kline_source_and_timeseries_storage_read_matrix(tmp_path: P
     assert res.rows[0]["close"] == pytest.approx(1500.0)
     assert res.rows[0]["preclose"] == pytest.approx(1495.0)
 
-    storage = ScheduledStorage(tmp_path)
+    storage = ScheduledStorage(
+        tmp_path,
+        table_attrs={"ashare.kline.1d.raw.living": {"freq": "1d"}},
+    )
     written = await storage.save_result("ashare.kline.1d.raw.living", res, kind="timeseries", tz_name="Asia/Shanghai")
     assert written == 1
 
@@ -367,7 +370,10 @@ async def test_sina_daily_kline_symbol_fallbacks_and_close(tmp_path: Path) -> No
 
 @pytest.mark.asyncio
 async def test_scheduled_storage_timeseries_heal_pending(tmp_path: Path) -> None:
-    storage = ScheduledStorage(tmp_path)
+    storage = ScheduledStorage(
+        tmp_path,
+        table_attrs={"ashare.kline.1d.raw.living": {"freq": "1d"}},
+    )
     pq = ParquetStorage(
         data_dir=str(tmp_path),
         category="timeseries",

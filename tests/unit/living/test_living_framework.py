@@ -274,7 +274,7 @@ def test_cli_living_commands(config_dir, monkeypatch):
             )
 
     monkeypatch.setattr(
-        "cq.data.living.cli.LivingProviderRegistry.create",
+        "cq.data.living.provider.registry.LivingProviderRegistry.create",
         lambda p, table: _FakeProbeProvider(p.name, table, ok=True),
     )
 
@@ -287,7 +287,7 @@ def test_cli_living_commands(config_dir, monkeypatch):
 
     # 3. probe 异常退出码校验（任一数据源失败应返回 exit_code=1）
     monkeypatch.setattr(
-        "cq.data.living.cli.LivingProviderRegistry.create",
+        "cq.data.living.provider.registry.LivingProviderRegistry.create",
         lambda p, table: _FakeProbeProvider(p.name, table, ok=False),
     )
     result_probe_fail = runner.invoke(app, ["living", "probe", "--config", str(yaml_path)])

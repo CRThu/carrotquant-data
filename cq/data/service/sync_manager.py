@@ -7,6 +7,7 @@ import polars as pl
 from cq.data.logger import get_logger
 from ..config.settings import settings
 from ..provider.provider_manager import ProviderManager
+from ..utils.deps import require_extra
 from ..storage.metadata import detect_parquet_layout, refresh_metadata_from_storage, resolve_table_dir
 from ..storage.storage_factory import StorageFactory
 from ..utils.time_utils import ts_to_iso, ts_to_str
@@ -62,6 +63,9 @@ class SyncManager:
         if isinstance(formats, str):
             formats = [formats]
 
+        # 入口统一预检 providers extra（进程级缓存，通过一次后零重复扫描）
+        require_extra("providers", feature="SyncManager.sync")
+
         time_info = f"range=[{start_date or 'epoch_start'} -> {end_date or 'latest_now'}]"
         logger.info(f"[*] Starting orchestrated sync for {table_ids} into {formats} ({time_info}, batch_size={batch_size}, partition={partition}, force_refresh={force_refresh}, symbol_limit={symbol_limit})...")
 
@@ -93,13 +97,47 @@ class SyncManager:
             symbol_limit: 限制同步的证券数量 (常用于生成测试数据)
             partition: 分区粒度
         """
+        # 0. 在获取写锁与任务占位前先完成 Provider 解析与依赖预检（Fail-Fast），
+        # 同时确保后续 partition="auto" 首次建表时能正确读取表规格中的 freq。
+        existing_meta = None
+        for fmt in formats:
+            loaded = self.metadata_mgr.load(table_id, fmt)
+            if loaded:
+                existing_meta = loaded
+                break
+
+        try:
+            if existing_meta is not None:
+                declared_provider = existing_meta.get("provider")
+                if not declared_provider:
+                    logger.warning(f"[Sync] 表 '{table_id}' 的 provider 为 null，跳过同步更新。")
+                    sync_tracker.start_task(table_id, message=f"正在准备同步 {table_id}...")
+                    sync_tracker.finish_task(table_id, success=True, message="provider=null，已跳过更新")
+                    return
+                if str(declared_provider) == "living":
+                    logger.warning(f"[Sync] 表 '{table_id}' 为实时表 (provider=living)，跳过离线同步更新。")
+                    sync_tracker.start_task(table_id, message=f"正在准备同步 {table_id}...")
+                    sync_tracker.finish_task(table_id, success=True, message="provider=living，已跳过离线更新")
+                    return
+                provider = self.provider_mgr.get_provider(
+                    table_id, source=str(declared_provider), **(provider_kwargs or {})
+                )
+            else:
+                provider = self.provider_mgr.get_provider(table_id, **(provider_kwargs or {}))
+            category = provider.get_table_category(table_id)
+        except ValueError as exc:
+            logger.warning(f"[Sync] 表 '{table_id}' 跳过同步更新（{exc}）")
+            sync_tracker.start_task(table_id, message=f"正在准备同步 {table_id}...")
+            sync_tracker.finish_task(table_id, success=True, message=f"已跳过更新: {exc}")
+            return
+
         storages = {}
         table_lock = TableWriteLock(self.data_dir, table_id, blocking=False)
         table_lock.acquire()
         sync_tracker.start_task(table_id, message=f"正在准备同步 {table_id}...")
 
         try:
-            # 1. 契约化解析 effective_batch_size 与 effective_partition
+            # 1. 契约化解析 effective_batch_size 与 effective_partition（此时内置 Provider 规格已就绪）
             if batch_size is not None:
                 effective_batch_size = batch_size
             else:
@@ -123,36 +161,6 @@ class SyncManager:
                         effective_partition = "month"
                     else:
                         effective_partition = "year"
-
-            # 2. 获取驱动与类别（已有 metadata.json 直接采信其中的 provider 字段，不做旧格式回退）
-            existing_meta = None
-            for fmt in formats:
-                loaded = self.metadata_mgr.load(table_id, fmt)
-                if loaded:
-                    existing_meta = loaded
-                    break
-
-            try:
-                if existing_meta is not None:
-                    declared_provider = existing_meta.get("provider")
-                    if not declared_provider:
-                        logger.warning(f"[Sync] 表 '{table_id}' 的 provider 为 null，跳过同步更新。")
-                        sync_tracker.finish_task(table_id, success=True, message="provider=null，已跳过更新")
-                        return
-                    if str(declared_provider) == "living":
-                        logger.warning(f"[Sync] 表 '{table_id}' 为实时表 (provider=living)，跳过离线同步更新。")
-                        sync_tracker.finish_task(table_id, success=True, message="provider=living，已跳过离线更新")
-                        return
-                    provider = self.provider_mgr.get_provider(
-                        table_id, source=str(declared_provider), **(provider_kwargs or {})
-                    )
-                else:
-                    provider = self.provider_mgr.get_provider(table_id, **(provider_kwargs or {}))
-                category = provider.get_table_category(table_id)
-            except ValueError as exc:
-                logger.warning(f"[Sync] 表 '{table_id}' 跳过同步更新（{exc}）")
-                sync_tracker.finish_task(table_id, success=True, message=f"已跳过更新: {exc}")
-                return
 
             reg_src = getattr(provider, "_REGISTERED_SOURCE", None)
             spec = ProviderManager.get_table_spec(table_id)

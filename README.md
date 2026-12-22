@@ -76,14 +76,20 @@ flowchart TB
 ### 1. 通过 PyPI 安装（推荐）
 
 ```bash
-# 作为项目依赖引入（Python SDK）
+# 仅核心本地只读/写入 SDK（零采集/Web 依赖，供 carrotquant-engine[data] 等轻量集成）
 uv add carrotquant-data
 
+# 按需安装可选功能组（providers / server / living / all）
+uv add "carrotquant-data[providers]"     # 全部离线数据采集驱动
+uv add "carrotquant-data[server]"        # FastAPI REST API + Web 控制台 + cqdata CLI
+uv add "carrotquant-data[living]"        # Living 实时守护进程（复用 providers + typer）
+uv add "carrotquant-data[all]"           # 全功能安装
+
 # 作为独立命令行工具安装（全局使用 cqdata CLI）
-uv tool install carrotquant-data
+uv tool install "carrotquant-data[all]"
 
 # 或使用 pip 安装
-pip install carrotquant-data
+pip install "carrotquant-data[all]"
 ```
 
 ### 2. 从 Git Tag 安装（生产版本锁定）

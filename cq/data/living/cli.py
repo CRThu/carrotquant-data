@@ -15,11 +15,9 @@ from cq.data.config.app import AppConfig
 from cq.data.config.loader import resolve_config_path
 from cq.data.config.living import LivingConfig
 from cq.data.config.models import ProxyConfig
-from cq.data.living.provider import LivingProviderRegistry, ProbeResult
-from cq.data.living.runtime import LivingRuntime
-from cq.data.living.server import LivingWSServer
 from cq.data.logger import configure_logging
 from cq.data.service.metadata_reader import MetadataReader
+from cq.data.utils.deps import require_extra
 
 living_app = typer.Typer(
     help="Living 实时行情数据服务命令组",
@@ -47,6 +45,9 @@ async def _serve_living(
     proxy_config: Optional[ProxyConfig] = None,
 ) -> None:
     """构建 LivingRuntime 与纯 WebSocket 网关并阻塞运行直至收到退出信号。"""
+    from cq.data.living.runtime import LivingRuntime
+    from cq.data.living.server import LivingWSServer
+
     living_cfg = cfg.living if isinstance(cfg, AppConfig) else cfg
     runtime = LivingRuntime(
         cfg,
@@ -64,6 +65,8 @@ async def _probe_streams(
     proxy_config: Optional[ProxyConfig] = None,
 ) -> bool:
     """逐流逐源执行真实网络连通性与单包格式探针，返回是否全部健康。"""
+    from cq.data.living.provider import LivingProviderRegistry, ProbeResult
+
     living_cfg = cfg.living if isinstance(cfg, AppConfig) else cfg
     resolved_proxy = (cfg.proxy if isinstance(cfg, AppConfig) else None) if proxy_config is None else proxy_config
     all_ok = True
@@ -113,6 +116,7 @@ def run_cmd(
     """
     前台启动 Living 实时行情采集与 WebSocket 广播守护进程
     """
+    require_extra("living", feature="cqdata living run")
     resolved_config = _resolve_living_config_path(config)
     settings.load_from_file(resolved_config)
     cfg = settings.living
@@ -171,6 +175,7 @@ def probe_cmd(
     """
     执行各数据源的网络连通性、单包响应延迟与数据格式健康检查
     """
+    require_extra("living", feature="cqdata living probe")
     resolved_config = _resolve_living_config_path(config)
     settings.load_from_file(resolved_config)
     typer.secho("[*] 启动数据源探针健康检测...", fg=typer.colors.CYAN)

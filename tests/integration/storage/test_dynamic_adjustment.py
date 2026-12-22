@@ -61,6 +61,8 @@ def populated_kline_and_factor_storage(temp_data_dir):
         "category": "events",
         "format": "parquet",
         "timezone": "Asia/Shanghai",
+        "provider": "baostock",
+        "attrs": {"market": "ashare", "domain": "adj_factor", "source": "baostock"},
         "schema": {"symbol": "String", "datetime": "String", "timestamp": "Int64", "back_adj_factor": "Float64"},
         "statistics": {"start_datetime": "2023-05-10T15:00:00.000+08:00", "end_datetime": "2024-06-04T15:00:00.000+08:00", "total_rows": 3}
     })
@@ -105,6 +107,8 @@ def populated_kline_and_factor_storage(temp_data_dir):
         "category": "timeseries",
         "format": "parquet",
         "timezone": "Asia/Shanghai",
+        "provider": "baostock",
+        "attrs": {"market": "ashare", "domain": "kline", "freq": "1d", "adj": "raw", "source": "baostock"},
         "schema": {
             "symbol": "String", "datetime": "String", "timestamp": "Int64",
             "open": "Float64", "high": "Float64", "low": "Float64", "close": "Float64",
@@ -153,6 +157,8 @@ def populated_kline_and_factor_storage(temp_data_dir):
         "category": "timeseries",
         "format": "parquet",
         "timezone": "Asia/Shanghai",
+        "provider": "tdx",
+        "attrs": {"market": "ashare", "domain": "kline", "freq": "1m", "adj": "raw", "source": "tdx"},
         "schema": {
             "symbol": "String", "datetime": "String", "timestamp": "Int64",
             "open": "Float64", "high": "Float64", "low": "Float64", "close": "Float64",
@@ -268,6 +274,8 @@ def test_end_to_end_static_adj_precedence(populated_kline_and_factor_storage, te
         "category": "timeseries",
         "format": "parquet",
         "timezone": "Asia/Shanghai",
+        "provider": "baostock",
+        "attrs": {"market": "ashare", "domain": "kline", "freq": "1d", "adj": "adj", "source": "baostock"},
         "schema": {
             "symbol": "String", "datetime": "String", "timestamp": "Int64",
             "open": "Float64", "high": "Float64", "low": "Float64", "close": "Float64",
@@ -361,6 +369,8 @@ def test_end_to_end_matrix_adjustment_1d_1m_and_aetf(populated_kline_and_factor_
         "category": "timeseries",
         "format": "parquet",
         "timezone": "Asia/Shanghai",
+        "provider": "stockdb",
+        "attrs": {"market": "aetf", "domain": "kline", "freq": "1d", "adj": "raw", "source": "stockdb"},
         "schema": {
             "symbol": "String", "datetime": "String", "timestamp": "Int64",
             "open": "Float64", "close": "Float64", "volume": "Float64",
@@ -383,9 +393,11 @@ def test_end_to_end_matrix_adjustment_1d_1m_and_aetf(populated_kline_and_factor_
     meta_mgr.save("aetf.adj_factor.stockdb", "parquet", {
         "version": 1,
         "table_id": "aetf.adj_factor.stockdb",
-        "category": "event",
+        "category": "events",
         "format": "parquet",
         "timezone": "Asia/Shanghai",
+        "provider": "stockdb",
+        "attrs": {"market": "aetf", "domain": "adj_factor", "source": "stockdb"},
         "schema": {"symbol": "String", "datetime": "String", "timestamp": "Int64", "back_adj_factor": "Float64"},
         "statistics": {
             "start_datetime": "2024-06-04T15:00:00.000+08:00",
@@ -431,10 +443,16 @@ def test_end_to_end_5m_csv_aetf_1m_aindex_and_factor_source(populated_kline_and_
         "close": [10.2, 10.4],
         "volume": [500.0, 600.0],
     })
-    writer.write("ashare.kline.5m.raw.tdx", df_5m_tdx, category="timeseries", formats=["parquet"], mode="overwrite")
+    writer.write(
+        "ashare.kline.5m.raw.tdx", df_5m_tdx, category="timeseries", formats=["parquet"], mode="overwrite",
+        attrs={"market": "ashare", "domain": "kline", "freq": "5m", "adj": "raw", "source": "tdx"}, tz="Asia/Shanghai",
+    )
 
     df_5m_adj_bs = df_5m_tdx.with_columns(pl.lit(77.0).alias("close"))
-    writer.write("ashare.kline.5m.adj.baostock", df_5m_adj_bs, category="timeseries", formats=["parquet"], mode="overwrite")
+    writer.write(
+        "ashare.kline.5m.adj.baostock", df_5m_adj_bs, category="timeseries", formats=["parquet"], mode="overwrite",
+        attrs={"market": "ashare", "domain": "kline", "freq": "5m", "adj": "adj", "source": "baostock"}, tz="Asia/Shanghai",
+    )
 
     # 5m 动态复权 (tdx + baostock 1.5 因子) & 5m 静态直读 (baostock)
     df_5m_dyn = cq.data.timeseries.read(market="ashare", domain="kline", freq="5m", adj="adj", source="tdx", symbols="sh.600000")
@@ -452,7 +470,10 @@ def test_end_to_end_5m_csv_aetf_1m_aindex_and_factor_source(populated_kline_and_
         "timestamp": [1717570800000],
         "back_adj_factor": [2.5],
     })
-    writer.write("ashare.adj_factor.stockdb", df_stockdb_factor, category="events", formats=["parquet"], mode="overwrite")
+    writer.write(
+        "ashare.adj_factor.stockdb", df_stockdb_factor, category="events", formats=["parquet"], mode="overwrite",
+        attrs={"market": "ashare", "domain": "adj_factor", "source": "stockdb"}, tz="Asia/Shanghai",
+    )
 
     df_cross = cq.data.timeseries.read(market="ashare", domain="kline", 
         freq="5m", adj="adj", source="tdx", factor_source="stockdb", symbols="sh.600000"
@@ -472,15 +493,22 @@ def test_end_to_end_5m_csv_aetf_1m_aindex_and_factor_source(populated_kline_and_
         "close": [10.4],
         "volume": [1200.0],
     })
-    writer.write("ashare.kline.1d.raw.tdx", df_csv_kline, category="timeseries", formats=["csv"], mode="overwrite")
+    writer.write(
+        "ashare.kline.1d.raw.tdx", df_csv_kline, category="timeseries", formats=["csv"], mode="overwrite",
+        attrs={"market": "ashare", "domain": "kline", "freq": "1d", "adj": "raw", "source": "tdx"}, tz="Asia/Shanghai",
+    )
     writer.write("ashare.adj_factor.baostock", pl.DataFrame({
         "symbol": ["sh.600000"],
         "datetime": ["2024-06-05T15:00:00.000+08:00"],
         "timestamp": [1717570800000],
         "back_adj_factor": [1.5],
-    }), category="events", formats=["csv"], mode="overwrite")
+    }), category="events", formats=["csv"], mode="overwrite",
+        attrs={"market": "ashare", "domain": "adj_factor", "source": "baostock"}, tz="Asia/Shanghai",
+    )
 
-    df_csv_adj = cq.data.timeseries.read(market="ashare", domain="kline", freq="1d", adj="adj", source="tdx", format="csv", symbols="sh.600000")
+    df_csv_adj = cq.data.timeseries.read(
+        market="ashare", domain="kline", freq="1d", adj="adj", source="tdx", format="csv", factor_source="baostock", symbols="sh.600000"
+    )
     assert df_csv_adj["close"].to_list() == pytest.approx([10.4 * 1.5])
     m_csv_adj = cq.data.timeseries.matrix(market="ashare", domain="kline", 
         fields="close", freq="1d", adj="adj", source="tdx", format="csv", factor_source="baostock", symbols="sh.600000"
@@ -496,13 +524,18 @@ def test_end_to_end_5m_csv_aetf_1m_aindex_and_factor_source(populated_kline_and_
         "close": [3.62, 3.65],
         "volume": [1000.0, 1100.0],
     })
-    writer.write("aetf.kline.1m.raw.stockdb", etf_1m, category="timeseries", formats=["parquet"], mode="overwrite")
+    writer.write(
+        "aetf.kline.1m.raw.stockdb", etf_1m, category="timeseries", formats=["parquet"], mode="overwrite",
+        attrs={"market": "aetf", "domain": "kline", "freq": "1m", "adj": "raw", "source": "stockdb"}, tz="Asia/Shanghai",
+    )
     writer.write("aetf.adj_factor.stockdb", pl.DataFrame({
         "symbol": ["sh.510300"],
         "datetime": ["2024-06-04T15:00:00.000+08:00"],
         "timestamp": [1717484400000],
         "back_adj_factor": [1.1],
-    }), category="events", formats=["parquet"], mode="overwrite")
+    }), category="events", formats=["parquet"], mode="overwrite",
+        attrs={"market": "aetf", "domain": "adj_factor", "source": "stockdb"}, tz="Asia/Shanghai",
+    )
 
     df_etf_1m = cq.data.timeseries.read(market="aetf", domain="kline", freq="1m", adj="adj", symbols="sh.510300")
     assert df_etf_1m["close"].to_list() == pytest.approx([3.62 * 1.1, 3.65 * 1.1])
@@ -516,8 +549,15 @@ def test_end_to_end_5m_csv_aetf_1m_aindex_and_factor_source(populated_kline_and_
         "timestamp": [1717484400000],
         "close": [3100.0],
     })
-    writer.write("aindex.kline.1d.raw.baostock", idx_1d, category="timeseries", formats=["parquet"], mode="overwrite")
-    writer.write("aindex.kline.1m.raw.tdx", etf_1m.with_columns(pl.lit("sh.000001").alias("symbol"), pl.lit(3105.0).alias("close")), category="timeseries", formats=["parquet"], mode="overwrite")
+    writer.write(
+        "aindex.kline.1d.raw.baostock", idx_1d, category="timeseries", formats=["parquet"], mode="overwrite",
+        attrs={"market": "aindex", "domain": "kline", "freq": "1d", "adj": "raw", "source": "baostock"}, tz="Asia/Shanghai",
+    )
+    writer.write(
+        "aindex.kline.1m.raw.tdx", etf_1m.with_columns(pl.lit("sh.000001").alias("symbol"), pl.lit(3105.0).alias("close")),
+        category="timeseries", formats=["parquet"], mode="overwrite",
+        attrs={"market": "aindex", "domain": "kline", "freq": "1m", "adj": "raw", "source": "tdx"}, tz="Asia/Shanghai",
+    )
 
     assert cq.data.timeseries.read(market="aindex", domain="kline", freq="1d", symbols="sh.000001")["close"].to_list() == [3100.0]
     assert cq.data.timeseries.read(market="aindex", domain="kline", freq="1m", source="tdx", symbols="sh.000001")["close"].to_list() == [3105.0, 3105.0]

@@ -115,7 +115,7 @@ def test_server_cmd_configures_and_starts_uvicorn_with_browser(isolated_settings
         patch.object(settings, "configure") as mock_configure,
         patch("cq.data.entrypoints.cli.configure_logging") as mock_logger,
         patch("cq.data.entrypoints.cli.threading.Timer", return_value=timer_mock) as mock_timer,
-        patch("cq.data.entrypoints.cli.uvicorn.run") as mock_uvicorn,
+        patch("uvicorn.run") as mock_uvicorn,
     ):
         result = runner.invoke(
             app,

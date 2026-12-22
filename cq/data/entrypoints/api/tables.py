@@ -36,6 +36,7 @@ from cq.data.entrypoints.python_api import (
 from cq.data.provider.provider_manager import ProviderManager
 from cq.data.service.metadata_reader import MetadataReader
 from cq.data.storage.metadata import load_metadata, resolve_table_root
+from cq.data.utils.deps import format_install_hint, has_extra
 
 router = APIRouter(prefix="/api/v1", tags=["tables"])
 
@@ -76,7 +77,8 @@ def api_list_all_tables(format: str = "auto"):
 def api_list_sources():
     """获取系统当前已加载/注册的所有数据源驱动清单及其支持的数据表列表。"""
     try:
-        sources = list_sources()
+        providers_installed = has_extra("providers")
+        sources = list_sources() if providers_installed else ProviderManager.get_all_sources()
         result = []
         for src in sources:
             src_spec = ProviderManager.get_source_spec(src)
@@ -90,10 +92,13 @@ def api_list_sources():
                     "table_count": len(supported_tables),
                 }
             )
-        return {
+        payload: Dict[str, Any] = {
             "total": len(result),
             "sources": result,
         }
+        if not providers_installed:
+            payload["message"] = f"未安装 providers 可选依赖，仅展示已注册的自定义/免依赖源。{format_install_hint('providers')}"
+        return payload
     except Exception as e:
         handle_endpoint_exception(e, "GET sources")
 
@@ -105,6 +110,8 @@ def api_list_tables_detailed():
     按照权威优先级（Baostock -> 通达信 -> StockDB -> 东方财富 -> 外部自定义）进行清晰组织排序。
     """
     try:
+        if has_extra("providers"):
+            ProviderManager.ensure_builtin_providers()
         mount_dirs = [Path(m) for m in settings.mounts]
         disk_tables = {t["table_id"] for t in list_tables(format="auto")}
         result = []
@@ -155,7 +162,8 @@ def api_list_tables_detailed():
 
             base_info = known_map.get(table_id)
             if base_info is None:
-                disk_category = (first_meta or {}).get("category") or "events"
+                raw_cat = (first_meta or {}).get("category")
+                disk_category = raw_cat if isinstance(raw_cat, str) and raw_cat.strip() else "unknown"
                 disk_provider = (first_meta or {}).get("provider")
                 base_info = {
                     "table_id": table_id,

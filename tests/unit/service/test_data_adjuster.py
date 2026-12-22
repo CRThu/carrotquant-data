@@ -538,14 +538,34 @@ class TestAdjustmentFactorsAndMatrixAdjuster:
                 reader=reader,
             )
 
-    def test_resolve_kline_table_id_branches(self, monkeypatch):
-        """验证 _resolve_kline_table_id 的维度解析、歧义拦截与无匹配返回 None 分支。"""
+    def test_resolve_kline_table_id_branches(self):
+        """验证 _resolve_kline_table_id 仅基于本地 MetadataReader 的解析、歧义拦截与无匹配返回 None 分支。"""
         assert (
             DataAdjuster._resolve_kline_table_id(
                 market="ashare",
                 kline_source="baostock",
                 freq="5m",
                 adj_mode="adj",
+            )
+            is None
+        )
+
+        class _SingleMetaReader:
+            def find_tables(self, **kw):
+                if kw.get("market") == "ashare" and kw.get("freq") == "5m" and kw.get("adj") == "adj":
+                    return ["ashare.kline.5m.adj.baostock"]
+                return []
+
+            def filter_tables_by_source(self, table_ids, source, format="auto"):
+                return [tid for tid in table_ids if tid == "ashare.kline.5m.adj.baostock" and source == "baostock"]
+
+        assert (
+            DataAdjuster._resolve_kline_table_id(
+                market="ashare",
+                kline_source="baostock",
+                freq="5m",
+                adj_mode="adj",
+                metadata_reader=_SingleMetaReader(),
             )
             == "ashare.kline.5m.adj.baostock"
         )
@@ -555,36 +575,18 @@ class TestAdjustmentFactorsAndMatrixAdjuster:
                 kline_source="custom",
                 freq="1d",
                 adj_mode="raw",
+                metadata_reader=_SingleMetaReader(),
             )
             is None
         )
 
-        # 多匹配歧义抛 ValueError
-        from cq.data.provider.base import TableSpec
-        from cq.data.provider.provider_manager import ProviderManager
-
-        dup = [
-            TableSpec(table_id="t1", category="timeseries", source="s"),
-            TableSpec(table_id="t2", category="timeseries", source="s"),
-        ]
-        monkeypatch.setattr(ProviderManager, "find_tables", classmethod(lambda cls, **kw: dup))
-        with pytest.raises(ValueError, match="Ambiguous kline tables"):
-            DataAdjuster._resolve_kline_table_id(
-                market="ashare",
-                kline_source="s",
-                freq="1d",
-                adj_mode="raw",
-            )
-
         # 本地 MetadataReader 返回多张匹配表时抛出 Ambiguous local kline tables
-        monkeypatch.setattr(ProviderManager, "find_tables", classmethod(lambda cls, **kw: []))
-
         class _DupMetaReader:
             def find_tables(self, **kw):
                 return ["local_a", "local_b"]
 
-            def get_attrs(self, tid, format="auto"):
-                return {"source": "custom"}
+            def filter_tables_by_source(self, table_ids, source, format="auto"):
+                return list(table_ids) if source == "custom" else []
 
         with pytest.raises(ValueError, match="Ambiguous local kline tables"):
             DataAdjuster._resolve_kline_table_id(
@@ -612,6 +614,7 @@ class TestAdjustmentFactorsAndMatrixAdjuster:
             category="timeseries",
             formats=["parquet"],
             mode="overwrite",
+            attrs={"market": "ashare", "domain": "kline", "freq": "1d", "adj": "adj", "source": "baostock"},
             tz="Asia/Shanghai",
         )
         mat = DataAdjuster.resolve_matrix(

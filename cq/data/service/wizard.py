@@ -10,7 +10,8 @@ from cq.data.entrypoints.python_api import sync
 
 
 def discover_supported_tables() -> List[str]:
-    """获取所有已注册驱动支持的 table_id 清单。"""
+    """获取所有已注册驱动支持的 table_id 清单（入口自动触发 providers extra 预检与加载）。"""
+    ProviderManager.ensure_builtin_providers()
     return sorted({spec.table_id for spec in ProviderManager.list_table_specs()})
 
 

@@ -1,4 +1,5 @@
 import copy
+import importlib
 import inspect
 import threading
 from dataclasses import replace
@@ -8,7 +9,19 @@ from zoneinfo import ZoneInfo
 from cq.data.config import settings
 from cq.data.provider.base import BaseProvider, SourceSpec, TableSpec, VALID_CATEGORIES
 from cq.data.storage.metadata import build_table_attrs as _build_table_attrs, resolve_write_timezone
+from cq.data.utils.deps import require_extra
 from cq.data.utils.time_utils import DEFAULT_TIMEZONE
+
+# 内置数据源模块单点映射（按需导入，避免 import cq.data 急切拉起采集重依赖）
+_BUILTIN_PROVIDER_MODULES: Dict[str, str] = {
+    "baostock": "cq.data.provider.baostock_provider",
+    "eastmoney": "cq.data.provider.eastmoney_provider",
+    "tdx": "cq.data.provider.tdx_provider",
+    "stockdb": "cq.data.provider.stockdb",
+    "qmt": "cq.data.provider.qmt_provider",
+    "yahoo": "cq.data.provider.yahoo_provider",
+    "fred": "cq.data.provider.fred_provider",
+}
 
 
 def _normalize_table_spec(
@@ -269,12 +282,38 @@ class ProviderManager:
             except Exception:
                 pass
 
+    @classmethod
+    def ensure_builtin_provider(cls, source: str) -> None:
+        """按需加载单个内置 Provider；缺失可选依赖时立即抛 ImportError（Fail-Fast）。"""
+        module_path = _BUILTIN_PROVIDER_MODULES.get(source)
+        if module_path is None:
+            return
+        with cls._lock:
+            if source in cls._registry:
+                return
+        require_extra("providers", feature=f"内置数据源 '{source}'")
+        importlib.import_module(module_path)
+
+    @classmethod
+    def ensure_builtin_providers(cls) -> None:
+        """一次性校验 providers extra 并加载全部内置 Provider，避免同步/发现中途缺失依赖。"""
+        require_extra("providers", feature="内置数据采集驱动 (providers)")
+        for source, module_path in _BUILTIN_PROVIDER_MODULES.items():
+            with cls._lock:
+                already_loaded = source in cls._registry
+            if not already_loaded:
+                importlib.import_module(module_path)
+
     def get_provider_by_source(self, source: str, **kwargs) -> BaseProvider:
         """
         根据 source 标识符直接获取对应的 Provider 实例，自动合入顶层 providers 配置。
         - 无显式 kwargs：线程安全地复用共享实例；当配置快照变更时原子重建（不强杀在途旧实例）。
         - 显式传入 kwargs：返回独立临时实例，不污染或销毁共享缓存。
         """
+        with self._lock:
+            registered = source in self._registry
+        if not registered and source in _BUILTIN_PROVIDER_MODULES:
+            self.ensure_builtin_provider(source)
         with self._lock:
             if source not in self._registry:
                 raise ValueError(f"Unsupported data source: {source}")
@@ -326,6 +365,9 @@ class ProviderManager:
             resolved_source = source
         else:
             spec = self._table_specs.get(table_id)
+            if spec is None:
+                self.ensure_builtin_providers()
+                spec = self._table_specs.get(table_id)
             if spec is None:
                 raise ValueError(
                     f"Table '{table_id}' is not registered in ProviderManager and no explicit source was provided."

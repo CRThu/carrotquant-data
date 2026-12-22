@@ -461,6 +461,8 @@ def test_ashare_kline_get_matrix_dynamic_adjustment(temp_env, monkeypatch):
         category="timeseries",
         formats=["parquet"],
         mode="overwrite",
+        attrs={"market": "ashare", "domain": "kline", "freq": "1d", "adj": "raw", "source": "baostock"},
+        tz="Asia/Shanghai",
     )
     writer.write(
         table_id=factor_table,
@@ -475,6 +477,8 @@ def test_ashare_kline_get_matrix_dynamic_adjustment(temp_env, monkeypatch):
         category="events",
         formats=["parquet"],
         mode="overwrite",
+        attrs={"market": "ashare", "domain": "adj_factor", "source": "baostock"},
+        tz="Asia/Shanghai",
     )
 
     m_adj = cq.data.timeseries.matrix(

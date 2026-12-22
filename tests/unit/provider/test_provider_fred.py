@@ -10,10 +10,11 @@ import pytest
 
 from cq.data.config import settings
 from cq.data.config.models import ProxyConfig
-from cq.data.provider import FredProvider, ProviderManager
+from cq.data.provider import ProviderManager
 from cq.data.provider.fred_provider import (
     FRED_ALL_RATE_SPECS,
     FredDataError,
+    FredProvider,
 )
 from cq.data.service.reader import DataReader
 from cq.data.service.sync_manager import SyncManager

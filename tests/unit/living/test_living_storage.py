@@ -1044,7 +1044,7 @@ async def test_scheduled_storage_watermark_timeseries_cross_utc_year(tmp_path: P
     tz_la = "America/Los_Angeles"
     ts_dec30 = int(datetime(2026, 12, 30, 16, 0, 0, tzinfo=ZoneInfo(tz_la)).timestamp() * 1000)
     ts_dec31 = int(datetime(2026, 12, 31, 16, 30, 0, tzinfo=ZoneInfo(tz_la)).timestamp() * 1000)
-    persister = ScheduledStorage(tmp_path, timezone=tz_la)
+    persister = ScheduledStorage(tmp_path, timezone=tz_la, table_attrs={"us.kline.1d": {"freq": "1d"}})
     res = TableFetchResult(
         columns=["symbol", "datetime", "timestamp", "close"],
         rows=[
@@ -1070,7 +1070,7 @@ async def test_scheduled_storage_timeseries_monthly_partition_watermark(tmp_path
     tz_sh = "Asia/Shanghai"
     ts_d1 = int(datetime(2026, 12, 17, 15, 0, 0, tzinfo=ZoneInfo(tz_sh)).timestamp() * 1000)
     ts_d2 = int(datetime(2026, 12, 18, 15, 0, 0, tzinfo=ZoneInfo(tz_sh)).timestamp() * 1000)
-    persister = ScheduledStorage(tmp_path, timezone=tz_sh)
+    persister = ScheduledStorage(tmp_path, timezone=tz_sh, table_attrs={"ashare.kline.1m": {"freq": "1m"}})
     res = TableFetchResult(
         columns=["symbol", "datetime", "timestamp", "close"],
         rows=[

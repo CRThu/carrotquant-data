@@ -117,7 +117,7 @@ class DataReader:
         return detect_mounted_table_format(self.data_dir, self._mount_dirs, table_id, requested_format)
 
     def _get_table_category(self, table_id: str, fmt: str) -> str:
-        """从元数据或 ProviderManager 推断数据集类别 ('timeseries'、'events' 或 'fields')"""
+        """从本地 metadata.json 读取数据集类别 ('timeseries'、'events' 或 'fields')"""
         return resolve_table_category(self._resolve_root(table_id, fmt), table_id, fmt)
 
     def _apply_column_selection(self, df: pl.DataFrame, columns: Optional[Union[str, List[str]]]) -> pl.DataFrame:
@@ -764,7 +764,12 @@ class DataReader:
             return pl.LazyFrame()
 
         table_tz = self._resolve_table_timezone(table_id, fmt, explicit_tz=tz)
-        category = self._get_table_category(table_id, fmt)
+        # 存在 metadata.json 时严格读取其 category（缺失即报错）；无 metadata.json 的物理探测沿用调用方显式 target_category
+        category = (
+            self._get_table_category(table_id, fmt)
+            if (table_dir / "metadata.json").is_file()
+            else target_category
+        )
         start_ts = parse_date_to_ts(start_date, source_tz=table_tz) if start_date else None
         end_ts = align_to_day_end(parse_date_to_ts(end_date, source_tz=table_tz), display_tz=table_tz) if end_date else None
 

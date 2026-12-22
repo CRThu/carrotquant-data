@@ -14,7 +14,6 @@ import polars as pl
 
 from cq.data.service.models import MatrixData
 from cq.data.service.protocols import DataReaderProtocol, MetadataReaderProtocol
-from cq.data.provider.provider_manager import ProviderManager
 from cq.data.service.reader import DataReader, get_data_reader, ts_array_to_day_keys, ts_to_local_date_expr
 from cq.data.service.metadata_reader import MetadataReader
 from cq.data.utils.time_utils import DEFAULT_TIMEZONE
@@ -440,48 +439,29 @@ class DataAdjuster:
         format: str = "auto",
         metadata_reader: Optional[MetadataReaderProtocol] = None,
     ) -> Optional[str]:
-        """按结构化维度 (market/domain/freq/adj/source) 解析 table_id：优先注册表，次之本地 metadata attrs。"""
-        matches = ProviderManager.find_tables(
-            source=kline_source,
+        """仅基于本地 metadata.json['attrs'] 解析唯一 kline table_id（唯一真相，零 ProviderManager 回退）。"""
+        if metadata_reader is None:
+            return None
+        local_matches = metadata_reader.find_tables(
+            format=format,
             market=market,
             domain=domain,
             freq=freq,
             adj=adj_mode,
         )
-        if len(matches) == 1:
-            return matches[0].table_id
-        if len(matches) > 1:
-            raise ValueError(
-                f"Ambiguous kline tables for market={market!r}, freq={freq!r}, "
-                f"adj={adj_mode!r}, source={kline_source!r}: {[m.table_id for m in matches]}"
-            )
-
-        if metadata_reader is not None:
-            local_matches = metadata_reader.find_tables(
+        if kline_source is not None:
+            local_matches = metadata_reader.filter_tables_by_source(
+                local_matches,
+                kline_source,
                 format=format,
-                market=market,
-                domain=domain,
-                freq=freq,
-                adj=adj_mode,
             )
-            if kline_source is not None:
-                filtered_local: List[str] = []
-                for tid in local_matches:
-                    spec = ProviderManager.get_table_spec(tid)
-                    if spec is not None:
-                        if spec.source == kline_source:
-                            filtered_local.append(tid)
-                        continue
-                    if metadata_reader.get_attrs(tid, format=format).get("source") == kline_source:
-                        filtered_local.append(tid)
-                local_matches = filtered_local
-            if len(local_matches) == 1:
-                return local_matches[0]
-            if len(local_matches) > 1:
-                raise ValueError(
-                    f"Ambiguous local kline tables for market={market!r}, freq={freq!r}, "
-                    f"adj={adj_mode!r}, source={kline_source!r}: {local_matches}"
-                )
+        if len(local_matches) == 1:
+            return local_matches[0]
+        if len(local_matches) > 1:
+            raise ValueError(
+                f"Ambiguous local kline tables for market={market!r}, freq={freq!r}, "
+                f"adj={adj_mode!r}, source={kline_source!r}: {local_matches}"
+            )
         return None
 
     @classmethod
@@ -508,7 +488,7 @@ class DataAdjuster:
     ) -> MatrixData:
         """
         统一矩阵读取与后复权解析入口：
-        - 全程基于结构化维度 (market/domain/freq/adj/source) 从 ProviderManager 或本地 metadata attrs 定位表
+        - 全程基于本地 metadata.json['attrs'] 定位表（唯一真相，零 ProviderManager 回退）
         - adj='raw': 直接读取原始行情矩阵
         - adj='adj': 优先直读静态 adj 表，缺失时读取 raw 矩阵并应用日频后复权因子原地折算
         """
@@ -614,20 +594,33 @@ class DataAdjuster:
 
         resolved_factor_id = factor_table_id
         if not resolved_factor_id and market:
-            same_source = ProviderManager.find_tables(
-                source=kline_source, market=market, domain="adj_factor"
+            all_factors = [
+                tid
+                for tid in active_meta.find_tables(
+                    format=format, market=market, domain="adj_factor"
+                )
+                if active_meta.get_table_category(
+                    tid, active_meta.determine_format(tid, format)
+                ) == "events"
+            ]
+            same_source = (
+                active_meta.filter_tables_by_source(
+                    all_factors,
+                    kline_source,
+                    format=format,
+                )
+                if kline_source is not None
+                else []
             )
             if len(same_source) == 1:
-                resolved_factor_id = same_source[0].table_id
-            else:
-                all_factors = ProviderManager.find_tables(market=market, domain="adj_factor")
-                if len(all_factors) == 1:
-                    resolved_factor_id = all_factors[0].table_id
-                elif len(all_factors) > 1:
-                    raise ValueError(
-                        f"Multiple adj_factor tables exist for market={market!r}: "
-                        f"{[f.table_id for f in all_factors]}. Please specify factor_table_id explicitly."
-                    )
+                resolved_factor_id = same_source[0]
+            elif len(all_factors) == 1:
+                resolved_factor_id = all_factors[0]
+            elif len(all_factors) > 1:
+                raise ValueError(
+                    f"Multiple adj_factor tables exist for market={market!r}: "
+                    f"{all_factors}. Please specify factor_table_id explicitly."
+                )
 
         if not resolved_factor_id:
             raise ValueError("factor_table_id is required for dynamic matrix adjustment.")

@@ -629,7 +629,7 @@ def test_cli_living_probe_and_removed_compact(config_dir):
     assert res_compact.exit_code != 0
 
     with patch(
-        "cq.data.living.cli.LivingProviderRegistry.create",
+        "cq.data.living.provider.registry.LivingProviderRegistry.create",
         side_effect=lambda pcfg, table: _MockQuoteProvider(pcfg.name, table),
     ):
         res_probe = runner.invoke(

@@ -287,7 +287,10 @@ async def test_living_qmt_ws_shared_stream_and_scheduled_tables_e2e(mock_qmt_gat
     cache = SnapshotCache()
     ctx = LivingContext(living_cfg, cache=cache, storage_dir=str(storage_dir))
     cal_svc = TradeCalendarService(config=cal_cfg, market="cn_stock")
-    storage = ScheduledStorage(str(storage_dir))
+    storage = ScheduledStorage(
+        str(storage_dir),
+        table_attrs={"ashare.kline.1d.raw.living": {"freq": "1d"}},
+    )
 
     ts_runner = ScheduledTableRunner(
         config=living_cfg.timeseries[0],

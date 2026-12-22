@@ -10,7 +10,6 @@ from typing import Any, List, Tuple, Dict, Optional, Sequence, Union
 
 from cq.data.config import settings
 from cq.data.service.metadata_manager import MetadataManager
-from cq.data.provider.provider_manager import ProviderManager
 from cq.data.storage.metadata import (
     detect_mounted_table_format,
     load_metadata,
@@ -23,16 +22,14 @@ from cq.data.utils.time_utils import ts_to_iso
 
 
 def resolve_table_category(base_dir: Path, table_id: str, fmt: str) -> str:
-    """从元数据或 ProviderManager 注册表推断数据集类别 ('timeseries' | 'events' | 'fields')。"""
+    """从本地 metadata.json 读取数据集类别 ('timeseries' | 'events' | 'fields')，缺失时显式报错（零回退）。"""
     meta = load_metadata(base_dir, table_id, fmt)
-    if "category" in meta:
-        return meta["category"]
-
-    spec = ProviderManager.get_table_spec(table_id)
-    if spec is not None:
-        return spec.category
-
-    return "timeseries"
+    category = meta.get("category")
+    if isinstance(category, str) and category.strip():
+        return category.strip().lower()
+    raise ValueError(
+        f"Table '{table_id}' (format='{fmt}') metadata.json 缺失有效的 'category' 字段。"
+    )
 
 
 class MetadataReader:
@@ -64,12 +61,12 @@ class MetadataReader:
     def _resolve_root(self, table_id: str, fmt: str) -> Path:
         return resolve_table_root(self.data_dir, self._mount_dirs, table_id, fmt)
 
-    def _determine_format(self, table_id: str, requested_format: str = "auto") -> str:
-        """根据本地磁盘文件存在情况智能判断实际存储格式"""
+    def determine_format(self, table_id: str, requested_format: str = "auto") -> str:
+        """根据本地磁盘文件存在情况确定实际存储格式。"""
         return detect_mounted_table_format(self.data_dir, self._mount_dirs, table_id, requested_format)
 
-    def _get_table_category(self, table_id: str, fmt: str) -> str:
-        """获知表的数据分类 ('timeseries'、'events' 或 'fields')，优先读取本地元数据"""
+    def get_table_category(self, table_id: str, fmt: str) -> str:
+        """从本地 metadata.json 读取数据集类别 ('timeseries' | 'events' | 'fields')，缺失时显式报错。"""
         return resolve_table_category(self._resolve_root(table_id, fmt), table_id, fmt)
 
     def list_formats(self, table_id: str) -> List[str]:
@@ -130,7 +127,7 @@ class MetadataReader:
         Returns:
             List[str]: 唯一代码列表
         """
-        fmt = self._determine_format(table_id, format)
+        fmt = self.determine_format(table_id, format)
         root_dir = self._resolve_root(table_id, fmt)
         category = resolve_table_category(root_dir, table_id, fmt)
         storage = StorageFactory.get_storage(
@@ -154,7 +151,7 @@ class MetadataReader:
             Tuple[str, str]: 起止 ISO 时间，如 ('2020-01-01T15:00:00.000+08:00', '2024-06-30T15:00:00.000+08:00')
                              若无有效时间戳返回 ('', '')
         """
-        fmt = self._determine_format(table_id, format)
+        fmt = self.determine_format(table_id, format)
         root_dir = self._resolve_root(table_id, fmt)
         meta = load_metadata(root_dir, table_id, fmt)
         stats = meta.get("statistics", {})
@@ -182,7 +179,7 @@ class MetadataReader:
 
     def get_timezone(self, table_id: str, format: str = "auto") -> str:
         """获取指定表在 metadata.json 中记录的市场时区（缺失时严格抛错）。"""
-        fmt = self._determine_format(table_id, format)
+        fmt = self.determine_format(table_id, format)
         root_dir = self._resolve_root(table_id, fmt)
         meta = load_metadata(root_dir, table_id, fmt)
         return resolve_table_timezone(meta, table_id=table_id)
@@ -206,7 +203,7 @@ class MetadataReader:
         Returns:
             Dict[str, str]: 例如 {"symbol": "String", "timestamp": "Int64", "close": "Float64"}
         """
-        fmt = self._determine_format(table_id, format)
+        fmt = self.determine_format(table_id, format)
         root_dir = self._resolve_root(table_id, fmt)
         meta = load_metadata(root_dir, table_id, fmt)
         return meta.get("schema", {})
@@ -222,7 +219,7 @@ class MetadataReader:
         Returns:
             int: 物理记录总行数
         """
-        fmt = self._determine_format(table_id, format)
+        fmt = self.determine_format(table_id, format)
         root_dir = self._resolve_root(table_id, fmt)
         meta = load_metadata(root_dir, table_id, fmt)
         stats = meta.get("statistics", {})
@@ -242,7 +239,7 @@ class MetadataReader:
 
     def get_attrs(self, table_id: str, format: str = "auto") -> Dict[str, Any]:
         """获取指定表在 metadata.json 中持久化的结构化 attrs 字典。"""
-        fmt = self._determine_format(table_id, format)
+        fmt = self.determine_format(table_id, format)
         root_dir = self._resolve_root(table_id, fmt)
         meta = load_metadata(root_dir, table_id, fmt)
         raw_attrs = meta.get("attrs")
@@ -271,6 +268,53 @@ class MetadataReader:
             matched.add(table_id)
 
         return sorted(matched)
+
+    def find_tables_missing_attrs(self, format: str = "auto") -> List[str]:
+        """返回本地 metadata.json 缺失非空 'attrs' 字段的表 ID 列表（仅用于诊断提示）。"""
+        fmt_norm = format.lower()
+        target_formats = {"parquet", "csv"} if fmt_norm == "auto" else {fmt_norm}
+        table_map = scan_mounted_tables(self.data_dir, self._mount_dirs)
+        missing: set[str] = set()
+        for (table_id, fmt), (root_dir, _) in table_map.items():
+            if fmt not in target_formats:
+                continue
+            meta = load_metadata(root_dir, table_id, fmt)
+            raw_attrs = meta.get("attrs")
+            if not isinstance(raw_attrs, dict) or not raw_attrs:
+                missing.add(table_id)
+        return sorted(missing)
+
+    def filter_tables_by_source(
+        self,
+        table_ids: Sequence[str],
+        source: str,
+        format: str = "auto",
+    ) -> List[str]:
+        """以 metadata.json['provider'] 为来源唯一事实来源过滤候选表；仅当 provider 为空（外部静态表）时读取 attrs['source']。"""
+        fmt_norm = format.lower()
+        if fmt_norm not in ("auto", "parquet", "csv"):
+            raise ValueError(f"Unsupported format '{format}'. Must be 'auto', 'parquet', or 'csv'.")
+
+        matched: List[str] = []
+        for tid in table_ids:
+            try:
+                # format="auto" 时只核查最终将被读取的权威优先级格式，避免按 csv 准入却按 parquet 读取
+                resolved_fmt = self.determine_format(tid, fmt_norm) if fmt_norm == "auto" else fmt_norm
+                root_dir = self._resolve_root(tid, resolved_fmt)
+                meta = load_metadata(root_dir, tid, resolved_fmt)
+            except FileNotFoundError:
+                continue
+            if not meta:
+                continue
+            provider = meta.get("provider")
+            if isinstance(provider, str) and provider.strip():
+                if provider.strip() == source:
+                    matched.append(tid)
+                continue
+            attrs = meta.get("attrs")
+            if isinstance(attrs, dict) and attrs.get("source") == source:
+                matched.append(tid)
+        return matched
 
 
 # 快捷导出的单例/包装函数

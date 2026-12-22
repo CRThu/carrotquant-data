@@ -703,7 +703,7 @@ living:
             seen_proxies.append(proxy_config.to_url() if proxy_config is not None else None)
             return _OkProbeProvider()
 
-        monkeypatch.setattr("cq.data.living.cli.LivingProviderRegistry.create", _fake_create)
+        monkeypatch.setattr("cq.data.living.provider.registry.LivingProviderRegistry.create", _fake_create)
         runner = CliRunner()
         res = runner.invoke(cli_app, ["living", "probe", "-c", str(yaml_file), "-s", "ashare.snapshot.living"])
         assert res.exit_code == 0, res.output

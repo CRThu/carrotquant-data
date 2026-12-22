@@ -84,22 +84,47 @@ wheels = [
 
 [[package]]
 name = "carrotquant-data"
-version = "2.0.1"
+version = "2.1.0"
 source = { editable = "." }
 dependencies = [
-    { name = "baostock" },
-    { name = "curl-cffi" },
-    { name = "fastapi" },
     { name = "numpy" },
     { name = "polars" },
     { name = "pydantic" },
     { name = "python-dotenv" },
     { name = "pyyaml" },
+    { name = "tzdata", marker = "sys_platform == 'win32'" },
+]
+
+[package.optional-dependencies]
+all = [
+    { name = "baostock" },
+    { name = "curl-cffi" },
+    { name = "fastapi" },
     { name = "tdxpy" },
     { name = "tenacity" },
     { name = "typer" },
     { name = "uvicorn" },
     { name = "websockets" },
+]
+living = [
+    { name = "baostock" },
+    { name = "curl-cffi" },
+    { name = "tdxpy" },
+    { name = "tenacity" },
+    { name = "typer" },
+    { name = "websockets" },
+]
+providers = [
+    { name = "baostock" },
+    { name = "curl-cffi" },
+    { name = "tdxpy" },
+    { name = "tenacity" },
+    { name = "websockets" },
+]
+server = [
+    { name = "fastapi" },
+    { name = "typer" },
+    { name = "uvicorn" },
 ]
 
 [package.dev-dependencies]
@@ -115,20 +140,25 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "baostock", specifier = ">=0.9.1" },
-    { name = "curl-cffi", specifier = ">=0.7.4" },
-    { name = "fastapi", specifier = ">=0.135.1" },
+    { name = "baostock", marker = "extra == 'providers'", specifier = ">=0.9.1" },
+    { name = "carrotquant-data", extras = ["providers"], marker = "extra == 'living'" },
+    { name = "carrotquant-data", extras = ["providers", "server", "living"], marker = "extra == 'all'" },
+    { name = "curl-cffi", marker = "extra == 'providers'", specifier = ">=0.7.4" },
+    { name = "fastapi", marker = "extra == 'server'", specifier = ">=0.135.1" },
     { name = "numpy", specifier = ">=2.0.0" },
     { name = "polars", specifier = ">=1.39.0" },
     { name = "pydantic", specifier = ">=2.12.5" },
     { name = "python-dotenv", specifier = ">=1.2.2" },
     { name = "pyyaml", specifier = ">=6.0.3" },
-    { name = "tdxpy", specifier = ">=0.2.7" },
-    { name = "tenacity", specifier = ">=9.1.4" },
-    { name = "typer", specifier = ">=0.24.1" },
-    { name = "uvicorn", specifier = ">=0.41.0" },
-    { name = "websockets", specifier = ">=17.4" },
+    { name = "tdxpy", marker = "extra == 'providers'", specifier = ">=0.2.7" },
+    { name = "tenacity", marker = "extra == 'providers'", specifier = ">=9.1.4" },
+    { name = "typer", marker = "extra == 'living'", specifier = ">=0.24.1" },
+    { name = "typer", marker = "extra == 'server'", specifier = ">=0.24.1" },
+    { name = "tzdata", marker = "sys_platform == 'win32'", specifier = ">=2024.1" },
+    { name = "uvicorn", marker = "extra == 'server'", specifier = ">=0.41.0" },
+    { name = "websockets", marker = "extra == 'providers'", specifier = ">=17.4" },
 ]
+provides-extras = ["providers", "server", "living", "all"]
 
 [package.metadata.requires-dev]
 dev = [

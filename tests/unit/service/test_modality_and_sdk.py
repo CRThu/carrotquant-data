@@ -35,8 +35,14 @@ def test_timeseries_read_scan_matrix_and_static_adj_precedence(tmp_path, monkeyp
         "timestamp": [1717570800000],
         "back_adj_factor": [1.5],
     })
-    writer.write("ashare.kline.1d.raw.tdx", df_raw, category="timeseries", formats=["parquet"], mode="overwrite")
-    writer.write("ashare.adj_factor.baostock", df_factor, category="events", formats=["parquet"], mode="overwrite")
+    writer.write(
+        "ashare.kline.1d.raw.tdx", df_raw, category="timeseries", formats=["parquet"], mode="overwrite",
+        attrs={"market": "ashare", "domain": "kline", "freq": "1d", "adj": "raw", "source": "tdx"}, tz="Asia/Shanghai",
+    )
+    writer.write(
+        "ashare.adj_factor.baostock", df_factor, category="events", formats=["parquet"], mode="overwrite",
+        attrs={"market": "ashare", "domain": "adj_factor", "source": "baostock"}, tz="Asia/Shanghai",
+    )
 
     # 1. raw read & scan
     res_raw = cq.data.timeseries.read(market="ashare", domain="kline", source="tdx", symbols="sh.600000")
@@ -75,6 +81,8 @@ def test_timeseries_read_scan_matrix_and_static_adj_precedence(tmp_path, monkeyp
         category="timeseries",
         formats=["parquet"],
         mode="overwrite",
+        attrs={"market": "ashare", "domain": "kline", "freq": "1d", "adj": "adj", "source": "baostock"},
+        tz="Asia/Shanghai",
     )
     res_static = cq.data.timeseries.read(market="ashare", domain="kline", source="baostock", adj="adj", symbols="sh.600000")
     assert res_static["close"].to_list() == [88.0, 88.0]
@@ -100,6 +108,8 @@ def test_timeseries_empty_and_error_branches(tmp_path, monkeypatch):
         category="timeseries",
         formats=["parquet"],
         mode="overwrite",
+        attrs={"market": "aindex", "domain": "kline", "freq": "1d", "adj": "raw", "source": "baostock"},
+        tz="Asia/Shanghai",
     )
     writer.write(
         "ashare.adj_factor.baostock",
@@ -112,6 +122,8 @@ def test_timeseries_empty_and_error_branches(tmp_path, monkeypatch):
         category="events",
         formats=["parquet"],
         mode="overwrite",
+        attrs={"market": "ashare", "domain": "adj_factor", "source": "baostock"},
+        tz="Asia/Shanghai",
     )
     writer.write(
         "ashare.kline.1d.raw.tdx",
@@ -124,6 +136,8 @@ def test_timeseries_empty_and_error_branches(tmp_path, monkeypatch):
         category="timeseries",
         formats=["parquet"],
         mode="overwrite",
+        attrs={"market": "ashare", "domain": "kline", "freq": "1d", "adj": "raw", "source": "tdx"},
+        tz="Asia/Shanghai",
     )
 
     with pytest.raises(ValueError, match="Unsupported adjustment mode"):
@@ -160,6 +174,8 @@ def test_events_and_fields_sdk_and_modality_mismatch(tmp_path, monkeypatch):
         category="events",
         formats=["parquet"],
         mode="overwrite",
+        attrs={"market": "ashare", "domain": "adj_factor", "source": "baostock"},
+        tz="Asia/Shanghai",
     )
     writer.write(
         "ashare.concept.eastmoney",
@@ -171,6 +187,7 @@ def test_events_and_fields_sdk_and_modality_mismatch(tmp_path, monkeypatch):
         category="fields",
         formats=["parquet"],
         mode="overwrite",
+        attrs={"market": "ashare", "domain": "concept", "source": "eastmoney"},
     )
 
     # events read / scan / matrix
@@ -218,8 +235,14 @@ def test_timeseries_scan_adj_is_truly_lazy_and_sort_flag(tmp_path, monkeypatch):
         "timestamp": [1717570800000, 1717657200000],
         "back_adj_factor": [1.5, 2.0],
     })
-    writer.write("ashare.kline.1d.raw.tdx", df_raw, category="timeseries", formats=["parquet"], mode="overwrite")
-    writer.write("ashare.adj_factor.baostock", df_factor, category="events", formats=["parquet"], mode="overwrite")
+    writer.write(
+        "ashare.kline.1d.raw.tdx", df_raw, category="timeseries", formats=["parquet"], mode="overwrite",
+        attrs={"market": "ashare", "domain": "kline", "freq": "1d", "adj": "raw", "source": "tdx"}, tz="Asia/Shanghai",
+    )
+    writer.write(
+        "ashare.adj_factor.baostock", df_factor, category="events", formats=["parquet"], mode="overwrite",
+        attrs={"market": "ashare", "domain": "adj_factor", "source": "baostock"}, tz="Asia/Shanghai",
+    )
 
     # scan(adj="adj") 绝不能触发 read_timeseries 全量物化
     with patch("cq.data.service.query.read_timeseries", side_effect=AssertionError("must stay lazy")):
@@ -318,7 +341,7 @@ def test_top_level_scan_sort_false_and_adjust_lazy_edge_cases(tmp_path, monkeypa
         "timestamp": [1717657200000, 1717570800000],
         "close": [21.0, 10.5],
     })
-    writer.write("ashare.kline.1d.raw.tdx", df_raw, category="timeseries", formats=["parquet"], mode="overwrite")
+    writer.write("ashare.kline.1d.raw.tdx", df_raw, category="timeseries", formats=["parquet"], mode="overwrite", tz="Asia/Shanghai")
 
     lf_top = cq.data.scan("ashare.kline.1d.raw.tdx", columns=["symbol", "close"], sort=False)
     assert lf_top.collect().columns == ["symbol", "close"]
@@ -355,7 +378,7 @@ def test_memory_preflight_guard(tmp_path, monkeypatch):
         "timestamp": [1717570800000, 1717657200000],
         "close": [10.5, 21.0],
     })
-    writer.write("ashare.kline.1d.raw.tdx", df_raw, category="timeseries", formats=["parquet"], mode="overwrite")
+    writer.write("ashare.kline.1d.raw.tdx", df_raw, category="timeseries", formats=["parquet"], mode="overwrite", tz="Asia/Shanghai")
 
     monkeypatch.setattr(mem_util, "get_available_memory", lambda: 10)
     with pytest.raises(MemoryError, match="read_timeseries"):
@@ -393,14 +416,20 @@ def test_timeseries_iter_matrix_by_symbols_and_dates(tmp_path, monkeypatch):
             30.0, 31.0,
         ],
     })
-    writer.write("ashare.kline.1m.raw.tdx", df_raw, category="timeseries", formats=["parquet"], mode="overwrite")
+    writer.write(
+        "ashare.kline.1m.raw.tdx", df_raw, category="timeseries", formats=["parquet"], mode="overwrite",
+        attrs={"market": "ashare", "domain": "kline", "freq": "1m", "adj": "raw", "source": "tdx"}, tz="Asia/Shanghai",
+    )
 
     df_fac = pl.DataFrame({
         "symbol": ["sh.600000", "sh.600000", "sz.000001", "sz.000002"],
         "timestamp": [t0, t3, t0, t0],
         "back_adj_factor": [1.0, 2.0, 1.5, 3.0],
     })
-    writer.write("ashare.adj_factor.baostock", df_fac, category="events", formats=["parquet"], mode="overwrite")
+    writer.write(
+        "ashare.adj_factor.baostock", df_fac, category="events", formats=["parquet"], mode="overwrite",
+        attrs={"market": "ashare", "domain": "adj_factor", "source": "baostock"}, tz="Asia/Shanghai",
+    )
 
     full_mat = cq.data.timeseries.matrix(
         fields="close",
@@ -514,7 +543,7 @@ def test_review_defect_fixes_and_hive_pruning(tmp_path, monkeypatch):
         "timestamp": [t0, t1],
         "close": [10.0, 20.0],
     })
-    writer.write("ashare.kline.1d.raw.tdx", df_raw, category="timeseries", formats=["parquet"], mode="overwrite")
+    writer.write("ashare.kline.1d.raw.tdx", df_raw, category="timeseries", formats=["parquet"], mode="overwrite", tz="Asia/Shanghai")
 
     # 1. scan_timeseries(adj="adj") 缺少因子表（已注册为 events 但磁盘无文件）或 0 行时显式抛错，禁止静默退化为 raw
     with pytest.raises(FileNotFoundError, match="not found on disk"):

@@ -41,7 +41,7 @@ carrotquant-data/
 │   ├── provider/                     # 离线数据源驱动 (Baostock, EastMoney, TDX, StockDB, QMT, Yahoo, FRED, DataCleaner, ProviderManager)
 │   ├── service/                      # 离线业务层 (SyncManager, SyncRunner, TableWriteLock, OfflineContext, query, DataReader, MetadataReader, DataWriter, DataAdjuster, TaskPlanner, MetadataManager)
 │   ├── storage/                      # 持久化层 (ParquetStorage, CSVStorage, StorageFactory, DataMerger, resolver.py, metadata.py)
-│   └── utils/                        # 工具 (time_utils.py, memory.py)
+│   └── utils/                        # 工具 (time_utils.py, memory.py, deps.py)
 ├── web/                              # React Web 金融终端 (src/, e2e/, package.json)
 ├── tests/                            # 与源码 1:1 镜像 (conftest.py, fixtures/, unit/, integration/)
 ├── docs/                             # Wiki 文档 (config, cli, sdk, rest_api, schema, web, living)
@@ -64,7 +64,8 @@ carrotquant-data/
 4. `MetadataManager.save()` 原子更新 `metadata.json`（`.tmp` -> `os.replace` -> `fsync`）。
 - **增量分区继承**：增量同步严格继承既有物理布局（`year=*` 或 `year=*/month=*`），严禁篡改既有分区。
 - **物理分区统一 UTC 0 与 `timestamp` 唯一计算契约**：`timestamp`（`Int64`, UTC 0 毫秒）是解析、Hive 物理分区（`year=`/`month=`/`day=`）、去重、排序、过滤与矩阵索引的唯一事实来源（SSOT）；`datetime`（`String`）仅作人类可读展示与调试用途，核心业务逻辑严禁读取、解析或依赖 `datetime`（严禁额外落盘 `date`/`time`/`trade_date` 等冗余时间列）。通用时间工具默认 `"UTC"`，表级市场时区绑定在 `metadata.json["timezone"]`（缺失且未显式传 `tz` 时严格抛错，零隐式回退），用于查询日期解析、日界复权对齐（支持 DST）、调度门控与 `datetime` 展示列。
-- **`metadata.json` 权威性**：`provider: null` 表示静态/外部表，不参与 `sync`；`mounts` 只读挂载目录严格要求存在 `metadata.json`；同数据目录下禁止重复 `(table_id, format)`。
+- **`metadata.json` 权威性**：`provider: null` 表示静态/外部表，不参与 `sync`；`mounts` 只读挂载目录严格要求存在 `metadata.json`；同数据目录下禁止重复 `(table_id, format)`；本地语义查询与复权仅认 `metadata.json['attrs']`，缺失 `attrs` 或 `category` 直接报错、严禁回退 `ProviderManager`。
+- **可选依赖分层与 Fail-Fast 预检**：核心依赖仅保留本地读写/查询/配置（`numpy`/`polars`/`pydantic`/`pyyaml`/`python-dotenv`/`tzdata (win32)`）；可选组统一由 `pyproject.toml` 与 `cq/data/utils/deps.py:EXTRA_PACKAGES` 单点维护（`providers` / `server` / `living` / `all`，其中 `living` 复用 `carrotquant-data[providers]`）。`cq.data.provider.__init__` 仅导出轻量核心契约与 `ProviderManager`，`cq.data.living.__init__` 仅导出 `__version__`（均不设 PEP 562 懒导出字典）；`cli.py` / `rest_api.py` / `living/cli.py` / `ProviderManager` / `SyncManager.sync` 在入口处统一调用 `require_extra()`（`cli.py` 顶层仅校验共享依赖 `typer`）一次性校验缺失依赖并抛出带安装命令的 `ImportError`。
 
 ### 3.3 StockDB 物理铁律
 - **按自然月切片**（1m 高频跨大区间会静默截断丢包）；

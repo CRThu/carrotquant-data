@@ -115,3 +115,29 @@ def verify_vipdoc(vipdoc_dir: Path) -> bool:
         return False
 
     return True
+
+
+def discover_tdx_symbols_from_local(vipdoc_dir: Path, market: str = "all") -> list[str]:
+    """从本地 vipdoc lday 目录发现所有证券代码（纯标准库，供 API 与 Provider 共享）。"""
+    symbols = set()
+    lday_dir = vipdoc_dir / "lday"
+
+    if not lday_dir.exists():
+        for market_dir in ["sh", "sz", "bj"]:
+            mlday = vipdoc_dir / market_dir / "lday"
+            if mlday.exists():
+                for f in mlday.iterdir():
+                    if f.suffix == ".day":
+                        code = f.stem
+                        if market != "all" and not code.startswith(market):
+                            continue
+                        symbols.add(code)
+    else:
+        for f in lday_dir.iterdir():
+            if f.suffix == ".day":
+                code = f.stem
+                if market != "all" and not code.startswith(market):
+                    continue
+                symbols.add(code)
+
+    return sorted(symbols)

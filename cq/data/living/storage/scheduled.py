@@ -61,23 +61,18 @@ class ScheduledStorage:
         raw = self._table_attrs.get(table)
         return dict(raw) if raw else None
 
-    @staticmethod
-    def _extract_table_freq(table: str, attrs: Optional[Dict[str, Any]] = None) -> str:
-        """从表属性或表名契约提取频次标识（如 1d/1m/5m/tick）。"""
-        if attrs and attrs.get("freq"):
-            return str(attrs["freq"]).strip().lower()
-        parts = [p.strip().lower() for p in (table or "").split(".") if p.strip()]
-        for token in parts:
-            if token in ("1d", "1w", "1m", "5m", "15m", "30m", "60m", "tick"):
-                return token
-        return ""
-
     def _resolve_partition(self, table: str, kind: str) -> str:
-        """按表类别与频次解析落盘分区粒度（对齐 offline：1m/5m/tick 用 month，1d 用 year）。"""
+        """按表类别与 attrs['freq'] 解析落盘分区粒度（严禁从 table_id 字符串推断）。"""
         if kind == "fields":
             return "none"
         if kind == "timeseries":
-            freq = self._extract_table_freq(table, self._resolve_attrs(table))
+            attrs = self._resolve_attrs(table)
+            raw_freq = attrs.get("freq") if attrs else None
+            if not isinstance(raw_freq, str) or not raw_freq.strip():
+                raise ValueError(
+                    f"Timeseries table '{table}' 缺失 attrs['freq']，无法确定分区粒度（禁止从表名推断）。"
+                )
+            freq = raw_freq.strip().lower()
             return "month" if freq in ("1m", "5m", "tick") else "year"
         return "month"
 
@@ -86,17 +81,16 @@ class ScheduledStorage:
         tz_name: str,
         category: str = "events",
         *,
-        partition: Optional[str] = None,
+        partition: str,
     ) -> ParquetStorage:
-        resolved_partition = partition or ("year" if category == "timeseries" else "month")
-        key = (tz_name, category, resolved_partition)
+        key = (tz_name, category, partition)
         storage = self._storages.get(key)
         if storage is None:
-            layout = "flat" if resolved_partition == "none" else "hive"
+            layout = "flat" if partition == "none" else "hive"
             storage = ParquetStorage(
                 data_dir=str(self.data_dir),
                 category=category,
-                partition=resolved_partition,
+                partition=partition,
                 layout=layout,
                 compression_level=self._compression_level,
                 format_suffix=False,
@@ -287,14 +281,21 @@ class ScheduledStorage:
             should_update_ts = not existing_str
             if existing_str and existing_str != ts_str:
                 try:
-                    effective_tz = ZoneInfo(tz_name or str(meta.get("timezone") or "") or self.tz_name or "UTC")
                     new_dt = datetime.fromisoformat(ts_str)
                     old_dt = datetime.fromisoformat(existing_str)
-                    new_dt = new_dt.replace(tzinfo=effective_tz) if new_dt.tzinfo is None else new_dt
-                    old_dt = old_dt.replace(tzinfo=effective_tz) if old_dt.tzinfo is None else old_dt
-                    should_update_ts = new_dt > old_dt
                 except ValueError:
                     should_update_ts = ts_str > existing_str
+                else:
+                    if new_dt.tzinfo is None or old_dt.tzinfo is None:
+                        tz_str = tz_name or str(meta.get("timezone") or "") or self.tz_name
+                        if not tz_str:
+                            raise ValueError(
+                                f"Table '{table}' 缺少 timezone，无法比较无时区偏移的 confirmed_at ({ts_str!r})。"
+                            )
+                        effective_tz = ZoneInfo(tz_str)
+                        new_dt = new_dt.replace(tzinfo=effective_tz) if new_dt.tzinfo is None else new_dt
+                        old_dt = old_dt.replace(tzinfo=effective_tz) if old_dt.tzinfo is None else old_dt
+                    should_update_ts = new_dt > old_dt
             if should_update_ts:
                 stats["updated_at"] = ts_str
                 changed = True

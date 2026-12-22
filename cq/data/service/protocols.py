@@ -5,7 +5,7 @@ cq/data/service/protocols.py
 将上层因子/指标计算与底层物理存储实现 (Parquet / CSV / 内存缓存) 解耦。
 """
 
-from typing import Any, Dict, List, Literal, Optional, Protocol, Tuple, Union, runtime_checkable
+from typing import Any, Dict, List, Literal, Optional, Protocol, Sequence, Tuple, Union, runtime_checkable
 import numpy as np
 import polars as pl
 
@@ -50,6 +50,23 @@ class MetadataReaderProtocol(Protocol):
 
     def find_tables(self, format: str = "auto", **attrs: Any) -> List[str]:
         """按结构化 attrs 子集检索本地已存储的数据表 ID 列表。"""
+        ...
+
+    def filter_tables_by_source(
+        self,
+        table_ids: Sequence[str],
+        source: str,
+        format: str = "auto",
+    ) -> List[str]:
+        """按本地 metadata.json['attrs']['source'] 或 metadata['provider'] 过滤候选表。"""
+        ...
+
+    def determine_format(self, table_id: str, requested_format: str = "auto") -> str:
+        """根据本地磁盘文件存在情况确定实际存储格式。"""
+        ...
+
+    def get_table_category(self, table_id: str, fmt: str) -> str:
+        """从本地 metadata.json 读取数据集类别 ('timeseries' | 'events' | 'fields')。"""
         ...
 
 

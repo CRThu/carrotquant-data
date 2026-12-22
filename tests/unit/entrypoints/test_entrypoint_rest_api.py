@@ -393,6 +393,8 @@ def test_timeseries_kline_with_dynamic_adj(tmp_path, monkeypatch):
         category="timeseries",
         formats=["parquet"],
         mode="overwrite",
+        attrs={"market": "ashare", "domain": "kline", "freq": "1d", "adj": "raw", "source": "tdx"},
+        tz="Asia/Shanghai",
     )
     writer.write(
         "ashare.adj_factor.baostock",
@@ -405,6 +407,8 @@ def test_timeseries_kline_with_dynamic_adj(tmp_path, monkeypatch):
         category="events",
         formats=["parquet"],
         mode="overwrite",
+        attrs={"market": "ashare", "domain": "adj_factor", "source": "baostock"},
+        tz="Asia/Shanghai",
     )
 
     response = client.get(
@@ -738,6 +742,8 @@ def test_api_parameter_and_filter_edge_branches(tmp_path, monkeypatch):
         category="events",
         formats=["parquet"],
         mode="overwrite",
+        attrs={"market": "ashare", "domain": "adj_factor", "source": "baostock"},
+        tz="Asia/Shanghai",
     )
     res_ev = client.get(
         "/api/v1/events",
@@ -759,6 +765,8 @@ def test_api_parameter_and_filter_edge_branches(tmp_path, monkeypatch):
         category="timeseries",
         formats=["parquet"],
         mode="overwrite",
+        attrs={"market": "ashare", "domain": "kline", "freq": "1d", "adj": "raw", "source": "tdx"},
+        tz="Asia/Shanghai",
     )
     writer.write(
         "custom.no_market_ts",

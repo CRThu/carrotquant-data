@@ -14,8 +14,21 @@ from cq.data.entrypoints import python_api
 
 
 def test_read_unified_polars(monkeypatch, tmp_path):
-    """测试统一 read 接口按 table_id 智能路由返回 Polars DataFrame"""
+    """测试统一 read 接口按 table_id 元数据 category 路由返回 Polars DataFrame"""
+    import json
+
     monkeypatch.setattr(python_api.settings, "mounts", [str(tmp_path)])
+    for tid, cat in (
+        ("ashare.kline.1d.raw.baostock", "timeseries"),
+        ("ashare.concept.eastmoney", "fields"),
+    ):
+        tdir = tmp_path / f"{tid}.parquet"
+        tdir.mkdir(parents=True, exist_ok=True)
+        (tdir / "metadata.json").write_text(
+            json.dumps({"table_id": tid, "category": cat, "format": "parquet", "timezone": "Asia/Shanghai"}),
+            encoding="utf-8",
+        )
+
     mock_pl_df = pl.DataFrame({
         "timestamp": [1704067200000],
         "symbol": ["sh.600000"],
@@ -148,6 +161,19 @@ def test_top_level_scan_and_modality_sdk_exports(monkeypatch, tmp_path):
     assert not hasattr(cq.data, "aindex")
     assert not hasattr(cq.data, "read_matrix")
     assert not hasattr(cq.data, "read_events_as_matrix")
+
+    import json
+
+    for tid, cat in (
+        ("ashare.kline.1d.raw.baostock", "timeseries"),
+        ("ashare.adj_factor.baostock", "events"),
+    ):
+        tdir = tmp_path / f"{tid}.parquet"
+        tdir.mkdir(parents=True, exist_ok=True)
+        (tdir / "metadata.json").write_text(
+            json.dumps({"table_id": tid, "category": cat, "format": "parquet", "timezone": "Asia/Shanghai"}),
+            encoding="utf-8",
+        )
 
     mock_lf = pl.DataFrame({"timestamp": [1704067200000], "symbol": ["sh.600000"], "close": [10.5]}).lazy()
     with patch("cq.data.service.reader.scan_series", return_value=mock_lf):

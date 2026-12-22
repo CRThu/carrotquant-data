@@ -158,7 +158,7 @@ def test_api_dynamic_market_category_metadata_fallback(client, tmp_path, monkeyp
         category="timeseries",
         table_id="us.kline.1m.raw.custom",
         provider="custom_src",
-        attrs={"market": "us", "domain": "kline", "freq": "1m", "adj": "raw"},
+        attrs={"market": "us", "domain": "kline", "freq": "1m", "adj": "raw", "source": "custom_src"},
     )
     cq.data.write(
         "us.kline.1d.adj.other",
@@ -177,7 +177,7 @@ def test_api_dynamic_market_category_metadata_fallback(client, tmp_path, monkeyp
         category="timeseries",
         table_id="us.kline.1d.adj.other",
         provider="other_src",
-        attrs={"market": "us", "domain": "kline", "freq": "1d", "adj": "adj"},
+        attrs={"market": "us", "domain": "kline", "freq": "1d", "adj": "adj", "source": "other_src"},
     )
 
     res = client.get(

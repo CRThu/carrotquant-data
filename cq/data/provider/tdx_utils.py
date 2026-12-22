@@ -24,6 +24,7 @@ from tdxpy.reader import TdxDailyBarReader, TdxLCMinBarReader
 
 from cq.data.config import settings
 from cq.data.provider.provider_manager import ProviderManager
+from cq.data.provider.tdx_downloader import discover_tdx_symbols_from_local
 
 # tdxpy category 映射
 _CATEGORY_MAP = {
@@ -198,32 +199,6 @@ def standard_to_tdx_code(standard_code: str) -> str:
 # -----------------------------------------------------------------------
 # 本地 vipdoc 目录读取
 # -----------------------------------------------------------------------
-
-def discover_tdx_symbols_from_local(vipdoc_dir: Path, market: str = "all") -> list[str]:
-    """从本地 vipdoc lday 目录发现所有证券代码。"""
-    symbols = set()
-    lday_dir = vipdoc_dir / "lday"
-
-    if not lday_dir.exists():
-        for market_dir in ["sh", "sz", "bj"]:
-            mlday = vipdoc_dir / market_dir / "lday"
-            if mlday.exists():
-                for f in mlday.iterdir():
-                    if f.suffix == ".day":
-                        code = f.stem
-                        if market != "all" and not code.startswith(market):
-                            continue
-                        symbols.add(code)
-    else:
-        for f in lday_dir.iterdir():
-            if f.suffix == ".day":
-                code = f.stem
-                if market != "all" and not code.startswith(market):
-                    continue
-                symbols.add(code)
-
-    return sorted(symbols)
-
 
 def read_tdx_file_from_local(
     vipdoc_dir: Path, tdx_code: str, freq: str = "1d"

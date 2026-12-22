@@ -9,12 +9,15 @@ import os
 import sys
 import threading
 import webbrowser
-import typer
-import uvicorn
 from typing import Dict, List, Optional
 from pathlib import Path
 
+from cq.data.utils.deps import format_install_hint, has_extra, require_extra, require_modules
+
+require_modules(("typer",), extra="server", feature="cqdata CLI（[server] 或 [living] 均包含 typer）")
+
 import polars as pl
+import typer
 from cq.data.config import settings
 from cq.data.config.loader import resolve_config_path
 from cq.data.entrypoints.cli_utils import echo_table_info, echo_tables_overview
@@ -57,6 +60,7 @@ def sync_cmd(
     """
     触发全自动数据同步流程
     """
+    require_extra("providers", feature="cqdata sync")
     resolved_config = resolve_config_path(config, required=False)
     if resolved_config:
         settings.configure(resolved_config)
@@ -111,6 +115,8 @@ def server_cmd(
     """
     启动 FastAPI REST API HTTP 服务与 React Web 终端 (例如 cqdata server -p 8888 --open)
     """
+    require_extra("server", feature="cqdata server")
+    import uvicorn
 
     if config:
         os.environ["CQDATA_CONFIG"] = str(Path(config).resolve())
@@ -133,6 +139,7 @@ def wizard_cmd():
     """
     启动终端交互式同步向导
     """
+    require_extra("providers", feature="cqdata wizard")
     run_wizard()
 
 
@@ -146,47 +153,53 @@ def sources_cmd(
     if config:
         settings.configure(config)
 
-    import cq.data.living.events  # noqa: F401
-    import cq.data.living.fields  # noqa: F401
-    import cq.data.living.provider  # noqa: F401
-    import cq.data.living.timeseries  # noqa: F401
-    from cq.data.living.events import EventSourceRegistry
-    from cq.data.living.fields import FieldSourceRegistry
-    from cq.data.living.provider import LivingProviderRegistry
-    from cq.data.living.timeseries import TimeseriesSourceRegistry
-    from cq.data.provider.provider_manager import ProviderManager
-
-    sources = list_sources()
-
     typer.echo("==================== 离线可用数据源 ====================")
-    for src in sources:
-        src_spec = ProviderManager.get_source_spec(src)
-        supported_tables = [s.table_id for s in ProviderManager.list_table_specs(source=src)]
-        label = f"{src} ({src_spec.name})" if src_spec and src_spec.name and src_spec.name != src else src
-        typer.echo(f"【数据源: {label}】(支持 {len(supported_tables)} 张表):")
-        if src_spec and src_spec.description:
-            typer.echo(f"  说明: {src_spec.description}")
-        for t in supported_tables:
-            typer.echo(f"  - {t}")
-        typer.echo("")
+    if has_extra("providers"):
+        from cq.data.provider.provider_manager import ProviderManager
+
+        sources = list_sources()
+        for src in sources:
+            src_spec = ProviderManager.get_source_spec(src)
+            supported_tables = [s.table_id for s in ProviderManager.list_table_specs(source=src)]
+            label = f"{src} ({src_spec.name})" if src_spec and src_spec.name and src_spec.name != src else src
+            typer.echo(f"【数据源: {label}】(支持 {len(supported_tables)} 张表):")
+            if src_spec and src_spec.description:
+                typer.echo(f"  说明: {src_spec.description}")
+            for t in supported_tables:
+                typer.echo(f"  - {t}")
+            typer.echo("")
+    else:
+        typer.echo(f"  (未安装 providers 可选依赖；{format_install_hint('providers')})\n")
 
     typer.echo("==================== Living 实时数据源 ====================")
-    registries = (
-        ("streams", LivingProviderRegistry),
-        ("events", EventSourceRegistry),
-        ("fields", FieldSourceRegistry),
-        ("timeseries", TimeseriesSourceRegistry),
-    )
-    for modality, registry_cls in registries:
-        by_table: Dict[str, List[str]] = {}
-        for src, tbl in registry_cls.list_supported():
-            by_table.setdefault(tbl, []).append(src)
-        typer.echo(f"【{modality}】({len(by_table)} 张表):")
-        for tbl, srcs in sorted(by_table.items()):
-            attrs = registry_cls.get_scope_attrs(tbl)
-            attrs_str = f" attrs={attrs}" if attrs else ""
-            typer.echo(f"  - {tbl:<24} sources={srcs}{attrs_str}")
-        typer.echo("")
+    if has_extra("living"):
+        import cq.data.living.events  # noqa: F401
+        import cq.data.living.fields  # noqa: F401
+        import cq.data.living.provider  # noqa: F401
+        import cq.data.living.timeseries  # noqa: F401
+        from cq.data.living.events import EventSourceRegistry
+        from cq.data.living.fields import FieldSourceRegistry
+        from cq.data.living.provider import LivingProviderRegistry
+        from cq.data.living.timeseries import TimeseriesSourceRegistry
+
+        registries = (
+            ("streams", LivingProviderRegistry),
+            ("events", EventSourceRegistry),
+            ("fields", FieldSourceRegistry),
+            ("timeseries", TimeseriesSourceRegistry),
+        )
+        for modality, registry_cls in registries:
+            by_table: Dict[str, List[str]] = {}
+            for src, tbl in registry_cls.list_supported():
+                by_table.setdefault(tbl, []).append(src)
+            typer.echo(f"【{modality}】({len(by_table)} 张表):")
+            for tbl, srcs in sorted(by_table.items()):
+                attrs = registry_cls.get_scope_attrs(tbl)
+                attrs_str = f" attrs={attrs}" if attrs else ""
+                typer.echo(f"  - {tbl:<24} sources={srcs}{attrs_str}")
+            typer.echo("")
+    else:
+        typer.echo(f"  (未安装 living 可选依赖；{format_install_hint('living')})\n")
     typer.echo("==========================================================")
 
 

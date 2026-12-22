@@ -11,6 +11,10 @@ import importlib.resources
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from cq.data.utils.deps import require_extra
+
+require_extra("server", feature="cq.data REST API")
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware

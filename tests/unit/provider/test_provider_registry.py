@@ -174,6 +174,7 @@ def test_register_table_dispersed_attrs_and_find_tables(isolated_registry):
 
 def test_builtin_tables_all_have_structured_attrs():
     """验证四大内置数据源全部注册表均具备完整的 market/domain 等结构化 attrs。"""
+    ProviderManager.ensure_builtin_providers()
     specs = [
         s for s in ProviderManager.list_table_specs()
         if s.source in {"baostock", "tdx", "eastmoney", "stockdb"}

@@ -12,8 +12,8 @@ import pytest
 
 from cq.data.config import settings
 from cq.data.config.models import OfflineConfig, ProxyConfig, resolve_proxy_setting
-from cq.data.provider import ProviderManager, YahooProvider
-from cq.data.provider.yahoo_provider import YAHOO_USINDEX_SPECS, YahooFinanceError
+from cq.data.provider import ProviderManager
+from cq.data.provider.yahoo_provider import YAHOO_USINDEX_SPECS, YahooFinanceError, YahooProvider
 from cq.data.service.reader import DataReader
 from cq.data.service.sync_manager import SyncManager
 

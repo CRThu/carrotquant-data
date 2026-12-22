@@ -14,74 +14,13 @@ import numpy as np
 import polars as pl
 
 from cq.data.config import settings
-from cq.data.provider.provider_manager import ProviderManager
 from cq.data.service import reader as dr
 from cq.data.service.adjuster import AdjustmentFactors, DataAdjuster
 from cq.data.service.metadata_reader import MetadataReader
 from cq.data.service.models import MatrixData
-from cq.data.storage.metadata import load_metadata, resolve_table_root
+from cq.data.storage.metadata import resolve_table_dir
 from cq.data.utils.memory import preflight_lazy_memory
 from cq.data.utils.time_utils import ts_to_str
-
-
-def _get_effective_attrs(mr: MetadataReader, table_id: str, format: str) -> dict:
-    """获取表的结构化属性，优先读取 metadata.json['attrs']，缺失时回退至 ProviderManager 注册表。"""
-    attrs = mr.get_attrs(table_id, format=format)
-    if attrs:
-        return attrs
-    spec = ProviderManager.get_table_spec(table_id)
-    return dict(spec.attrs) if spec and spec.attrs else {}
-
-
-def _find_local_tables_by_semantics(
-    mr: MetadataReader,
-    *,
-    format: str,
-    market: str,
-    domain: str,
-) -> List[str]:
-    """按语义 (market, domain) 检索本地已持久化表，兼容未写入 attrs 的内置注册表。"""
-    found = set(mr.find_tables(format=format, market=market, domain=domain))
-    fmt_norm = format.lower()
-    for spec in ProviderManager.find_tables(market=market, domain=domain):
-        if spec.table_id in found:
-            continue
-        local_fmts = mr.list_formats(spec.table_id)
-        if not local_fmts:
-            continue
-        if fmt_norm == "auto" or fmt_norm in local_fmts:
-            found.add(spec.table_id)
-    return sorted(found)
-
-
-def _match_source(
-    mr: MetadataReader,
-    candidates: List[str],
-    source: str,
-    format: str,
-) -> List[str]:
-    """按 attrs['source']、ProviderManager 注册源或 metadata['provider'] 过滤候选表。"""
-    mount_dirs = [Path(m) for m in settings.mounts]
-    matched: List[str] = []
-    for tid in candidates:
-        t_attrs = _get_effective_attrs(mr, tid, format)
-        if t_attrs.get("source") == source:
-            matched.append(tid)
-            continue
-        spec = ProviderManager.get_table_spec(tid)
-        if spec is not None and spec.source == source:
-            matched.append(tid)
-            continue
-        for fmt_cand in (["parquet", "csv"] if format == "auto" else [format.lower()]):
-            try:
-                root_dir = resolve_table_root(None, mount_dirs, tid, fmt_cand)
-                meta = load_metadata(root_dir, tid, fmt_cand)
-                if meta and meta.get("provider") == source:
-                    matched.append(tid)
-                    break
-            except FileNotFoundError:
-                continue
-    return matched
 
 
 def resolve_modality_table(
@@ -95,16 +34,23 @@ def resolve_modality_table(
     source: Optional[str] = None,
     format: str = "auto",
     data_dir: Optional[Union[str, Path]] = None,
+    metadata_reader: Optional[MetadataReader] = None,
+    require_unique: bool = False,
 ) -> Tuple[MetadataReader, str, str]:
     """
     解析并校验目标表是否符合指定物理模态 ('timeseries' | 'events' | 'fields')。
-    支持显式 table_id 或语义寻址 (market + domain)。
+    支持显式 table_id 或语义寻址 (market + domain)；require_unique=True 时多候选显式报错。
     """
-    mr = MetadataReader(data_dir=data_dir)
+    mr = metadata_reader if metadata_reader is not None else MetadataReader(data_dir=data_dir)
 
     if table_id:
-        resolved_fmt = mr._determine_format(table_id, format)
-        actual_cat = mr._get_table_category(table_id, resolved_fmt)
+        resolved_fmt = mr.determine_format(table_id, format)
+        root_dir = mr._resolve_root(table_id, resolved_fmt)
+        if not resolve_table_dir(root_dir, table_id, resolved_fmt).exists():
+            raise FileNotFoundError(
+                f"Table '{table_id}' (format='{resolved_fmt}') not found on disk."
+            )
+        actual_cat = mr.get_table_category(table_id, resolved_fmt)
         if actual_cat != expected_category:
             raise ValueError(
                 f"Table '{table_id}' belongs to category '{actual_cat}', expected '{expected_category}'."
@@ -116,14 +62,21 @@ def resolve_modality_table(
 
     mkt = market.strip().lower()
     dom = domain.strip().lower()
-    candidates = _find_local_tables_by_semantics(mr, format=format, market=mkt, domain=dom)
+    candidates = sorted(mr.find_tables(format=format, market=mkt, domain=dom))
     if not candidates:
-        raise FileNotFoundError(f"No table matching market='{mkt}', domain='{dom}'")
+        missing_attrs = mr.find_tables_missing_attrs(format=format)
+        hint = (
+            f"（注意：本地以下表的 metadata.json 缺失 'attrs' 字段，无法参与语义寻址: {missing_attrs}。"
+            "若目标为其中之一，请补齐 metadata.json['attrs'] 或改用物理 table_id 直读。）"
+            if missing_attrs
+            else ""
+        )
+        raise FileNotFoundError(f"No table matching market='{mkt}', domain='{dom}'{hint}")
 
     cat_matched = [
         tid
         for tid in candidates
-        if mr._get_table_category(tid, mr._determine_format(tid, format)) == expected_category
+        if mr.get_table_category(tid, mr.determine_format(tid, format)) == expected_category
     ]
     if not cat_matched:
         raise ValueError(
@@ -132,38 +85,52 @@ def resolve_modality_table(
 
     filtered = cat_matched
     if source:
-        filtered = _match_source(mr, filtered, source.strip(), format)
+        filtered = mr.filter_tables_by_source(filtered, source.strip(), format=format)
         if not filtered:
             raise FileNotFoundError(
                 f"No table matching market='{mkt}', domain='{dom}', source='{source}'"
             )
 
     if expected_category == "timeseries" and freq:
-        has_freq_attr = any(_get_effective_attrs(mr, tid, format).get("freq") is not None for tid in filtered)
-        if has_freq_attr:
-            freq_matched = [tid for tid in filtered if _get_effective_attrs(mr, tid, format).get("freq") == freq]
-            if not freq_matched:
-                raise FileNotFoundError(
-                    f"No timeseries table matching market='{mkt}', domain='{dom}', freq='{freq}'"
-                )
-            filtered = freq_matched
+        freq_matched = [tid for tid in filtered if mr.get_attrs(tid, format=format).get("freq") == freq]
+        if not freq_matched:
+            raise FileNotFoundError(
+                f"No timeseries table matching market='{mkt}', domain='{dom}', freq='{freq}'"
+            )
+        filtered = freq_matched
 
     if expected_category == "timeseries" and adj:
         if adj == "adj" and len(filtered) > 1:
-            static_adj = [tid for tid in filtered if _get_effective_attrs(mr, tid, format).get("adj") == "adj"]
-            raw_tables = [tid for tid in filtered if _get_effective_attrs(mr, tid, format).get("adj") == "raw"]
-            filtered = static_adj or raw_tables or filtered
+            static_adj = [tid for tid in filtered if mr.get_attrs(tid, format=format).get("adj") == "adj"]
+            raw_tables = [tid for tid in filtered if mr.get_attrs(tid, format=format).get("adj") == "raw"]
+            adj_matched = static_adj or raw_tables
+            if not adj_matched:
+                raise FileNotFoundError(
+                    f"No timeseries table with attrs['adj'] in ('adj', 'raw') matching market='{mkt}', domain='{dom}', freq='{freq}'"
+                )
+            filtered = adj_matched
         elif adj == "raw":
-            raw_tables = [tid for tid in filtered if _get_effective_attrs(mr, tid, format).get("adj") == "raw"]
-            if raw_tables:
-                filtered = raw_tables
-            elif all(_get_effective_attrs(mr, tid, format).get("adj") == "adj" for tid in filtered):
+            raw_tables = [tid for tid in filtered if mr.get_attrs(tid, format=format).get("adj") == "raw"]
+            if not raw_tables:
                 raise FileNotFoundError(
                     f"No raw timeseries table matching market='{mkt}', domain='{dom}', freq='{freq}'"
                 )
+            filtered = raw_tables
+
+    if require_unique and len(filtered) > 1:
+        extra_dims = "".join(
+            f", {k}={v!r}"
+            for k, v in (("freq", freq), ("adj", adj), ("source", source))
+            if v
+        )
+        raise ValueError(
+            f"Ambiguous {expected_category} tables for market='{mkt}', domain='{dom}'"
+            f"{extra_dims}: {sorted(filtered)}. "
+            "Please specify table_id or source explicitly."
+        )
 
     resolved_tid = sorted(filtered)[0]
-    resolved_fmt = mr._determine_format(resolved_tid, format)
+    resolved_fmt = mr.determine_format(resolved_tid, format)
     return mr, resolved_tid, resolved_fmt
 
 
@@ -175,29 +142,38 @@ def resolve_factor_table_id(
     factor_table_id: Optional[str] = None,
     factor_source: Optional[str] = None,
 ) -> str:
-    """解析用于动态后复权的 events 复权因子表。"""
+    """解析用于动态后复权的唯一 events 复权因子表（统一复用 resolve_modality_table，拒绝静默选表）。"""
     if factor_table_id:
-        fmt = mr._determine_format(factor_table_id, "auto")
-        cat = mr._get_table_category(factor_table_id, fmt)
-        if cat != "events":
-            raise ValueError(
-                f"Factor table '{factor_table_id}' must belong to category 'events', got '{cat}'."
-            )
-        return factor_table_id
+        _, resolved_tid, _ = resolve_modality_table(
+            "events",
+            table_id=factor_table_id,
+            format="auto",
+            metadata_reader=mr,
+        )
+        return resolved_tid
 
     if not market:
         raise ValueError(
             f"Adjustment mode 'adj' is not supported for table '{resolved_table_id}' (missing market metadata)."
         )
 
-    factor_candidates = _find_local_tables_by_semantics(mr, format="auto", market=market, domain="adj_factor")
-    if factor_source:
-        factor_candidates = _match_source(mr, factor_candidates, factor_source.strip(), "auto")
-    if not factor_candidates:
-        raise ValueError(
-            f"Adjustment mode 'adj' is not supported for market '{market}' (no adj_factor table available)."
+    try:
+        _, resolved_tid, _ = resolve_modality_table(
+            "events",
+            market=market,
+            domain="adj_factor",
+            source=factor_source.strip() if factor_source else None,
+            format="auto",
+            metadata_reader=mr,
+            require_unique=True,
         )
-    return sorted(factor_candidates)[0]
+    except FileNotFoundError as exc:
+        src_hint = f", factor_source={factor_source!r}" if factor_source else ""
+        raise ValueError(
+            f"Adjustment mode 'adj' is not supported for market '{market}'{src_hint} "
+            f"(no adj_factor table available): {exc}"
+        ) from exc
+    return resolved_tid
 
 
 def _normalize_adj_mode(adj: str) -> str:
@@ -250,7 +226,7 @@ def read_timeseries(
         format=format,
         data_dir=data_dir,
     )
-    attrs = _get_effective_attrs(mr, resolved_tid, resolved_fmt)
+    attrs = mr.get_attrs(resolved_tid, format=resolved_fmt)
     is_dynamic_adj = adj_norm == "adj" and attrs.get("adj") != "adj"
     col_list = _normalize_columns(columns)
 
@@ -330,7 +306,7 @@ def scan_timeseries(
         data_dir=data_dir,
     )
     reader = dr.get_data_reader(data_dir=data_dir)
-    attrs = _get_effective_attrs(mr, resolved_tid, resolved_fmt)
+    attrs = mr.get_attrs(resolved_tid, format=resolved_fmt)
     if adj_norm == "raw" or attrs.get("adj") == "adj":
         return reader.scan_series(
             table_id=resolved_tid,
@@ -342,7 +318,7 @@ def scan_timeseries(
             sort=sort,
         )
 
-    mkt = attrs.get("market") or (market.strip().lower() if market else None)
+    mkt = attrs.get("market")
     factor_tid = resolve_factor_table_id(
         mr,
         resolved_table_id=resolved_tid,
@@ -507,11 +483,11 @@ def _resolve_matrix_context(
         data_dir=data_dir,
     )
     reader = dr.get_data_reader(data_dir=data_dir)
-    attrs = _get_effective_attrs(mr, resolved_tid, resolved_fmt)
+    attrs = mr.get_attrs(resolved_tid, format=resolved_fmt)
     if adj_norm == "raw" or attrs.get("adj") == "adj":
         return reader, resolved_tid, resolved_fmt, None
 
-    mkt = attrs.get("market") or (market.strip().lower() if market else None)
+    mkt = attrs.get("market")
     factor_tid = resolve_factor_table_id(
         mr,
         resolved_table_id=resolved_tid,

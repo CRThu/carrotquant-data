@@ -15,7 +15,6 @@ from cq.data.service import query
 from cq.data.service.models import MatrixData
 from cq.data.service.adjuster import AdjustmentFactors, DataAdjuster
 from cq.data.service import metadata_reader as mr
-from cq.data.service import sync_manager as sm
 from cq.data.config import settings
 from cq.data.service.metadata_manager import MetadataManager
 from cq.data.service.writer import DataWriter
@@ -788,11 +787,12 @@ def register_table(
 def list_sources() -> List[str]:
     """
     列出当前系统中所有已注册/可用数据源驱动标识符清单。
-    包含内置数据源 ('baostock', 'eastmoney', 'tdx', 'stockdb') 与通过 register_provider 动态注册的自定义源。
+    自动加载全部内置数据源（缺失 providers 可选依赖时抛出明确 ImportError）。
 
     Returns:
-        List[str]: 数据源标识符列表，例如 ['baostock', 'eastmoney', 'tdx', 'stockdb']
+        List[str]: 数据源标识符列表，例如 ['baostock', 'eastmoney', 'tdx', 'stockdb', ...]
     """
+    ProviderManager.ensure_builtin_providers()
     return ProviderManager.get_all_sources()
 
 
@@ -872,6 +872,8 @@ def sync(
         partition: 分区策略 ('year', 'month', 'auto')
         provider_kwargs: 传递给 Provider 的选项字典
     """
+    from cq.data.service import sync_manager as sm
+
     return sm.sync(
         table_ids=table_ids,
         formats=formats,

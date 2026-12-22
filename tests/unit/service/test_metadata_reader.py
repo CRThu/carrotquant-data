@@ -244,6 +244,8 @@ def test_metadata_attrs_persistence_and_find_tables(temp_data_dir):
         tz="America/New_York",
     )
     # 已在 ProviderManager 注册的表未显式传 attrs 时自动继承 TableSpec.attrs
+    from cq.data.provider.provider_manager import ProviderManager
+    ProviderManager.ensure_builtin_provider("baostock")
     writer.write(
         "ashare.kline.1d.raw.baostock",
         df_kline.with_columns(pl.lit("sh.600000").alias("symbol")),
