@@ -40,7 +40,7 @@ class DailyRunner:
     特性：
     - 精确计算距离下一次 update_at 或 retry_interval 的休眠秒数（以 max_sleep_seconds 封顶）；
     - 支持 trading_days_only（日历任务为 False，事件/归档为 True）；
-    - 支持跨日回调 on_new_day（用于 events / timeseries 跨日清缓存）。
+    - 支持跨日回调 on_new_day（用于 events / timeseries 跨日状态重置）。
     """
 
     def __init__(
@@ -51,12 +51,9 @@ class DailyRunner:
         update_at: Optional[str],
         retry_interval_seconds: float = 900.0,
         fn: Callable[[], Awaitable[bool]],
-        get_updated_at: Optional[Callable[[], Optional[str]]] = None,
         needs_refresh_fn: Optional[Callable[[datetime], bool]] = None,
         trading_days_only: bool = True,
-        require_cutoff_when_empty: bool = False,
         on_new_day: Optional[Callable[[str], None]] = None,
-        startup_fn: Optional[Callable[[], Awaitable[Any]]] = None,
         max_sleep_seconds: float = 60.0,
         tz_name: Optional[str] = None,
     ) -> None:
@@ -66,12 +63,9 @@ class DailyRunner:
         self.retry_interval_seconds = max(0.05, float(retry_interval_seconds))
         self._fn = fn
         self._last_success_iso: Optional[str] = None
-        self._get_updated_at = get_updated_at or (lambda: self._last_success_iso)
         self._needs_refresh_fn = needs_refresh_fn
         self.trading_days_only = trading_days_only
-        self.require_cutoff_when_empty = require_cutoff_when_empty
         self._on_new_day = on_new_day
-        self._startup_fn = startup_fn
         self._max_sleep_seconds = max(0.05, float(max_sleep_seconds))
 
         resolved_tz = tz_name if tz_name is not None else calendar.config.timezone
@@ -94,14 +88,14 @@ class DailyRunner:
         return dt.astimezone(self._tz)
 
     def _should_trigger(self, now_dt: datetime) -> bool:
-        if self._needs_refresh_fn is not None and self._needs_refresh_fn(now_dt):
-            return True
+        if self._needs_refresh_fn is not None:
+            return bool(self._needs_refresh_fn(now_dt))
         return should_refresh_daily_cache(
-            self._get_updated_at(),
+            self._last_success_iso,
             self.update_at,
             self._tz_name,
             now=now_dt,
-            require_cutoff_when_empty=self.require_cutoff_when_empty,
+            require_cutoff_when_empty=True,
         )
 
     def _compute_sleep_seconds(self, now_dt: datetime, now_mono: float) -> float:
@@ -169,14 +163,6 @@ class DailyRunner:
 
     async def run(self, stop_event: asyncio.Event) -> None:
         """持续按精确休眠周期运行直至收到停机信号。"""
-        if self._startup_fn is not None and not stop_event.is_set():
-            try:
-                await self._startup_fn()
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.error(f"[Living:Scheduler:{self.name}] 启动预热任务异常 (已隔离): {exc}")
-
         while not stop_event.is_set():
             await self.tick_once()
             if stop_event.is_set():

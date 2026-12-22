@@ -20,6 +20,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 import websockets
 from curl_cffi import requests as curl_requests
 from tenacity import (
+    AsyncRetrying,
     RetryCallState,
     Retrying,
     retry_if_exception,
@@ -127,6 +128,33 @@ def _is_retryable_qmt_error(exc: BaseException, *, retry_on_503: bool = True) ->
     if isinstance(exc, QmtGatewayError) and exc.status_code == 502:
         return True
     return False
+
+
+def _validate_max_retries(max_retries: int) -> int:
+    """校验并返回合法的 max_retries 整数（>= 1）。"""
+    if isinstance(max_retries, (bool, float)):
+        raise ValueError(f"QMT gateway max_retries must be an integer >= 1, got {max_retries!r}")
+    try:
+        parsed_retries = int(max_retries)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"QMT gateway max_retries must be an integer >= 1, got {max_retries!r}"
+        ) from exc
+    if parsed_retries < 1:
+        raise ValueError(f"QMT gateway max_retries must be an integer >= 1, got {max_retries!r}")
+    return parsed_retries
+
+
+def _build_retry_log_cb(method: str, path: str, max_retries: int) -> Callable[[RetryCallState], None]:
+    """构造同步/异步客户端共用的重试告警回调。"""
+    def _log_retry(retry_state: RetryCallState) -> None:
+        exc = retry_state.outcome.exception() if retry_state.outcome else None
+        wait_sec = retry_state.next_action.sleep if retry_state.next_action else 0.0
+        logger.warning(
+            f"[QMT] {method} {path} 瞬时失败，{wait_sec:.2f}s 后重试 "
+            f"({retry_state.attempt_number}/{max_retries}): {exc}"
+        )
+    return _log_retry
 
 
 # =========================================================================
@@ -296,7 +324,7 @@ def _parse_full_tick_payload(resp: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
 def filter_public_sectors(sectors: Dict[str, str]) -> List[Tuple[str, str]]:
     """
     过滤 QMT 板块树中的个人/杂项根节点，返回按路径排序的公共 (sector_path, sector_name) 列表。
-    Offline ashare.sector.qmt 与 Living ashare.sector 共享此 SSOT 规则。
+    Offline ashare.sector.qmt 与 Living ashare.sector.qmt.living 共享此 SSOT 规则。
     """
     result: List[Tuple[str, str]] = []
     for raw_path, raw_name in sectors.items():
@@ -560,16 +588,7 @@ class QmtRestClient:
             raise ValueError("QMT gateway url must be a non-empty string.")
         if float(timeout) <= 0:
             raise ValueError(f"QMT gateway timeout must be > 0, got {timeout!r}")
-        if isinstance(max_retries, (bool, float)):
-            raise ValueError(f"QMT gateway max_retries must be an integer >= 1, got {max_retries!r}")
-        try:
-            parsed_retries = int(max_retries)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(
-                f"QMT gateway max_retries must be an integer >= 1, got {max_retries!r}"
-            ) from exc
-        if parsed_retries < 1:
-            raise ValueError(f"QMT gateway max_retries must be an integer >= 1, got {max_retries!r}")
+        parsed_retries = _validate_max_retries(max_retries)
 
         self.base_url = cleaned_url
         self._token = str(token or "").strip()
@@ -634,20 +653,12 @@ class QmtRestClient:
         headers = _build_auth_headers(self._token, require_auth=require_auth)
         req_url = f"{self.base_url}{path}"
 
-        def _log_retry(retry_state: RetryCallState) -> None:
-            exc = retry_state.outcome.exception() if retry_state.outcome else None
-            wait_sec = retry_state.next_action.sleep if retry_state.next_action else 0.0
-            logger.warning(
-                f"[QMT] {method} {path} 瞬时失败，{wait_sec:.2f}s 后重试 "
-                f"({retry_state.attempt_number}/{self.max_retries}): {exc}"
-            )
-
         # 退避休眠置于 self._lock 外，避免单次瞬时抖动期间长时间阻塞其他串行调用
         for attempt in Retrying(
             stop=stop_after_attempt(self.max_retries),
-            wait=wait_exponential(multiplier=1, min=0.5, max=5),
+            wait=wait_exponential(multiplier=1, min=1, max=5),
             retry=retry_if_exception(lambda exc: _is_retryable_qmt_error(exc, retry_on_503=retry_on_503)),
-            before_sleep=_log_retry,
+            before_sleep=_build_retry_log_cb(method, path, self.max_retries),
             reraise=True,
         ):
             with attempt:
@@ -864,6 +875,7 @@ class AsyncQmtRestClient:
         token: str = "",
         *,
         timeout: float = DEFAULT_QMT_TIMEOUT_SECONDS,
+        max_retries: int = 1,
         session: Optional[Any] = None,
     ) -> None:
         cleaned_url = str(url or "").strip().rstrip("/")
@@ -871,10 +883,12 @@ class AsyncQmtRestClient:
             raise ValueError("QMT gateway url must be a non-empty string.")
         if float(timeout) <= 0:
             raise ValueError(f"QMT gateway timeout must be > 0, got {timeout!r}")
+        parsed_retries = _validate_max_retries(max_retries)
 
         self.base_url = cleaned_url
         self._token = str(token or "").strip()
         self.timeout = float(timeout)
+        self.max_retries = parsed_retries
         self._owns_session = session is None
         self._session: Optional[Any] = session
         self._closed = False
@@ -893,27 +907,18 @@ class AsyncQmtRestClient:
             self._session = curl_requests.AsyncSession()
         return self._session
 
-    async def _request(
+    async def _request_once(
         self,
         method: str,
         path: str,
         *,
         params: Optional[Dict[str, Any]] = None,
         json_body: Optional[Dict[str, Any]] = None,
-        require_auth: bool = True,
-        timeout: Optional[float] = None,
+        headers: Dict[str, str],
+        req_url: str,
+        req_timeout: float,
     ) -> Dict[str, Any]:
-        if self._closed:
-            raise QmtGatewayError("AsyncQmtRestClient is already closed.")
-
-        req_timeout = self.timeout if timeout is None else float(timeout)
-        if req_timeout <= 0:
-            raise ValueError(f"QMT gateway request timeout must be > 0, got {timeout!r}")
-
-        headers = _build_auth_headers(self._token, require_auth=require_auth)
-        req_url = f"{self.base_url}{path}"
         session = await self._ensure_session()
-
         try:
             resp = await session.request(
                 method=method,
@@ -932,6 +937,57 @@ class AsyncQmtRestClient:
             raise QmtTransportError(f"QMT gateway transport error ({method} {path}): {exc}") from exc
 
         return _parse_json_object(resp, method, path)
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Optional[Dict[str, Any]] = None,
+        json_body: Optional[Dict[str, Any]] = None,
+        require_auth: bool = True,
+        timeout: Optional[float] = None,
+        retry_on_503: bool = True,
+    ) -> Dict[str, Any]:
+        if self._closed:
+            raise QmtGatewayError("AsyncQmtRestClient is already closed.")
+
+        req_timeout = self.timeout if timeout is None else float(timeout)
+        if req_timeout <= 0:
+            raise ValueError(f"QMT gateway request timeout must be > 0, got {timeout!r}")
+
+        headers = _build_auth_headers(self._token, require_auth=require_auth)
+        req_url = f"{self.base_url}{path}"
+
+        if self.max_retries <= 1:
+            return await self._request_once(
+                method,
+                path,
+                params=params,
+                json_body=json_body,
+                headers=headers,
+                req_url=req_url,
+                req_timeout=req_timeout,
+            )
+
+        async for attempt in AsyncRetrying(
+            stop=stop_after_attempt(self.max_retries),
+            wait=wait_exponential(multiplier=1, min=1, max=5),
+            retry=retry_if_exception(lambda exc: _is_retryable_qmt_error(exc, retry_on_503=retry_on_503)),
+            before_sleep=_build_retry_log_cb(method, path, self.max_retries),
+            reraise=True,
+        ):
+            with attempt:
+                return await self._request_once(
+                    method,
+                    path,
+                    params=params,
+                    json_body=json_body,
+                    headers=headers,
+                    req_url=req_url,
+                    req_timeout=req_timeout,
+                )
+        raise QmtGatewayError(f"QMT gateway request exhausted retries ({method} {path}).")
 
     async def health(self) -> Dict[str, Any]:
         """存活探针（免鉴权）。"""
@@ -1018,12 +1074,14 @@ class AsyncQmtRestClient:
                 "start_time": cleaned_start,
                 "end_time": cleaned_end,
             }
+            # 网关 503 在 clear-cache 上代表未配置 QMT_GATEWAY_DATADIR，属静态配置缺失，不重试
             responses.append(
                 await self._request(
                     "POST",
                     "/v1/quote/clear-cache",
                     json_body=payload,
                     timeout=timeout,
+                    retry_on_503=False,
                 )
             )
         return _merge_clear_cache_responses(cleaned_period, responses)
@@ -1086,7 +1144,7 @@ class QmtWsTickCache:
 
     设计意图：
     - 订阅 `quote.tick`（全市场 3s 推送）与 `gateway.state`（quote 通道健康事件），
-      在内存中维护 `{symbol: raw_tick}` 最新截面，供 `ashare.snapshot` 与 `aindex.snapshot` 无阻塞复用；
+      在内存中维护 `{symbol: raw_tick}` 最新截面，供 `ashare.snapshot.living` 与 `aindex.snapshot.living` 无阻塞复用；
     - 建连与断线重连（含背压 Close Code 1008）后，在后台通过 REST `get_full_tick` 补齐冷门/未变动标的基线，
       且仅在不回退时间戳的前提下合入缓存，防止旧 REST 快照覆盖更新的 WS 推送帧。
     """
@@ -1614,7 +1672,7 @@ class _LoopWsHub:
 class QmtWsTickCacheHub:
     """
     按 (event_loop, ws_url, token) 维度复用的共享 QmtWsTickCache 注册表。
-    使 ashare.snapshot 与 aindex.snapshot 共享同一条 WS /v1/ws 长连接，避免重复全市场推送开销。
+    使 ashare.snapshot.living 与 aindex.snapshot.living 共享同一条 WS /v1/ws 长连接，避免重复全市场推送开销。
     """
 
     _loops: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _LoopWsHub]" = weakref.WeakKeyDictionary()

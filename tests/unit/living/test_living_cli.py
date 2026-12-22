@@ -73,14 +73,14 @@ def test_living_status_and_run_from_yaml(tmp_path: Path, monkeypatch):
             "      update_at: \"09:15\"\n"
             "      file: symbols_ashare.json\n"
             "  streams:\n"
-            "    - table: ashare.snapshot\n"
+            "    - table: ashare.snapshot.living\n"
             "      calendar: cn_stock\n"
             "      symbols: cn_ashare\n"
             "      flush:\n"
             "        archive: \"15:05\"\n"
             "      sources: [sina]\n"
             "  events:\n"
-            "    - table: ashare.xdxr\n"
+            "    - table: ashare.xdxr.eastmoney.living\n"
             "      calendar: cn_stock\n"
             "      update_at: \"08:15\"\n"
             "      sources: [eastmoney]\n"
@@ -88,7 +88,7 @@ def test_living_status_and_run_from_yaml(tmp_path: Path, monkeypatch):
         encoding="utf-8",
     )
     with (
-        patch("cq.data.living.cli.MetadataReader.list_series_tables", return_value=["ashare.snapshot"]),
+        patch("cq.data.living.cli.MetadataReader.list_series_tables", return_value=["ashare.snapshot.living"]),
         patch("cq.data.living.cli.MetadataReader.list_event_tables", return_value=[]),
         patch("cq.data.living.cli.MetadataReader.list_field_tables", return_value=[]),
         patch("cq.data.living.cli.MetadataReader.get_row_count", return_value=256),

@@ -25,7 +25,7 @@ StatusListener = Callable[["StatusEvent"], Awaitable[None]]
 
 @dataclass(slots=True)
 class StatusEvent:
-    """主备源故障切换、恢复、归档异常或全量断连时发出的运行状态事件。"""
+    """主备源故障切换、恢复、归档异常、全量断连或定时表落盘更新时发出的运行状态事件。"""
 
     table: str
     connected: bool
@@ -33,10 +33,12 @@ class StatusEvent:
     reason: str
     ts: int = field(default_factory=now_ms)
     source: str = "cqdata"
+    trade_date: Optional[str] = None
+    row_count: Optional[int] = None
 
     def to_ws_dict(self) -> Dict[str, Any]:
         """转换为 CarrotQuant Realtime Protocol v1 下行 ``status`` 帧。"""
-        return {
+        payload: Dict[str, Any] = {
             "type": "status",
             "source": self.source,
             "table": self.table,
@@ -45,6 +47,11 @@ class StatusEvent:
             "reason": self.reason,
             "ts": self.ts,
         }
+        if self.trade_date is not None:
+            payload["trade_date"] = self.trade_date
+        if self.row_count is not None:
+            payload["row_count"] = self.row_count
+        return payload
 
 
 class LivingContext:

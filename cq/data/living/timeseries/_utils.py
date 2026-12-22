@@ -1,4 +1,4 @@
-"""盘后定时日线 (ashare.kline.1d) 共享 Schema 与帧转换辅助函数。"""
+"""盘后定时日线 (ashare.kline.1d.raw.living) 共享 Schema 与帧转换辅助函数。"""
 
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ def frames_to_daily_result(
     for frame in frames:
         if frame.close <= 0:
             continue
-        if frame.timestamp > 0 and not (day_start_ts <= frame.timestamp <= day_end_ts):
+        if not (day_start_ts <= frame.timestamp <= day_end_ts):
             continue
         rows.append(
             {

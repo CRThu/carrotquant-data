@@ -23,7 +23,7 @@ class _EastMoneyEventBase(EastMoneyScheduledBase):
     _standardize_trade_date = True
 
 
-@register_event_source("eastmoney", "ashare.dragon_tiger", market="ashare", domain="dragon_tiger")
+@register_event_source("eastmoney", "ashare.dragon_tiger.eastmoney.living", market="ashare", domain="dragon_tiger")
 class EastMoneyDragonTigerSource(_EastMoneyEventBase):
     """东财龙虎榜每日明细采集源。"""
 
@@ -33,7 +33,7 @@ class EastMoneyDragonTigerSource(_EastMoneyEventBase):
         return fetch_lhb_rows(trade_date, trade_date)
 
 
-@register_event_source("eastmoney", "ashare.inst_trade", market="ashare", domain="inst_trade")
+@register_event_source("eastmoney", "ashare.inst_trade.eastmoney.living", market="ashare", domain="inst_trade")
 class EastMoneyInstTradeSource(_EastMoneyEventBase):
     """东财机构买卖每日统计采集源。"""
 
@@ -43,7 +43,7 @@ class EastMoneyInstTradeSource(_EastMoneyEventBase):
         return fetch_inst_trade_rows(trade_date, trade_date)
 
 
-@register_event_source("eastmoney", "ashare.xdxr", market="ashare", domain="xdxr")
+@register_event_source("eastmoney", "ashare.xdxr.eastmoney.living", market="ashare", domain="xdxr")
 class EastMoneyXdxrSource(_EastMoneyEventBase):
     """东财分红送转/除权除息每日明细采集源（RPT_SHAREBONUS_DET）。"""
 

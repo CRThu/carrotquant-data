@@ -85,7 +85,7 @@ class FakeAsyncSession:
 def test_registry_covers_all_active_sources_and_tables():
     """验证所有内置实时源 (含 qmt) × (个股/指数) 全部完成注册并可按 (source, table) 实例化"""
     expected_sources = ["eastmoney", "qmt", "sina", "tencent", "wallstreetcn", "xueqiu"]
-    for table in ("ashare.snapshot", "aindex.snapshot"):
+    for table in ("ashare.snapshot.living", "aindex.snapshot.living"):
         registered = LivingProviderRegistry.list_supported(table=table)
         assert [src for src, _ in registered] == expected_sources
 
@@ -101,7 +101,7 @@ def test_registry_unknown_pair_raises_keyerror():
     """未注册的 (source, table) 组合必须显式抛出 KeyError"""
     cfg = ProviderConfig(name="unknown_src")
     with pytest.raises(KeyError, match="No living provider registered"):
-        LivingProviderRegistry.create(cfg, table="ashare.snapshot")
+        LivingProviderRegistry.create(cfg, table="ashare.snapshot.living")
 
 
 def test_symbol_converters():
@@ -255,7 +255,7 @@ async def test_tencent_index_probe_and_parsing():
     assert isinstance(probe_res, ProbeResult)
     assert probe_res.ok is True
     assert probe_res.sample_count == 1
-    assert probe_res.table == "aindex.snapshot"
+    assert probe_res.table == "aindex.snapshot.living"
 
     frames = await provider.fetch_quotes(["sh.000001"])
     assert len(frames) == 1

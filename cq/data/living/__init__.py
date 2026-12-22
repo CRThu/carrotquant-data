@@ -12,10 +12,11 @@ from cq.data.living.cache import SnapshotCache
 from cq.data.living.context import LivingContext, StatusEvent
 from cq.data.living.failover import FailoverChain
 from cq.data.living.limiter import AsyncRateLimiter, LimiterManager, RateLimiterRegistry
-from cq.data.living.runtime import LivingRuntime, StreamRunner
+from cq.data.living.runtime import LivingRuntime
 from cq.data.living.scheduler import DailyRunner, Scheduler
 from cq.data.living.server import LivingWSServer
 from cq.data.living.storage import ScheduledStorage, StreamStorage
+from cq.data.living.stream_runner import StreamRunner
 
 __all__ = [
     "__version__",

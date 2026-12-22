@@ -3,7 +3,7 @@ cq/data/living/provider/qmt.py
 
 国金大 QMT (qmt-gateway) Living 实时行情驱动。
 - 默认 mode="ws"：复用共享 QmtWsTickCache 订阅 WS /v1/ws (quote.tick + gateway.state)，
-  ashare.snapshot 与 aindex.snapshot 共享单条长连接，fetch_quotes() 零网络阻塞直接读取内存最新截面；
+  ashare.snapshot.living 与 aindex.snapshot.living 共享单条长连接，fetch_quotes() 零网络阻塞直接读取内存最新截面；
 - 可选 mode="rest"：通过 AsyncQmtRestClient 轮询 POST /v1/quote/full-tick。
 - 100% 复用既有 AShareSnapshotFrame（含五档盘口，成交量与盘口量均由手换算为股、成交额为元）与 AIndexSnapshotFrame。
 """
@@ -45,6 +45,7 @@ def build_qmt_rest_client(
     *,
     rest_client: Optional[AsyncQmtRestClient] = None,
     timeout: Optional[float] = None,
+    max_retries: int = 1,
 ) -> Tuple[AsyncQmtRestClient, bool, str, str, float]:
     """统一解析 Living QMT 配置并装配异步 REST 客户端（供定时表源与标的源复用，消除重复解析）。"""
     url = str((config.get("url") if config is not None else None) or DEFAULT_QMT_GATEWAY_URL).strip()
@@ -57,7 +58,12 @@ def build_qmt_rest_client(
             parse_duration(raw_timeout) if raw_timeout is not None else DEFAULT_QMT_TIMEOUT_SECONDS
         )
     owns_client = rest_client is None
-    client = rest_client or AsyncQmtRestClient(url=url, token=token, timeout=resolved_timeout)
+    client = rest_client or AsyncQmtRestClient(
+        url=url,
+        token=token,
+        timeout=resolved_timeout,
+        max_retries=max_retries,
+    )
     return client, owns_client, url, token, resolved_timeout
 
 
@@ -357,22 +363,22 @@ class _QmtBaseLivingProvider(BaseQuoteProvider[TFrame]):
             )
 
 
-@register_living_provider("qmt", "ashare.snapshot", market="ashare", domain="snapshot")
+@register_living_provider("qmt", "ashare.snapshot.living", market="ashare", domain="snapshot")
 class QmtAShareProvider(_QmtBaseLivingProvider[AShareSnapshotFrame]):
     """QMT A 股个股实时快照驱动（含五档盘口，默认 WS 共享缓存模式）。"""
 
-    supported_table = "ashare.snapshot"
+    supported_table = "ashare.snapshot.living"
     probe_symbols = ("sh.600000",)
 
     def _convert_tick(self, symbol: str, tick: Dict[str, Any]) -> AShareSnapshotFrame:
         return tick_to_ashare_frame(symbol, tick)
 
 
-@register_living_provider("qmt", "aindex.snapshot", market="aindex", domain="snapshot")
+@register_living_provider("qmt", "aindex.snapshot.living", market="aindex", domain="snapshot")
 class QmtAIndexProvider(_QmtBaseLivingProvider[AIndexSnapshotFrame]):
     """QMT A 股指数实时快照驱动（与 QmtAShareProvider 共享同一 WS 长连接）。"""
 
-    supported_table = "aindex.snapshot"
+    supported_table = "aindex.snapshot.living"
     probe_symbols = ("sh.000001",)
 
     def _convert_tick(self, symbol: str, tick: Dict[str, Any]) -> AIndexSnapshotFrame:

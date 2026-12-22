@@ -1,4 +1,4 @@
-"""Baostock 复权因子 (ashare.adj_factor) 定时事件采集实现。"""
+"""Baostock 复权因子 (ashare.adj_factor.baostock.living) 定时事件采集实现。"""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ ADJ_FACTOR_SCHEMA: Dict[str, str] = {
 }
 
 
-@register_event_source("baostock", "ashare.adj_factor", market="ashare", domain="adj_factor")
+@register_event_source("baostock", "ashare.adj_factor.baostock.living", market="ashare", domain="adj_factor")
 class BaostockAdjFactorSource(BaseTableSource):
     """
     Baostock 后复权因子采集源（全市场独立扫描，零跨源依赖）。
@@ -91,7 +91,7 @@ class BaostockAdjFactorSource(BaseTableSource):
                         "back_adj_factor": val,
                     }
                     dedup_map[(row["symbol"], row["trade_date"])] = row
-                self.report_progress(idx, total_symbols, sym, log_label="ashare.adj_factor")
+                self.report_progress(idx, total_symbols, sym, log_label="ashare.adj_factor.baostock.living")
 
         rows = list(dedup_map.values())
         return rows, False

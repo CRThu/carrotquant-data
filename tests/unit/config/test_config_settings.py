@@ -428,7 +428,7 @@ def test_settings_transactional_configure_and_setter_rebase_edge_cases(tmp_path:
         """
 living:
   streams:
-    - table: ashare.snapshot
+    - table: ashare.snapshot.living
       calendar: cn
       symbols: cn
       flush:

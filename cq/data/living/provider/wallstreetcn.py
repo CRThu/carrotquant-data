@@ -125,11 +125,11 @@ class _WallstreetcnBaseProvider(BaseAsyncHttpProvider[TFrame]):
         return await self._gather_batches(batches, self._fetch_batch)
 
 
-@register_living_provider("wallstreetcn", "ashare.snapshot", market="ashare", domain="snapshot")
+@register_living_provider("wallstreetcn", "ashare.snapshot.living", market="ashare", domain="snapshot")
 class WallstreetcnAShareProvider(_WallstreetcnBaseProvider[AShareSnapshotFrame]):
     """华尔街见闻 A 股个股实时快照驱动。"""
 
-    supported_table = "ashare.snapshot"
+    supported_table = "ashare.snapshot.living"
     probe_symbols = ("sh.600000",)
     fields_param = _WSCN_STOCK_FIELDS
 
@@ -156,11 +156,11 @@ class WallstreetcnAShareProvider(_WallstreetcnBaseProvider[AShareSnapshotFrame])
         )
 
 
-@register_living_provider("wallstreetcn", "aindex.snapshot", market="aindex", domain="snapshot")
+@register_living_provider("wallstreetcn", "aindex.snapshot.living", market="aindex", domain="snapshot")
 class WallstreetcnIndexProvider(_WallstreetcnBaseProvider[AIndexSnapshotFrame]):
     """华尔街见闻 A 股指数实时快照驱动。"""
 
-    supported_table = "aindex.snapshot"
+    supported_table = "aindex.snapshot.living"
     probe_symbols = ("sh.000001",)
     fields_param = _WSCN_INDEX_FIELDS
 

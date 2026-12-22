@@ -311,6 +311,12 @@ def refresh_metadata_from_storage(
             "total_rows": total_rows,
         }
 
+    # 保留外部调度器维护的业务同步水位（如 living synced_date），避免 heal_pending 等元数据刷新抹除既有水位
+    old_stats = old_meta.get("statistics") if isinstance(old_meta, dict) and isinstance(old_meta.get("statistics"), dict) else {}
+    old_synced_date = old_stats.get("synced_date")
+    if old_synced_date:
+        stats["synced_date"] = old_synced_date
+
     if provider is _UNSET:
         resolved_provider = old_meta.get("provider") if old_meta and "provider" in old_meta else None
     else:

@@ -465,8 +465,8 @@ def test_tick_to_frame_conversions() -> None:
 
 @pytest.mark.asyncio
 async def test_qmt_living_providers_rest_and_ws_modes() -> None:
-    assert LivingProviderRegistry.get_provider_class("qmt", "ashare.snapshot") is QmtAShareProvider
-    assert LivingProviderRegistry.get_provider_class("qmt", "aindex.snapshot") is QmtAIndexProvider
+    assert LivingProviderRegistry.get_provider_class("qmt", "ashare.snapshot.living") is QmtAShareProvider
+    assert LivingProviderRegistry.get_provider_class("qmt", "aindex.snapshot.living") is QmtAIndexProvider
 
     with pytest.raises(ValueError, match="Unsupported QMT living mode"):
         QmtAShareProvider(config=ProviderConfig(name="qmt", mode="grpc"))
@@ -529,7 +529,7 @@ async def test_qmt_living_providers_rest_and_ws_modes() -> None:
 
 @pytest.mark.asyncio
 async def test_qmt_daily_kline_source() -> None:
-    assert TimeseriesSourceRegistry.get_source_class("qmt", "ashare.kline.1d") is QmtDailyKlineSource
+    assert TimeseriesSourceRegistry.get_source_class("qmt", "ashare.kline.1d.raw.living") is QmtDailyKlineSource
 
     rest_mock = AsyncMock(spec=AsyncQmtRestClient)
     rest_mock.get_stock_list_in_sector.return_value = ["sh.600000", "sz.000001"]
@@ -545,7 +545,7 @@ async def test_qmt_daily_kline_source() -> None:
         rest_client=rest_mock,
     )
     src.set_timezone("Asia/Shanghai")
-    result = await src.fetch("ashare.kline.1d", "2025-12-15")
+    result = await src.fetch("ashare.kline.1d.raw.living", "2025-12-15")
     await src.close()
 
     assert result.columns == DAILY_KLINE_COLUMNS
@@ -559,7 +559,7 @@ async def test_qmt_daily_kline_source() -> None:
 
 @pytest.mark.asyncio
 async def test_qmt_sector_field_source_and_stop_signal() -> None:
-    assert FieldSourceRegistry.get_source_class("qmt", "ashare.sector") is QmtSectorFieldSource
+    assert FieldSourceRegistry.get_source_class("qmt", "ashare.sector.qmt.living") is QmtSectorFieldSource
 
     rest_mock = AsyncMock(spec=AsyncQmtRestClient)
     rest_mock.get_sector_list.return_value = {
@@ -575,7 +575,7 @@ async def test_qmt_sector_field_source_and_stop_signal() -> None:
         config=SourceItemConfig(name="qmt", url="http://127.0.0.1:18800", token="t", timeout="10s"),
         rest_client=rest_mock,
     )
-    res = await src.fetch("ashare.sector", "2025-12-15")
+    res = await src.fetch("ashare.sector.qmt.living", "2025-12-15")
     await src.close()
 
     assert res.columns == list(QMT_SECTOR_COLUMNS)
@@ -597,16 +597,16 @@ async def test_qmt_sector_field_source_and_stop_signal() -> None:
         rest_client=rest_mock,
     )
     with pytest.raises(InterruptedError):
-        await src_stop.fetch("ashare.sector", "2025-12-15")
+        await src_stop.fetch("ashare.sector.qmt.living", "2025-12-15")
 
 
 @pytest.mark.asyncio
 async def test_qmt_living_event_sources_adj_factor_and_xdxr(tmp_path) -> None:
-    """验证 Living 独立事件表 ashare.adj_factor.qmt 与 ashare.xdxr.qmt 注册、计算、停机中断与平铺覆盖落盘。"""
+    """验证 Living 独立事件表 ashare.adj_factor.qmt.living 与 ashare.xdxr.qmt.living 注册、计算、停机中断与平铺覆盖落盘。"""
     import polars as pl
 
-    assert EventSourceRegistry.get_source_class("qmt", "ashare.adj_factor.qmt") is QmtAdjFactorEventSource
-    assert EventSourceRegistry.get_source_class("qmt", "ashare.xdxr.qmt") is QmtXdxrEventSource
+    assert EventSourceRegistry.get_source_class("qmt", "ashare.adj_factor.qmt.living") is QmtAdjFactorEventSource
+    assert EventSourceRegistry.get_source_class("qmt", "ashare.xdxr.qmt.living") is QmtXdxrEventSource
 
     rest_mock = AsyncMock(spec=AsyncQmtRestClient)
     rest_mock.get_stock_list_in_sector.return_value = ["sh.600000"]
@@ -619,7 +619,7 @@ async def test_qmt_living_event_sources_adj_factor_and_xdxr(tmp_path) -> None:
         config=SourceItemConfig(name="qmt", url="http://127.0.0.1:18800", token="t"),
         rest_client=rest_mock,
     )
-    adj_res = await adj_src.fetch("ashare.adj_factor.qmt", "2025-12-15")
+    adj_res = await adj_src.fetch("ashare.adj_factor.qmt.living", "2025-12-15")
     await adj_src.close()
 
     assert adj_res.overwrite is True
@@ -631,7 +631,7 @@ async def test_qmt_living_event_sources_adj_factor_and_xdxr(tmp_path) -> None:
         config=SourceItemConfig(name="qmt", url="http://127.0.0.1:18800", token="t", symbols=["sh.600000"]),
         rest_client=rest_mock,
     )
-    xdxr_res = await xdxr_src.fetch("ashare.xdxr.qmt", "2025-12-15")
+    xdxr_res = await xdxr_src.fetch("ashare.xdxr.qmt.living", "2025-12-15")
     await xdxr_src.close()
 
     assert xdxr_res.overwrite is True
@@ -640,9 +640,9 @@ async def test_qmt_living_event_sources_adj_factor_and_xdxr(tmp_path) -> None:
 
     # 校验 ScheduledStorage 平铺覆盖落盘
     storage = ScheduledStorage(tmp_path)
-    written = await storage.save_result("ashare.adj_factor.qmt", adj_res, kind="events", tz_name="Asia/Shanghai")
+    written = await storage.save_result("ashare.adj_factor.qmt.living", adj_res, kind="events", tz_name="Asia/Shanghai")
     assert written == 2
-    pq_file = tmp_path / "ashare.adj_factor.qmt" / "data.parquet"
+    pq_file = tmp_path / "ashare.adj_factor.qmt.living" / "data.parquet"
     assert pq_file.is_file()
     df_saved = pl.read_parquet(pq_file)
     assert df_saved.columns == list(QMT_ADJ_FACTOR_COLUMNS)
@@ -658,7 +658,7 @@ async def test_qmt_living_event_sources_adj_factor_and_xdxr(tmp_path) -> None:
         rest_client=rest_mock,
     )
     with pytest.raises(InterruptedError):
-        await stop_src.fetch("ashare.adj_factor.qmt", "2025-12-15")
+        await stop_src.fetch("ashare.adj_factor.qmt.living", "2025-12-15")
 
 
 # ---------------------------------------------------------------------------
@@ -684,14 +684,14 @@ living:
       sources: [baostock]
       sessions: ["09:30-11:30", "13:00-15:00"]
   streams:
-    - table: ashare.snapshot
+    - table: ashare.snapshot.living
       calendar: cn_stock
       flush:
         archive: "15:10"
       sources:
         - qmt
         - name: tencent
-    - table: aindex.snapshot
+    - table: aindex.snapshot.living
       calendar: cn_stock
       flush:
         archive: "15:10"
@@ -700,13 +700,13 @@ living:
           mode: rest
           timeout: 5s
   timeseries:
-    - table: ashare.kline.1d
+    - table: ashare.kline.1d.raw.living
       calendar: cn_stock
       update_at: "15:15"
       sources:
         - qmt
   fields:
-    - table: ashare.sector
+    - table: ashare.sector.qmt.living
       calendar: cn_stock
       update_at: "15:30"
       sources:
@@ -716,7 +716,7 @@ living:
     )
 
     living_cfg = load_config(cfg_file).living
-    s_ashare = living_cfg.get_stream("ashare.snapshot")
+    s_ashare = living_cfg.get_stream("ashare.snapshot.living")
     assert s_ashare is not None
     qmt_src = s_ashare.sources[0]
     assert qmt_src.name == "qmt"
@@ -726,7 +726,7 @@ living:
     assert qmt_src.timeout_seconds == pytest.approx(25.0)
 
     # 内联覆写优先
-    s_aindex = living_cfg.get_stream("aindex.snapshot")
+    s_aindex = living_cfg.get_stream("aindex.snapshot.living")
     assert s_aindex is not None
     idx_qmt = s_aindex.sources[0]
     assert idx_qmt.get("url") == "http://127.0.0.1:18800"
@@ -735,12 +735,12 @@ living:
     assert idx_qmt.timeout_seconds == pytest.approx(5.0)
 
     # timeseries & fields 同样继承
-    ts_cfg = living_cfg.get_timeseries("ashare.kline.1d")
+    ts_cfg = living_cfg.get_timeseries("ashare.kline.1d.raw.living")
     assert ts_cfg is not None
     assert ts_cfg.sources[0].get("url") == "http://127.0.0.1:18800"
     assert ts_cfg.sources[0].get("token") == "top-secret-key"
 
-    fl_cfg = living_cfg.get_field("ashare.sector")
+    fl_cfg = living_cfg.get_field("ashare.sector.qmt.living")
     assert fl_cfg is not None
     assert fl_cfg.sources[0].get("url") == "http://127.0.0.1:18800"
     assert fl_cfg.sources[0].get("token") == "top-secret-key"
@@ -901,7 +901,7 @@ def test_living_provider_defaults_never_override_name_or_priority() -> None:
                 },
                 "streams": [
                     {
-                        "table": "ashare.snapshot",
+                        "table": "ashare.snapshot.living",
                         "calendar": "cn_stock",
                         "flush": {"archive": "15:05"},
                         "sources": ["sina", "qmt"],
@@ -1081,7 +1081,7 @@ async def test_qmt_divid_event_sources_trigger_single_sentinel_download() -> Non
     )
 
     adj_src = QmtAdjFactorEventSource(config=cfg, rest_client=rest)
-    adj_res = await adj_src.fetch("ashare.adj_factor.qmt", "2026-12-15")
+    adj_res = await adj_src.fetch("ashare.adj_factor.qmt.living", "2026-12-15")
     assert adj_res.overwrite is True
     assert len(adj_res.rows) == 2
     assert call_order == [
@@ -1092,16 +1092,16 @@ async def test_qmt_divid_event_sources_trigger_single_sentinel_download() -> Non
 
     call_order.clear()
     xdxr_src = QmtXdxrEventSource(config=cfg, rest_client=rest)
-    xdxr_res = await xdxr_src.fetch("ashare.xdxr.qmt", "2026-12-15")
+    xdxr_res = await xdxr_src.fetch("ashare.xdxr.qmt.living", "2026-12-15")
     assert xdxr_res.overwrite is True
     assert len(xdxr_res.rows) == 2
     assert call_order[0] == "download:sh.600000:1d:20261215:20261215"
 
     # 非法 trade_date 强校验抛错，不触发全历史下载
     with pytest.raises(ValueError, match="Invalid date string"):
-        await adj_src.fetch("ashare.adj_factor.qmt", "")
+        await adj_src.fetch("ashare.adj_factor.qmt.living", "")
     with pytest.raises(ValueError, match="Invalid date string"):
-        await adj_src.fetch("ashare.adj_factor.qmt", "2026/12/15")
+        await adj_src.fetch("ashare.adj_factor.qmt.living", "2026/12/15")
 
     # AsyncQmtRestClient.download_history_data 入参空校验
     with pytest.raises(ValueError, match="symbol"):
@@ -1121,8 +1121,17 @@ async def test_qmt_living_symbol_sources_and_provider_inheritance(tmp_path) -> N
         QMT_AINDEX_UNIVERSE_SECTORS[0]: ["sh.000300", "sh.000001"],
         QMT_AINDEX_UNIVERSE_SECTORS[1]: ["bj.899050", "sh.000001"],
     }
+    detail_map = {
+        "bj.920001": {"InstrumentName": "纬达光电"},
+        "sh.600000": {"InstrumentName": "浦发银行"},
+        "sz.000001": {"InstrumentName": "平安银行"},
+        "bj.899050": {"InstrumentName": "北证50"},
+        "sh.000001": {"InstrumentName": "上证指数"},
+        "sh.000300": None,  # 缺失详情时优雅留空，不阻断整体同步
+    }
     rest_mock = AsyncMock(spec=AsyncQmtRestClient)
     rest_mock.get_stock_list_in_sector.side_effect = lambda sec: list(sector_map[sec])
+    rest_mock.get_instrument_detail.side_effect = lambda sym: detail_map.get(sym)
 
     ashare_src = QmtAShareSymbolSource(
         config=SourceItemConfig(name="qmt", url="http://127.0.0.1:18800", token="tok"),
@@ -1130,7 +1139,7 @@ async def test_qmt_living_symbol_sources_and_provider_inheritance(tmp_path) -> N
     )
     async with ashare_src:
         ashare_syms = await ashare_src.fetch_symbols()
-    assert ashare_syms == {"bj.920001": "", "sh.600000": "", "sz.000001": ""}
+    assert ashare_syms == {"bj.920001": "纬达光电", "sh.600000": "浦发银行", "sz.000001": "平安银行"}
     # 外部注入 rest_client 不归属当前源，async with 退出不得关闭外部客户端
     rest_mock.close.assert_not_awaited()
 
@@ -1140,7 +1149,7 @@ async def test_qmt_living_symbol_sources_and_provider_inheritance(tmp_path) -> N
     )
     async with aindex_src:
         aindex_syms = await aindex_src.fetch_symbols()
-    assert aindex_syms == {"bj.899050": "", "sh.000001": "", "sh.000300": ""}
+    assert aindex_syms == {"bj.899050": "北证50", "sh.000001": "上证指数", "sh.000300": ""}
 
     # 显式 timeout_seconds 必须透传至底层 AsyncQmtRestClient（SSOT）
     override_src = QmtAShareSymbolSource(
@@ -1208,12 +1217,12 @@ living:
     assert payload["source"] == "qmt"
     assert payload["total_symbols"] == 3
     assert svc.symbols == ["bj.920001", "sh.600000", "sz.000001"]
-    assert svc.names == {}
+    assert svc.names == {"bj.920001": "纬达光电", "sh.600000": "浦发银行", "sz.000001": "平安银行"}
 
     svc_reloaded = SymbolPoolService(living_cfg.symbols["cn_ashare"], pool_name="cn_ashare")
     assert svc_reloaded.load() is True
     assert svc_reloaded.symbols == ["bj.920001", "sh.600000", "sz.000001"]
-    assert svc_reloaded.names == {}
+    assert svc_reloaded.names == {"bj.920001": "纬达光电", "sh.600000": "浦发银行", "sz.000001": "平安银行"}
     assert svc_reloaded.active_source == "qmt"
 
     # 多板块部分失败必须整体抛错（不返回残缺列表），由 SymbolPoolService 自动顺位回退备源
@@ -1571,3 +1580,130 @@ async def test_qmt_ws_wait_push_retries_baseline_after_warm_failure_and_on_symbo
 
     await ashare.close()
     assert ashare._ws_baseline_ready is False
+
+
+@pytest.mark.asyncio
+async def test_async_qmt_rest_client_unified_retry_policy(monkeypatch):
+    """验证 AsyncQmtRestClient 分级重试内核：默认 1 零重试、批量源默认 3、4xx 与 clear-cache 503 不重试。"""
+    from unittest.mock import AsyncMock, MagicMock
+    from cq.data.living.events.qmt import QmtAdjFactorEventSource, QmtXdxrEventSource
+    from cq.data.living.fields.qmt import QmtSectorFieldSource
+    from cq.data.living.timeseries.qmt import QmtDailyKlineSource
+    from cq.data.provider.qmt_client import (
+        DEFAULT_QMT_MAX_RETRIES,
+        QmtAuthError,
+        QmtChannelUnavailableError,
+        QmtGatewayError,
+        QmtTimeoutError,
+        QmtTransportError,
+    )
+
+    # 1) 非法 max_retries 校验与同步端一致
+    for bad in (0, -1, True, 1.5, "abc"):
+        with pytest.raises(ValueError, match="max_retries"):
+            AsyncQmtRestClient(url="http://127.0.0.1:18800", token="t", max_retries=bad)  # type: ignore[arg-type]
+
+    # 2) 默认 max_retries=1 零重试（streams / probe 语义，含 QmtAShareProvider mode="rest" 自建客户端）
+    assert AsyncQmtRestClient(url="http://127.0.0.1:18800", token="t").max_retries == 1
+    rest_provider = QmtAShareProvider(
+        config=ProviderConfig(name="qmt", url="http://127.0.0.1:18800", token="t", mode="rest")
+    )
+    await rest_provider.open()
+    assert rest_provider._rest_client is not None
+    assert rest_provider._rest_client.max_retries == 1
+    await rest_provider.close()
+
+    # 3) 批量/逐股 RPC 源统一使用 DEFAULT_QMT_MAX_RETRIES
+    cfg = SourceItemConfig(name="qmt", url="http://127.0.0.1:18800", token="t")
+    for cls in (
+        QmtAShareSymbolSource,
+        QmtIndexSymbolSource,
+        QmtAdjFactorEventSource,
+        QmtXdxrEventSource,
+        QmtSectorFieldSource,
+        QmtDailyKlineSource,
+    ):
+        src = cls(config=cfg)
+        assert src._client.max_retries == DEFAULT_QMT_MAX_RETRIES
+        await src.close()
+
+    # 4) 跳过 tenacity 休眠，实测重试与不重试边界
+    import cq.data.provider.qmt_client as qmt_mod
+
+    monkeypatch.setattr(qmt_mod, "wait_exponential", lambda **kw: (lambda retry_state: 0.0))
+
+    def _resp(status_code: int, payload: Dict[str, Any]) -> MagicMock:
+        r = MagicMock()
+        r.status_code = status_code
+        r.json.return_value = payload
+        r.text = str(payload)
+        return r
+
+    # 瞬时超时 + 503 恢复成功
+    calls = {"n": 0}
+    session = AsyncMock()
+
+    async def _flaky_ok(**kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise TimeoutError("transient timeout")
+        if calls["n"] == 2:
+            return _resp(503, {"error": "busy"})
+        return _resp(200, {"status": "ok"})
+
+    session.request.side_effect = _flaky_ok
+    async with AsyncQmtRestClient(
+        url="http://127.0.0.1:18800",
+        token="t",
+        max_retries=3,
+        session=session,
+    ) as client:
+        assert await client.status() == {"status": "ok"}
+        assert calls["n"] == 3
+
+        # 502 + QmtTransportError 重试恢复
+        session.request.side_effect = [
+            _resp(502, {"error": "bad gateway"}),
+            ConnectionResetError("reset by peer"),
+            _resp(200, {"status": "recovered"}),
+        ]
+        assert await client.status() == {"status": "recovered"}
+        assert session.request.call_count == 6
+
+        # 504 属瞬时网关超时，验证映射并重试
+        session.request.side_effect = [
+            _resp(504, {"error": "gateway timeout"}),
+            _resp(200, {"status": "ok504"}),
+        ]
+        assert await client.status() == {"status": "ok504"}
+        assert session.request.call_count == 8
+
+        # 鉴权 401 与业务 400 绝不重试
+        session.request.side_effect = [_resp(401, {"error": "unauthorized"})]
+        with pytest.raises(QmtAuthError):
+            await client.status()
+        assert session.request.call_count == 9
+
+        session.request.side_effect = [_resp(400, {"error": "bad request"})]
+        with pytest.raises(QmtGatewayError):
+            await client.status()
+        assert session.request.call_count == 10
+
+        # clear_cache 遇 503 强制不重试
+        session.request.side_effect = [_resp(503, {"error": "no datadir"})]
+        with pytest.raises(QmtChannelUnavailableError):
+            await client.clear_cache(["sh.600000"], period="tick")
+        assert session.request.call_count == 11
+
+    # 5) max_retries=1 时首次超时立即抛出，不触发重试
+    once_session = AsyncMock()
+    once_session.request.side_effect = [TimeoutError("boom")]
+    async with AsyncQmtRestClient(
+        url="http://127.0.0.1:18800",
+        token="t",
+        max_retries=1,
+        session=once_session,
+    ) as once_client:
+        with pytest.raises(QmtTimeoutError):
+            await once_client.status()
+    assert once_session.request.call_count == 1

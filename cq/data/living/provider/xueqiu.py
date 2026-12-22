@@ -160,11 +160,11 @@ class _XueqiuBaseProvider(BaseAsyncHttpProvider[TFrame]):
         return await self._gather_batches(batches, self._fetch_batch)
 
 
-@register_living_provider("xueqiu", "ashare.snapshot", market="ashare", domain="snapshot")
+@register_living_provider("xueqiu", "ashare.snapshot.living", market="ashare", domain="snapshot")
 class XueqiuAShareProvider(_XueqiuBaseProvider[AShareSnapshotFrame]):
     """雪球 A 股个股实时快照驱动。"""
 
-    supported_table = "ashare.snapshot"
+    supported_table = "ashare.snapshot.living"
     probe_symbols = ("sh.600000",)
 
     def _parse_quote(self, symbol: str, quote: Dict[str, Any]) -> Optional[AShareSnapshotFrame]:
@@ -188,11 +188,11 @@ class XueqiuAShareProvider(_XueqiuBaseProvider[AShareSnapshotFrame]):
         )
 
 
-@register_living_provider("xueqiu", "aindex.snapshot", market="aindex", domain="snapshot")
+@register_living_provider("xueqiu", "aindex.snapshot.living", market="aindex", domain="snapshot")
 class XueqiuIndexProvider(_XueqiuBaseProvider[AIndexSnapshotFrame]):
     """雪球 A 股指数实时快照驱动。"""
 
-    supported_table = "aindex.snapshot"
+    supported_table = "aindex.snapshot.living"
     probe_symbols = ("sh.000001",)
 
     def _parse_quote(self, symbol: str, quote: Dict[str, Any]) -> Optional[AIndexSnapshotFrame]:

@@ -112,7 +112,7 @@ living:
   # 实时数据流通道定义 (Streams)
   streams:
     # 1. A 股个股连续快照流 (当前核心)
-    - table: ashare.snapshot
+    - table: ashare.snapshot.living
       calendar: cn_stock              # 显式复用 cn_stock 交易日历 (日历 + 开盘时段)
       symbols: cn_ashare              # 显式复用 cn_ashare 标的代码池
       flush:
@@ -145,7 +145,7 @@ living:
       #   health_check: 30s           # 断路器探测主力源恢复的初始心跳间隔（失败后指数退避，上限 600s），默认 30s
 
     # 2. A 股大盘与行业指数连续快照流 (当前核心)
-    - table: aindex.snapshot
+    - table: aindex.snapshot.living
       calendar: cn_stock              # 显式复用 cn_stock 交易日历
       symbols: cn_aindex              # 显式复用 cn_aindex 标的代码池
       sources:
@@ -160,30 +160,30 @@ living:
         chunk: 10m
         archive: "15:05"
 
-  # 每日强时效事件表 (Events - 跨交易日自动失效清空，变更驱动 WS 广播)
+  # 每日事件表 (Events - 纯采集透传：直接落盘 data/living Parquet，仅维护 metadata 水位与 WS status 通知)
   events:
-    - table: ashare.dragon_tiger
+    - table: ashare.dragon_tiger.eastmoney.living
       calendar: cn_stock
       update_at: "17:30"
       # retry_interval: "15m"
       sources:
         - eastmoney
 
-    - table: ashare.inst_trade
+    - table: ashare.inst_trade.eastmoney.living
       calendar: cn_stock
       update_at: "17:30"
       # retry_interval: "15m"
       sources:
         - eastmoney
 
-    - table: ashare.xdxr
+    - table: ashare.xdxr.eastmoney.living
       calendar: cn_stock
       update_at: "08:15"
       # retry_interval: "15m"
       sources:
         - eastmoney
 
-    - table: ashare.adj_factor
+    - table: ashare.adj_factor.baostock.living
       calendar: cn_stock
       update_at: "22:00"
       # retry_interval: "15m"
@@ -191,21 +191,21 @@ living:
         - baostock
 
     # QMT 独立复权因子与除权明细（08:30~08:45 完成盘前切日，推荐 09:00 触发）
-    # - table: ashare.adj_factor.qmt
+    # - table: ashare.adj_factor.qmt.living
     #   calendar: cn_stock
     #   update_at: "09:00"
     #   sources:
     #     - qmt
     #
-    # - table: ashare.xdxr.qmt
+    # - table: ashare.xdxr.qmt.living
     #   calendar: cn_stock
     #   update_at: "09:00"
     #   sources:
     #     - qmt
 
-  # 每日盘后定时时序表 (Timeseries - 按 symbol+timestamp 年度分区落盘，变更驱动 WS 广播)
+  # 每日盘后定时时序表 (Timeseries - 按 symbol+timestamp 年度分区落盘，完成后推送轻量 WS status 通知)
   timeseries:
-    - table: ashare.kline.1d
+    - table: ashare.kline.1d.raw.living
       calendar: cn_stock
       symbols: cn_ashare
       update_at: "15:05"
@@ -214,16 +214,16 @@ living:
         - sina
         - eastmoney
 
-  # 每日缓变维度映射表 (Fields - 跨日沿用旧值至新截面就绪，变更驱动 WS 广播)
+  # 每日缓变维度映射表 (Fields - 磁盘平铺全量覆盖，完成后推送轻量 WS status 通知)
   fields:
-    - table: ashare.concept
+    - table: ashare.concept.eastmoney.living
       calendar: cn_stock
       update_at: "07:00"
       # retry_interval: "15m"
       sources:
         - eastmoney
 
-    - table: ashare.industry
+    - table: ashare.industry.eastmoney.living
       calendar: cn_stock
       update_at: "07:10"
       # retry_interval: "15m"
@@ -256,7 +256,7 @@ living:
 | `limiters.<key>.jitter` | `tuple[float, float]` | `(0.0, 0.0)` | 随机附加抖动区间（秒）。 |
 | `limiters.<key>.rpm` | `int \| null` | `null` | 60s 滑动窗口最大请求数。 |
 | `living.streams` | `list` | `[]` | 实时行情流定义列表。 |
-| `streams[].table` | `string` | **必填** | 目标物理存储表标识（如 `ashare.snapshot`, `aindex.snapshot`）。 |
+| `streams[].table` | `string` | **必填** | 目标物理存储表标识（如 `ashare.snapshot.living`, `aindex.snapshot.living`）。 |
 | `streams[].calendar` | `string` | `"cn_stock"` | 显式绑定的市场交易日历标识（对应 `calendars` 中的键）。 |
 | `streams[].symbols` | `string \| null` | `null` | 显式绑定的标的代码池标识（对应 `symbols` 中的键）。 |
 | `streams[].sources` | `list` | `[]` | 数据源顺位列表。支持字符串或展开字典混写，顺序即为优先级。 |
@@ -267,21 +267,20 @@ living:
 | `streams[].flush.archive` | `string` | `"15:05"` | 每日收盘后触发 `.staging` 原子合并归档为 `data.parquet` 的挂钟时间。 |
 | `streams[].fallback.max_failures` | `int` | `2` | 主力源连续请求失败触发顺位回退的容错阈值。 |
 | `streams[].fallback.health_check` | `string` | `"30s"` | 降级期间断路器心跳探测主力源是否恢复的初始间隔（连续探测失败后指数退避至上限 `600s`）。 |
-| `living.events` | `list` | `[]` | 每日强时效事件表配置列表（如龙虎榜、机构买卖；跨交易日自动清空失效，变更驱动广播）。 |
-| `events[].table` | `string` | **必填** | 目标事件表标识（如 `ashare.dragon_tiger`、`ashare.inst_trade`）。 |
+| `living.events` | `list` | `[]` | 每日事件表配置列表（如龙虎榜、机构买卖；纯采集直落 Parquet，仅维护 `metadata.json` `synced_date` 水位并推送轻量 `status` 通知）。 |
+| `events[].table` | `string` | **必填** | 目标事件表标识（如 `ashare.dragon_tiger.eastmoney.living`、`ashare.inst_trade.eastmoney.living`）。 |
 | `events[].calendar` | `string` | `"cn_stock"` | 显式绑定的市场交易日历标识。 |
 | `events[].update_at` | `string` | `"17:30"` | 每日盘后定时拉取时间（`HH:MM`）。 |
 | `events[].retry_interval` | `string` | `"15m"` | 拉取失败或数据尚未发布时的冷却重试间隔。 |
 | `events[].sources` | `list` | `[]` | 顺位回退数据源列表。 |
-| `living.fields` | `list` | `[]` | 每日缓变维度映射表配置列表（如概念板块、行业板块；跨日沿用旧值至新截面就绪，变更驱动广播）。 |
-| `fields[].table` | `string` | **必填** | 目标维度表标识（如 `ashare.concept`、`ashare.industry`、`ashare.sector`）。 |
+| `living.fields` | `list` | `[]` | 每日缓变维度映射表配置列表（如概念板块、行业板块；平铺全量覆盖落盘，调度统一以 `metadata.json` `synced_date` 水位判定并推送轻量 `status` 通知）。 |
+| `fields[].table` | `string` | **必填** | 目标维度表标识（如 `ashare.concept.eastmoney.living`、`ashare.industry.eastmoney.living`、`ashare.sector.qmt.living`）。 |
 | `fields[].calendar` | `string` | `"cn_stock"` | 显式绑定的市场交易日历标识。 |
 | `fields[].update_at` | `string` | `"15:30"` | 每日定时刷新时间（`HH:MM`）。 |
 | `fields[].retry_interval` | `string` | `"15m"` | 拉取失败或未出数据时的冷却重试间隔。 |
-| `fields[].max_stale_days` | `int \| null` | `7` | 持久化截面最大允许陈旧天数（`null` 表示永不过期）。 |
 | `fields[].sources` | `list` | `[]` | 顺位回退数据源列表。 |
-| `living.timeseries` | `list` | `[]` | 每日盘后定时时序表配置列表（如 `ashare.kline.1d`；按 `symbol+timestamp` 年度分区落盘，变更驱动广播）。 |
-| `timeseries[].table` | `string` | **必填** | 目标时序表标识（如 `ashare.kline.1d`）。 |
+| `living.timeseries` | `list` | `[]` | 每日盘后定时时序表配置列表（如 `ashare.kline.1d.raw.living`；按 `symbol+timestamp` 年度分区落盘，水位语义与 `events` 统一并推送轻量 `status` 通知）。 |
+| `timeseries[].table` | `string` | **必填** | 目标时序表标识（如 `ashare.kline.1d.raw.living`）。 |
 | `timeseries[].calendar` | `string` | `"cn_stock"` | 显式绑定的市场交易日历标识。 |
 | `timeseries[].symbols` | `string \| null` | `null` | 显式绑定的标的代码池标识（对应 `symbols` 中的键，如 `cn_ashare`）。 |
 | `timeseries[].update_at` | `string` | `"15:05"` | 每日盘后定时拉取时间（`HH:MM`）。 |
@@ -313,11 +312,12 @@ sources:
 ```
 
 > **QMT (`qmt-gateway`) Living 接入说明**：
-> - `symbols`（`cn_ashare` / `cn_aindex`）：支持配置 `- qmt` 作为标的池主源（自动继承顶层 `providers.qmt`），分别读取 QMT `沪深京A股` 与 `沪深指数 + 京市指数`（含北证 50），毫秒级返回且不受公网分页限流影响；为避免数千次逐股详情 RPC，QMT 发现源仅返回标的代码（缓存 `names` 值为 `""`）；若网关未启动自动顺位回退 `sina` / `eastmoney`；
-> - `ashare.snapshot` 与 `aindex.snapshot`：默认 `mode: "ws"`，采集模式声明为 `delivery_mode="push"`（忽略 `streams[].interval`，由上游推送事件直接驱动，按 `push_window` 默认 `50ms` 微批合并并仅转换/入库/推流本批变更标的），通过 `QmtWsTickCacheHub` 按 `(ws_url, token)` 共享单条 `WS /v1/ws` 长连接（订阅 `quote.tick` 与 `gateway.state`），自动处理 `1008` 慢消费者断线重连与冷门股 REST `full-tick` 基线预热，100% 复用既有 `AShareSnapshotFrame`（五档盘口，成交量与盘口量单位统一为股）与 `AIndexSnapshotFrame`；若配置 `mode: "rest"` 则退回 `delivery_mode="poll"` 按 `interval` 定时轮询；
-> - `ashare.kline.1d`（盘后 `timeseries`）：复用 `POST /v1/quote/full-tick` 与共享 `frames_to_daily_result()` 输出标准日线；
-> - `ashare.sector`（缓变 `fields`）：独立于东财 `ashare.industry` / `ashare.concept`，Schema 为 `(sector_path, sector_name, symbol)`，自动排除 `{"我的", "持仓板块", "扩展数据", "过期合约"}` 个人/杂项根节点；
-> - `ashare.adj_factor.qmt` 与 `ashare.xdxr.qmt`（`events`）：独立 QMT 复权因子（4 列，`cumprod(dr)`）与原始除权明细（10 列）定时事件表，`overwrite=True` 全量覆盖平铺 `data.parquet`（全市场 ~25s），与 Baostock `ashare.adj_factor`、东财 `ashare.xdxr` 物理隔离。实测大 QMT 无需重启即可在 `08:30~08:45` 完成盘前切日（推荐配置 `update_at: "09:00"`），采集前自动对单只哨兵股执行一次 `download_history_data(period="1d")`（~15ms）触发全市场除权缓存即时同步落盘。
+> - `symbols`（`cn_ashare` / `cn_aindex`）：支持配置 `- qmt` 作为标的池主源（自动继承顶层 `providers.qmt`），分别读取 QMT `沪深京A股` 与 `沪深指数 + 京市指数`（含北证 50），并通过有界并发本地网关 RPC（`get_instrument_detail`）补齐标的中文名称（缺失详情时留空，网关异常整体抛错回退备源）；若网关未启动自动顺位回退 `sina` / `eastmoney`；
+> - `ashare.snapshot.living` 与 `aindex.snapshot.living`：默认 `mode: "ws"`，采集模式声明为 `delivery_mode="push"`（忽略 `streams[].interval`，由上游推送事件直接驱动，按 `push_window` 默认 `50ms` 微批合并并仅转换/入库/推流本批变更标的），通过 `QmtWsTickCacheHub` 按 `(ws_url, token)` 共享单条 `WS /v1/ws` 长连接（订阅 `quote.tick` 与 `gateway.state`），自动处理 `1008` 慢消费者断线重连与冷门股 REST `full-tick` 基线预热，100% 复用既有 `AShareSnapshotFrame`（五档盘口，成交量与盘口量单位统一为股）与 `AIndexSnapshotFrame`；若配置 `mode: "rest"` 则退回 `delivery_mode="poll"` 按 `interval` 定时轮询；
+> - `ashare.kline.1d.raw.living`（盘后 `timeseries`）：复用 `POST /v1/quote/full-tick` 与共享 `frames_to_daily_result()` 输出标准日线；
+> - `ashare.sector.qmt.living`（缓变 `fields`）：独立于东财 `ashare.industry.eastmoney.living` / `ashare.concept.eastmoney.living`，Schema 为 `(sector_path, sector_name, symbol)`，自动排除 `{"我的", "持仓板块", "扩展数据", "过期合约"}` 个人/杂项根节点；
+> - `ashare.adj_factor.qmt.living` 与 `ashare.xdxr.qmt.living`（`events`）：独立 QMT 复权因子（4 列，`cumprod(dr)`）与原始除权明细（10 列）定时事件表，`overwrite=True` 全量覆盖平铺 `data.parquet`（全市场 ~25s），与 Baostock `ashare.adj_factor.baostock.living`、东财 `ashare.xdxr.eastmoney.living` 物理隔离。实测大 QMT 无需重启即可在 `08:30~08:45` 完成盘前切日（推荐配置 `update_at: "09:00"`），采集前自动对单只哨兵股执行一次 `download_history_data(period="1d")`（~15ms）触发全市场除权缓存即时同步落盘。
+> - **分级重试契约**：`AsyncQmtRestClient` 与同步 `QmtRestClient` 共用同一套瞬时故障重试内核（仅重试 `502/503/504`/超时/传输断连，鉴权与 4xx 绝不重试，`/clear-cache` 强制 `retry_on_503=False`）；`streams` 实时快照与 `probe()` 保持 `max_retries=1` 确保 `Failover` 快速熔断，批量/逐股 RPC 源（`symbols` / `events` / `fields` / `timeseries`）统一使用 `max_retries=3`（`DEFAULT_QMT_MAX_RETRIES`）。
 
 ---
 
@@ -325,7 +325,7 @@ sources:
 
 为保证量化回测与实盘数据的纯净性，系统对**个股**与**指数**进行严格物理隔离：
 
-### 1. A 股个股快照 (`AShareSnapshotFrame` ➔ `ashare.snapshot`)
+### 1. A 股个股快照 (`AShareSnapshotFrame` ➔ `ashare.snapshot.living`)
 包含个股特有的五档买卖盘口与涨跌停价，直接构造单字典，1:1 对齐 Parquet 列：
 
 | 字段 | 类型 | 说明 |
@@ -338,7 +338,7 @@ sources:
 | `bid1` ~ `bid5`, `bid_vol1` ~ `bid_vol5` | `float64` | 买一至买五档位价格与量（股） |
 | `ask1` ~ `ask5`, `ask_vol1` ~ `ask_vol5` | `float64` | 卖一至卖五档位价格与量（股） |
 
-### 2. A 股指数快照 (`AIndexSnapshotFrame` ➔ `aindex.snapshot`)
+### 2. A 股指数快照 (`AIndexSnapshotFrame` ➔ `aindex.snapshot.living`)
 指数属于统计点位，**无买卖订单簿盘口与涨跌停限制**。存储表杜绝假盘口数据，仅保留纯净时序字段：
 
 | 字段 | 类型 | 说明 |
@@ -358,7 +358,7 @@ sources:
 data/living/
 ├── trade_calendar.json                          # 交易日历本地持久化文件
 ├── symbols_ashare.json / symbols_aindex.json    # 标的池与股票名称持久化文件
-├── ashare.snapshot/
+├── ashare.snapshot.living/
 │   ├── metadata.json                            # 表级 Schema 与统计水位线 (DataReader 直接可读)
 │   └── year=2026/
 │       └── month=11/
@@ -368,23 +368,23 @@ data/living/
 │               │   └── ...
 │               └── data.parquet                 # 15:05 原子归档终局单文件 (["symbol", "timestamp"] 排序, ZSTD-7)
 │
-├── aindex.snapshot/
+├── aindex.snapshot.living/
 │   └── year=2026/
 │       └── month=11/
 │           └── day=27/
 │               ├── .staging/
 │               └── data.parquet
 │
-├── ashare.dragon_tiger/                         # events：月度 Hive 分区，按 timestamp 幂等覆盖
+├── ashare.dragon_tiger.eastmoney.living/                         # events：月度 Hive 分区，按 timestamp 幂等覆盖
 │   └── year=2026/
 │       └── month=11/
 │           └── data.parquet
 │
-├── ashare.kline.1d/                             # timeseries：年度 Hive 分区，按 (symbol, timestamp) 去重合并
+├── ashare.kline.1d.raw.living/                             # timeseries：年度 Hive 分区，按 (symbol, timestamp) 去重合并
 │   └── year=2026/
 │       └── data.parquet
 │
-└── ashare.concept/                              # fields：磁盘平铺全量覆盖最新截面，重启从 Parquet 恢复
+└── ashare.concept.eastmoney.living/                              # fields：磁盘平铺全量覆盖最新截面，重启仅读 metadata.json 水位
     └── data.parquet
 ```
 
@@ -394,12 +394,18 @@ data/living/
 2. **盘后原子归档与启动自愈 (EOD Compaction & Auto-Heal)**：
    * 到达 `flush.archive`（默认 15:05，按所绑定 `calendar` 的 `timezone` 挂钟时间触发），后台复用 `ParquetStorage.finalize()` 按 100 标的流式分桶合并当日分块，以 `["symbol", "timestamp"]` 排序去重、ZSTD Level 7 原子替换生成 `data.parquet` 并更新 `metadata.json`（写入所属日历 `timezone`），校验后自动清除 `.staging/`；按本地 `target_date` 归档时，`StreamStorage` 会将其精确投影为对应的 UTC 0 日目录（`UTC` 时区为 1 个，非 `UTC` 时区为起止 2 个相邻 UTC 日目录）并合并归档；
    * 若盘中异常崩溃导致遗留未归档的 `.staging/`，下次 `cqdata living run` 启动准备阶段会自动扫描并合并归档，无需手工介入；
-3. **每日事件表、维度表与定时时序表差异化落盘**：
-   * `events`（龙虎榜、机构买卖、除权除息 `ashare.xdxr`）按 `year=YYYY/month=MM/data.parquet` 月度分区增量合并（按 `timestamp` 幂等覆盖当日，累积月度历史，落盘仅保留 `timestamp`/`datetime` 并剥离 `trade_date`）；全量覆盖类事件表（如复权因子 `ashare.adj_factor`，声明 `overwrite=True`）保留 `timestamp`/`datetime` 时间列并以 `{table}/data.parquet` 平铺单文件覆盖落盘（`layout="flat"`, `partition="none"`）。**重启行为**：不做当日内存恢复；若在今日 `update_at` 之前冷启动，通过 `seed_prev_day()` 按需补齐上一交易日磁盘基线（幂等跳过已同步日）；若已过 `update_at`，则直接补偿拉取今日最新截面并幂等覆盖落盘；
-   * `fields`（概念/行业板块成分股）按 `{table}/data.parquet` 平铺全量覆盖（`mode="overwrite"`），仅保留最新一版纯净维度截面（更新时间由 `metadata.json` 的 `updated_at` 承载），**进程重启时直接从 `data.parquet` + `metadata.json` 恢复内存截面**；
-   * `timeseries`（盘后日线 `ashare.kline.1d`）按 `year=YYYY/data.parquet` 年度分区增量合并（`["symbol", "timestamp"]` 排序去重），与离线 `timeseries` 完全兼容，`DataReader.read_matrix` 可直接拉取矩阵。**重启行为**：不做当日内存恢复，若重启时已过 `update_at`，则补偿拉取今日截面并按 `(symbol, timestamp)` 幂等去重合并，确保不漏今日新数据。
+3. **每日事件表、维度表与定时时序表差异化落盘（纯采集透传）**：
+   * 定时表（`events` / `fields` / `timeseries`）**不常驻 `SnapshotCache` 内存副本**，拉取后直接原子落盘至 `data/living` Parquet，并通过 WS 仅广播一条轻量 `status` 更新通知（`reason="refreshed"` 或 `"empty_confirmed"`，携带 `trade_date` / `row_count`）；下游交易端通过独立 `DataReader(data_dir=None, mount_dirs=["data/living"])` 按需读取磁盘权威 Parquet；
+   * `events`（龙虎榜、机构买卖、除权除息 `ashare.xdxr.eastmoney.living`）按 `year=YYYY/month=MM/data.parquet` 月度分区增量合并（按 `timestamp` 幂等覆盖当日，累积月度历史，落盘仅保留 `timestamp`/`datetime` 并剥离 `trade_date`）；全量覆盖类事件表（如复权因子 `ashare.adj_factor.baostock.living`，声明 `overwrite=True`）保留 `timestamp`/`datetime` 时间列并以 `{table}/data.parquet` 平铺单文件覆盖落盘（`layout="flat"`, `partition="none"`）；
+   * `timeseries`（盘后日线 `ashare.kline.1d.raw.living`）按 `year=YYYY/data.parquet` 年度分区增量合并（`["symbol", "timestamp"]` 排序去重），与离线 `timeseries` 完全兼容，`DataReader.read_matrix` 可直接拉取矩阵；
+   * **全部定时表（`events` / `fields` / `timeseries`）统一的跨日与水位契约（单一事实来源）**：
+     - 状态机统一维护 `metadata.json["statistics"]["synced_date"]`（磁盘已确认同步的日期，含合法空日）；刷新触发 `needs_refresh` 全部由 `synced_date < today` 且到达 `update_at` 派生，`updated_at` 仅作墙钟审计时间（不参与任何调度判定）；
+     - **启动水位加载 (`load_watermark()`)**：仅读取 `metadata.json`（不扫描、不加载 Parquet 进内存）；若当前交易日已到达 `update_at` 且 `synced_date` 为空或 `< today`，立即触发拉取今日；若 `synced_date >= today`，跳过重复拉取；若尚未到达 `update_at`，静默等待定时触发（不做历史 `prev_day` 预热；连续历史断档统一由 `offline` `cqdata sync` 负责回补）；
+     - **跨自然日 `00:00`**：仅清除隔夜 `_last_error`，刷新触发与 `events` / `timeseries` 的 `ready` / `stale` 随日期推进自动翻转；
+     - **崩溃自愈 (`heal_pending()`)**：启动时仍自动收敛强杀遗留的 `.staging` 分片，但自愈故意不推进 `synced_date`，确保下次到达 `update_at` 时重新确认完整数据；
+   * `fields`（概念/行业板块成分股）按 `{table}/data.parquet` 平铺全量覆盖（`mode="overwrite"`），仅保留最新一版纯净维度截面；启动仅读取 `metadata.json` 恢复水位（非空即 `ready=True`，跨日沿用旧值至新截面就绪，是否刷新统一由 `synced_date` 与 `update_at` 判定）。
 4. **无缝接入 `DataReader` 与 SDK**：
-   * 归档后可通过 `DataReader(data_dir="data/living").read_series("ashare.snapshot")` / `read_events("ashare.dragon_tiger")` 直接查询，或执行 `cq.data.configure(mounts=["data/living"])` 后调用 `cq.data.read("ashare.snapshot")`。
+   * 归档后因全部 Living 表均带 `.living` 后缀（与 `offline` 零同名冲突），可直接通过单一 `DataReader(data_dir=None, mount_dirs=["data/offline", "data/living"]).read_series("ashare.snapshot.living")` / `read_events("ashare.dragon_tiger.eastmoney.living")` 联合挂载查询。
 
 ---
 
@@ -426,16 +432,16 @@ data/living/
 - **纯 `Push` / `Pull` 消费模型**：
   - **订阅推流 (`subscribe` — `Push`)**：订阅后若内存缓冲已有暖数据立即回送当前全量基线首帧；随后采集端每次产生新帧立即按本批更新标的增量推流（`push` 源仅序列化并推送本批更新的标的，`poll` 源推本轮全量帧），零服务端定时轮询器（协议已移除历史 `subscribe.interval_ms` 字段）。首帧基线与后续增量帧共用 `type="snapshot"`，客户端按 `symbol` 执行 upsert 即可维护完整截面。
   - **按需点查 (`snapshot` — `Pull`)**：客户端按自身需要的节奏主动发送 `snapshot` 请求拉取最新全市场（或指定 `symbols`）截面。
-  - **变更驱动表 (`events` / `fields` / `timeseries`)**：订阅后回送当前有效截面，后续仅在每日定时更新或内容发生变更时主动广播。
+  - **定时表 (`events` / `fields` / `timeseries`)**：订阅后不回送全量数据行，仅在采集落盘或确认合法空日后推送轻量 `type="status"` 通知（含 `reason`、`trade_date`、`row_count`）；数据正文统一由交易端通过 `DataReader` 从 `data/living` 读取（`snapshot` 指令仅支持实时 `streams`）。
 - **慢消费者保护**：每个客户端维护有界发送队列（默认 1024 批，按 `50ms` 满频可缓冲 ~51 秒、正常 3s 节奏可缓冲数十分钟），零静默丢帧；若客户端持续卡死导致队列满载，服务端主动以标准状态码 `1008` (`slow consumer`) 断开连接，由客户端自动重连并重新 `subscribe` 获取最新全量基线。
 
 ### 1. 操作指令总览
 
 | 上行操作 (`op`) | 下行响应/推送 (`type`) | 说明 |
 | :--- | :--- | :--- |
-| `subscribe` | `ack` + `snapshot` / `status` | 支持 `tables`（或 `["*"]`）、`symbols`（省略为全市场），订阅后立即回送基线，后续变更即时推送 |
+| `subscribe` | `ack` + `snapshot` / `status` | 支持 `tables`（或 `["*"]`）、`symbols`（省略为全市场）；仅 `streams` 回送基线快照并持续增量推送，定时表仅推送轻量 `status` 更新通知 |
 | `unsubscribe` | `ack` | 取消指定表或全部（`["*"]`）订阅推流 |
-| `snapshot` | `snapshot` | 按 `table`（单表）或 `tables`（多表 `results` 字典）执行一次性截面点查，与 `/api/v1/{timeseries,events,fields}` 及 `/api/v1/tables/{table_id}/data` 历史查询正交 |
+| `snapshot` | `snapshot` | 仅支持实时 `streams` 的单表（`table`）或多表（`tables`）截面点查；定时表显式报错引导通过 `DataReader` 读取 |
 | `health` | `health` | 返回服务状态、版本、在线 WS 客户端数、运行时长及 `streams` / `events` / `fields` / `timeseries` / `calendars` / `symbols` 运行状态 |
 | `ping` | `pong` | 心跳保活探测 |
 
@@ -448,7 +454,7 @@ data/living/
 {
   "op": "subscribe",
   "req_id": "sub-1",
-  "tables": ["ashare.snapshot", "aindex.snapshot"],
+  "tables": ["ashare.snapshot.living", "aindex.snapshot.living"],
   "symbols": []
 }
 
@@ -456,7 +462,7 @@ data/living/
 {
   "op": "subscribe",
   "req_id": "sub-2",
-  "tables": ["ashare.snapshot", "ashare.dragon_tiger"],
+  "tables": ["ashare.snapshot.living", "ashare.dragon_tiger.eastmoney.living"],
   "symbols": ["sh.600000", "sz.000001"]
 }
 
@@ -464,7 +470,7 @@ data/living/
 {
   "op": "snapshot",
   "req_id": "snap-1",
-  "table": "ashare.snapshot",
+  "table": "ashare.snapshot.living",
   "symbols": ["sh.600000", "sz.000001"]
 }
 
@@ -472,7 +478,7 @@ data/living/
 { "op": "health", "req_id": "health-1" }
 
 // 5. 取消订阅与心跳
-{ "op": "unsubscribe", "req_id": "unsub-1", "tables": ["aindex.snapshot"] }
+{ "op": "unsubscribe", "req_id": "unsub-1", "tables": ["aindex.snapshot.living"] }
 { "op": "ping", "req_id": "ping-1" }
 ```
 
@@ -482,7 +488,7 @@ data/living/
 
 ```json
 // 1. 订阅/退订确认、错误响应与心跳响应 (校验失败或非法 JSON 返回 ok: false 与 error)
-{ "type": "ack", "req_id": "sub-1", "op": "subscribe", "ok": true, "tables": ["ashare.snapshot", "aindex.snapshot"], "ts": 1764034250100 }
+{ "type": "ack", "req_id": "sub-1", "op": "subscribe", "ok": true, "tables": ["ashare.snapshot.living", "aindex.snapshot.living"], "ts": 1764034250100 }
 { "type": "ack", "req_id": "bad-t", "op": "snapshot", "ok": false, "error": "未知的数据表: unknown.table", "ts": 1764034250200 }
 { "type": "pong", "req_id": "ping-1", "ts": 1764034253000 }
 
@@ -497,16 +503,16 @@ data/living/
   "ws_clients": 2,
   "uptime_s": 362.4,
   "streams": {
-    "ashare.snapshot": { "connected": true, "active_provider": "qmt", "delivery_mode": "push", "symbols": 5350, "in_session": true, "last_update_ts": 1764034253000, "consecutive_failures": 0, "last_error": null }
+    "ashare.snapshot.living": { "connected": true, "active_provider": "qmt", "delivery_mode": "push", "symbols": 5350, "in_session": true, "last_update_ts": 1764034253000, "consecutive_failures": 0, "last_error": null }
   },
   "events": {
-    "ashare.dragon_tiger": { "kind": "events", "ready": true, "fetching": false, "fetching_started_at": null, "progress": null, "active_source": "eastmoney", "row_count": 42, "updated_at": "2026-11-26T17:30:02.000+08:00", "last_update_ts": 1764063000000, "last_error": null }
+    "ashare.dragon_tiger.eastmoney.living": { "kind": "events", "ready": true, "stale": false, "trade_date": "2026-11-26", "fetching": false, "fetching_started_at": null, "progress": null, "active_source": "eastmoney", "row_count": 42, "updated_at": "2026-11-26T17:30:02.000+08:00", "last_update_ts": 1764063000000, "last_error": null }
   },
   "fields": {
-    "ashare.concept": { "kind": "fields", "ready": true, "fetching": false, "fetching_started_at": null, "progress": null, "active_source": "eastmoney", "row_count": 5350, "updated_at": "2026-11-26T08:51:10.000+08:00", "last_update_ts": 1764055800000, "last_error": null }
+    "ashare.concept.eastmoney.living": { "kind": "fields", "ready": true, "stale": false, "trade_date": null, "fetching": false, "fetching_started_at": null, "progress": null, "active_source": "eastmoney", "row_count": 5350, "updated_at": "2026-11-26T08:51:10.000+08:00", "last_update_ts": 1764055800000, "last_error": null }
   },
   "timeseries": {
-    "ashare.kline.1d": { "kind": "timeseries", "ready": true, "fetching": false, "fetching_started_at": null, "progress": null, "active_source": "sina", "row_count": 5350, "updated_at": "2026-11-26T15:05:08.000+08:00", "last_update_ts": 1764140708000, "last_error": null }
+    "ashare.kline.1d.raw.living": { "kind": "timeseries", "ready": true, "stale": false, "trade_date": "2026-11-26", "fetching": false, "fetching_started_at": null, "progress": null, "active_source": "sina", "row_count": 5350, "updated_at": "2026-11-26T15:05:08.000+08:00", "last_update_ts": 1764140708000, "last_error": null }
   },
   "calendars": {
     "cn_stock": { "source": "szse", "total_days": 243, "is_trading_day": true, "in_session": true, "valid": true, "updated_at": "2026-11-26T08:30:01.000+08:00", "last_error": null }
@@ -516,11 +522,11 @@ data/living/
   }
 }
 
-// 3. 单表快照推送/点查帧 (streams / events / fields 均采用统一 snapshot 封装)
+// 3. 实时流单表快照推送/点查帧 (仅 streams；定时表仅推送 type="status" 通知，数据通过 DataReader 读取)
 {
   "type": "snapshot",
   "source": "tencent",
-  "table": "aindex.snapshot",
+  "table": "aindex.snapshot.living",
   "ts": 1764034260000,
   "count": 1,
   "columns": [
@@ -538,8 +544,8 @@ data/living/
   "req_id": "snap-2",
   "ts": 1764034260000,
   "results": {
-    "ashare.snapshot": { "table": "ashare.snapshot", "source": "tencent", "ts": 1764034260000, "count": 1, "columns": ["symbol", "...31列..."], "data": [["..."]] },
-    "aindex.snapshot": { "table": "aindex.snapshot", "source": "sina", "ts": 1764034260000, "count": 1, "columns": ["symbol", "...11列..."], "data": [["..."]] }
+    "ashare.snapshot.living": { "table": "ashare.snapshot.living", "source": "tencent", "ts": 1764034260000, "count": 1, "columns": ["symbol", "...31列..."], "data": [["..."]] },
+    "aindex.snapshot.living": { "table": "aindex.snapshot.living", "source": "sina", "ts": 1764034260000, "count": 1, "columns": ["symbol", "...11列..."], "data": [["..."]] }
   }
 }
 
@@ -547,7 +553,7 @@ data/living/
 {
   "type": "status",
   "source": "cqdata",
-  "table": "ashare.snapshot",
+  "table": "ashare.snapshot.living",
   "connected": true,
   "active_provider": "sina",
   "reason": "failover from tencent: HTTP timeout",
@@ -580,7 +586,7 @@ uv run cqdata living --help
 uv run cqdata living run -c config/cqdata.yaml
 
 # 仅运行指定单条数据流
-uv run cqdata living run -c config/cqdata.yaml -s ashare.snapshot
+uv run cqdata living run -c config/cqdata.yaml -s ashare.snapshot.living
 
 # 2. 执行所有配置数据源的连通性与健康探针检测
 uv run cqdata living probe -c config/cqdata.yaml

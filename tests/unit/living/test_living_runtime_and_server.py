@@ -33,7 +33,8 @@ from cq.data.config.living import (
 )
 from cq.data.living.model.frame import AIndexSnapshotFrame, AShareSnapshotFrame
 from cq.data.living.provider.base import BaseQuoteProvider, ProbeResult
-from cq.data.living.runtime import LivingRuntime, StatusEvent, StreamRunner
+from cq.data.living.runtime import LivingRuntime, StatusEvent
+from cq.data.living.stream_runner import StreamRunner
 from cq.data.living.server import DEFAULT_MAX_CLIENT_QUEUE, LivingWSServer
 from cq.data.living.cache import SnapshotCache
 from cq.data.living.symbols import SymbolPoolService
@@ -174,7 +175,7 @@ class _MockQuoteProvider(BaseQuoteProvider):
             raise self.fetch_error
 
         target_syms = list(symbols) if symbols else (["sh.000001"] if "aindex" in self.table else ["sh.600000"])
-        if self.table == "aindex.snapshot":
+        if self.table == "aindex.snapshot.living":
             return [_make_index_frame(sym, 3380.5 + idx) for idx, sym in enumerate(target_syms)]
         return [_make_stock_frame(sym, self.base_price + idx) for idx, sym in enumerate(target_syms)]
 
@@ -202,7 +203,7 @@ def _build_test_config(
     streams = [
         StreamConfig(
             flush=FlushConfig(archive="15:05"),
-            table="ashare.snapshot",
+            table="ashare.snapshot.living",
             calendar="cn_stock",
             symbols="cn_ashare",
             interval=interval,
@@ -218,7 +219,7 @@ def _build_test_config(
         streams.append(
             StreamConfig(
                 flush=FlushConfig(archive="15:05"),
-                table="aindex.snapshot",
+                table="aindex.snapshot.living",
                 calendar="cn_stock",
                 symbols="cn_aindex",
                 interval=interval,
@@ -243,30 +244,30 @@ def _build_test_config(
 
 def test_snapshot_store_payload_and_empty_defaults():
     """验证 SnapshotCache 空表默认响应、全量 33 列契约与空帧防御。"""
-    store = SnapshotCache(["ashare.snapshot", "aindex.snapshot"])
+    store = SnapshotCache(["ashare.snapshot.living", "aindex.snapshot.living"])
 
-    empty_stock = store.format_snapshot_payload("ashare.snapshot")
+    empty_stock = store.format_snapshot_payload("ashare.snapshot.living")
     assert empty_stock["count"] == 0
     assert empty_stock["columns"] == []
     assert empty_stock["data"] == []
 
-    empty_index = store.format_snapshot_payload("aindex.snapshot")
+    empty_index = store.format_snapshot_payload("aindex.snapshot.living")
     assert empty_index["count"] == 0
     assert empty_index["columns"] == []
     assert empty_index["data"] == []
 
     inserted = store.update(
-        "ashare.snapshot",
+        "ashare.snapshot.living",
         [_make_stock_frame("sh.600000", 10.64), _make_stock_frame("sz.000001", 11.20)],
         source="tencent",
         ts=1764034260000,
     )
     assert inserted == 2
     # 空列表刷新不得清空既有缓存
-    assert store.update("ashare.snapshot", [], source="tencent", ts=1764034265000) == 0
+    assert store.update("ashare.snapshot.living", [], source="tencent", ts=1764034265000) == 0
 
     compact = store.format_snapshot_payload(
-        "ashare.snapshot",
+        "ashare.snapshot.living",
         symbols=["sz.000001", "sz.000001", "sh.999999"],
         envelope_type="snapshot",
     )
@@ -277,10 +278,10 @@ def test_snapshot_store_payload_and_empty_defaults():
     assert compact["data"][0][0] == "sz.000001"
     assert compact["data"][0][3] == 11.20
 
-    multi = store.format_multi_snapshot_payload(["ashare.snapshot", "aindex.snapshot"])
-    assert set(multi["results"].keys()) == {"ashare.snapshot", "aindex.snapshot"}
-    assert multi["results"]["ashare.snapshot"]["count"] == 2
-    assert multi["results"]["aindex.snapshot"]["count"] == 0
+    multi = store.format_multi_snapshot_payload(["ashare.snapshot.living", "aindex.snapshot.living"])
+    assert set(multi["results"].keys()) == {"ashare.snapshot.living", "aindex.snapshot.living"}
+    assert multi["results"]["ashare.snapshot.living"]["count"] == 2
+    assert multi["results"]["aindex.snapshot.living"]["count"] == 0
 
 
 @pytest.mark.asyncio
@@ -289,16 +290,16 @@ async def test_stream_runner_discovery_failover_and_recovery():
     cfg = _build_test_config(max_failures=2, health_check="30ms", include_index=False)
     cal = _StubCalendar(in_session=True)
     providers_map: Dict[str, _MockQuoteProvider] = {
-        "tencent": _MockQuoteProvider("tencent", "ashare.snapshot", requires_symbols=True),
+        "tencent": _MockQuoteProvider("tencent", "ashare.snapshot.living", requires_symbols=True),
         "sina": _MockQuoteProvider(
             "sina",
-            "ashare.snapshot",
+            "ashare.snapshot.living",
             requires_symbols=True,
             base_price=20.0,
         ),
         "eastmoney": _MockQuoteProvider(
             "eastmoney",
-            "ashare.snapshot",
+            "ashare.snapshot.living",
             requires_symbols=False,
             supports_full_market=True,
             base_price=30.0,
@@ -313,10 +314,10 @@ async def test_stream_runner_discovery_failover_and_recovery():
         cfg,
         provider_factory=lambda pcfg, table: providers_map[pcfg.name],
         calendar_factory=lambda cal_cfg, name: cal,
-        symbols_override={"ashare.snapshot": ["sh.600000", "sz.300750"]},
+        symbols_override={"ashare.snapshot.living": ["sh.600000", "sz.300750"]},
     )
     runtime.add_status_listener(on_status)
-    runner = runtime.runners["ashare.snapshot"]
+    runner = runtime.runners["ashare.snapshot.living"]
     await runner.open()
 
     # 1. 首次轮询通过独立 SymbolPoolService 解析标的并由主源 tencent 完成采集
@@ -374,7 +375,7 @@ async def test_stream_runner_sleeps_outside_session():
     cal = _StubCalendar(in_session=False)
     provider = _MockQuoteProvider(
         "tencent",
-        "ashare.snapshot",
+        "ashare.snapshot.living",
         requires_symbols=True,
     )
     runner = StreamRunner(
@@ -408,20 +409,20 @@ async def test_ws_server_auth_queries_subscriptions_and_status_push():
     cfg = _build_test_config(token="secret-token", max_failures=1, health_check="5s", interval="30ms", port=0)
     cal = _StubCalendar(in_session=True)
     providers = {
-        ("ashare.snapshot", "tencent"): _MockQuoteProvider(
-            "tencent", "ashare.snapshot", requires_symbols=True
+        ("ashare.snapshot.living", "tencent"): _MockQuoteProvider(
+            "tencent", "ashare.snapshot.living", requires_symbols=True
         ),
-        ("ashare.snapshot", "sina"): _MockQuoteProvider(
-            "sina", "ashare.snapshot", requires_symbols=True, base_price=15.0
+        ("ashare.snapshot.living", "sina"): _MockQuoteProvider(
+            "sina", "ashare.snapshot.living", requires_symbols=True, base_price=15.0
         ),
-        ("ashare.snapshot", "eastmoney"): _MockQuoteProvider(
-            "eastmoney", "ashare.snapshot", requires_symbols=False, supports_full_market=True
+        ("ashare.snapshot.living", "eastmoney"): _MockQuoteProvider(
+            "eastmoney", "ashare.snapshot.living", requires_symbols=False, supports_full_market=True
         ),
-        ("aindex.snapshot", "sina"): _MockQuoteProvider(
-            "sina", "aindex.snapshot", requires_symbols=True
+        ("aindex.snapshot.living", "sina"): _MockQuoteProvider(
+            "sina", "aindex.snapshot.living", requires_symbols=True
         ),
-        ("aindex.snapshot", "tencent"): _MockQuoteProvider(
-            "tencent", "aindex.snapshot", requires_symbols=True
+        ("aindex.snapshot.living", "tencent"): _MockQuoteProvider(
+            "tencent", "aindex.snapshot.living", requires_symbols=True
         ),
     }
 
@@ -429,15 +430,15 @@ async def test_ws_server_auth_queries_subscriptions_and_status_push():
         cfg,
         provider_factory=lambda pcfg, table: providers[(table, pcfg.name)],
         calendar_factory=lambda cal_cfg, name: cal,
-        symbols_override={"ashare.snapshot": ["sh.600000", "sz.000001"], "aindex.snapshot": ["sh.000001"]},
+        symbols_override={"ashare.snapshot.living": ["sh.600000", "sz.000001"], "aindex.snapshot.living": ["sh.000001"]},
     )
     server = LivingWSServer(runtime, cfg.server, manage_runtime=False)
     await server.start()
 
     try:
         # 手动预热一轮快照，确保订阅与按需点查立即可见
-        await runtime.runners["ashare.snapshot"].poll_once()
-        await runtime.runners["aindex.snapshot"].poll_once()
+        await runtime.runners["ashare.snapshot.living"].poll_once()
+        await runtime.runners["aindex.snapshot.living"].poll_once()
 
         # 1. 错误路径与未授权/错误 Token 均在握手阶段拒绝
         base_host = f"ws://127.0.0.1:{server.bound_port}"
@@ -471,7 +472,7 @@ async def test_ws_server_auth_queries_subscriptions_and_status_push():
             assert health["type"] == "health"
             assert health["status"] == "ok"
             assert health["ws_clients"] == 1
-            assert "ashare.snapshot" in health["streams"]
+            assert "ashare.snapshot.living" in health["streams"]
 
             # 单表点查 (compact 31列)
             await ws.send(
@@ -479,7 +480,7 @@ async def test_ws_server_auth_queries_subscriptions_and_status_push():
                     {
                         "op": "snapshot",
                         "req_id": "s-1",
-                        "table": "ashare.snapshot",
+                        "table": "ashare.snapshot.living",
                         "symbols": ["sz.000001"],
                     }
                 )
@@ -497,14 +498,14 @@ async def test_ws_server_auth_queries_subscriptions_and_status_push():
                     {
                         "op": "snapshot",
                         "req_id": "s-2",
-                        "tables": ["ashare.snapshot", "aindex.snapshot"],
+                        "tables": ["ashare.snapshot.living", "aindex.snapshot.living"],
                     }
                 )
             )
             snap_multi = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
             assert snap_multi["type"] == "snapshot"
-            assert set(snap_multi["results"].keys()) == {"ashare.snapshot", "aindex.snapshot"}
-            assert snap_multi["results"]["aindex.snapshot"]["data"][0][0] == "sh.000001"
+            assert set(snap_multi["results"].keys()) == {"ashare.snapshot.living", "aindex.snapshot.living"}
+            assert snap_multi["results"]["aindex.snapshot.living"]["data"][0][0] == "sh.000001"
 
         # 3. 通过 ?token=... 查询参数鉴权订阅即时推流 + 主备切换 status 帧
         async with websockets.connect(f"{server.ws_url}?token=secret-token") as ws2:
@@ -513,7 +514,7 @@ async def test_ws_server_auth_queries_subscriptions_and_status_push():
                     {
                         "op": "subscribe",
                         "req_id": "sub-1",
-                        "tables": ["ashare.snapshot"],
+                        "tables": ["ashare.snapshot.living"],
                         "symbols": ["sh.600000"],
                     }
                 )
@@ -521,7 +522,7 @@ async def test_ws_server_auth_queries_subscriptions_and_status_push():
             ack = json.loads(await asyncio.wait_for(ws2.recv(), timeout=2.0))
             assert ack["type"] == "ack"
             assert ack["ok"] is True
-            assert ack["tables"] == ["ashare.snapshot"]
+            assert ack["tables"] == ["ashare.snapshot.living"]
 
             # 订阅后立即收到首帧暖快照
             first_push = json.loads(await asyncio.wait_for(ws2.recv(), timeout=2.0))
@@ -529,8 +530,8 @@ async def test_ws_server_auth_queries_subscriptions_and_status_push():
             assert first_push["source"] == "tencent"
 
             # 触发一次主备切换，应依次收到 status 通知与 sina 补采新快照
-            providers[("ashare.snapshot", "tencent")].fetch_error = RuntimeError("broken")
-            await runtime.runners["ashare.snapshot"].poll_once()
+            providers[("ashare.snapshot.living", "tencent")].fetch_error = RuntimeError("broken")
+            await runtime.runners["ashare.snapshot.living"].poll_once()
 
             msg_a = json.loads(await asyncio.wait_for(ws2.recv(), timeout=2.0))
             msg_b = json.loads(await asyncio.wait_for(ws2.recv(), timeout=2.0))
@@ -550,14 +551,14 @@ async def test_ws_server_auth_queries_subscriptions_and_status_push():
                     {
                         "op": "subscribe",
                         "req_id": "sub-index",
-                        "tables": ["aindex.snapshot"],
+                        "tables": ["aindex.snapshot.living"],
                     }
                 )
             )
             p_ack = json.loads(await asyncio.wait_for(ws2.recv(), timeout=2.0))
             assert p_ack["ok"] is True
             p_first = json.loads(await asyncio.wait_for(ws2.recv(), timeout=2.0))
-            assert p_first["table"] == "aindex.snapshot"
+            assert p_first["table"] == "aindex.snapshot.living"
 
             await ws2.send(json.dumps({"op": "unsubscribe", "req_id": "u-2", "tables": ["*"]}))
             while True:
@@ -601,7 +602,7 @@ def test_cli_living_run_wiring(config_dir):
                 "--config",
                 str(yaml_path),
                 "--stream",
-                "ashare.snapshot",
+                "ashare.snapshot.living",
             ],
         )
         assert res.exit_code == 0, res.output
@@ -609,7 +610,7 @@ def test_cli_living_run_wiring(config_dir):
         assert captured == {
             "ws": "ws://127.0.0.1:8765/ws",
             "token": None,
-            "stream_filter": "ashare.snapshot",
+            "stream_filter": "ashare.snapshot.living",
         }
 
         res_bad = runner.invoke(
@@ -633,11 +634,11 @@ def test_cli_living_probe_and_removed_compact(config_dir):
     ):
         res_probe = runner.invoke(
             app,
-            ["living", "probe", "--config", str(yaml_path), "--stream", "aindex.snapshot"],
+            ["living", "probe", "--config", str(yaml_path), "--stream", "aindex.snapshot.living"],
         )
         assert res_probe.exit_code == 0, res_probe.output
         assert "[OK]" in res_probe.output
-        assert "aindex.snapshot" in res_probe.output
+        assert "aindex.snapshot.living" in res_probe.output
 
 
 @pytest.mark.asyncio
@@ -875,7 +876,7 @@ async def test_runtime_end_to_end_limiter_wiring_across_stream_symbols_and_times
         streams=[
             StreamConfig(
                 flush=FlushConfig(archive="15:05"),
-                table="ashare.snapshot",
+                table="ashare.snapshot.living",
                 calendar="cn_stock",
                 symbols="cn_ashare",
                 sources=[ProviderConfig(name="eastmoney")],
@@ -884,7 +885,7 @@ async def test_runtime_end_to_end_limiter_wiring_across_stream_symbols_and_times
         timeseries=[
             TimeseriesConfig(
                 update_at="15:05",
-                table="ashare.kline.1d",
+                table="ashare.kline.1d.raw.living",
                 calendar="cn_stock",
                 sources=[SourceItemConfig(name="eastmoney")],
             )
@@ -895,18 +896,18 @@ async def test_runtime_end_to_end_limiter_wiring_across_stream_symbols_and_times
     assert expected_limiter.min_interval == 2.5
     assert expected_limiter.rpm == 12
 
-    await rt.runners["ashare.snapshot"].open()
+    await rt.runners["ashare.snapshot.living"].open()
     try:
-        em_provider = rt.runners["ashare.snapshot"]._chain.active_slot.item
+        em_provider = rt.runners["ashare.snapshot.living"]._chain.active_slot.item
         assert em_provider._rate_limiter is expected_limiter
     finally:
-        await rt.runners["ashare.snapshot"].close()
+        await rt.runners["ashare.snapshot.living"].close()
 
-    rt.scheduled_runners["ashare.kline.1d"].open()
-    em_ts_src = rt.scheduled_runners["ashare.kline.1d"]._sources[0]
+    rt.scheduled_runners["ashare.kline.1d.raw.living"].open()
+    em_ts_src = rt.scheduled_runners["ashare.kline.1d.raw.living"]._sources[0]
     assert isinstance(em_ts_src, EastMoneyDailyKlineSource)
     assert em_ts_src._provider._rate_limiter is expected_limiter
-    await rt.scheduled_runners["ashare.kline.1d"].close()
+    await rt.scheduled_runners["ashare.kline.1d.raw.living"].close()
 
     assert rt._symbol_pools["cn_ashare"]._limiters is rt.context.limiters
     assert RateLimiterRegistry.get("eastmoney") is not expected_limiter
@@ -936,7 +937,7 @@ async def test_stream_runner_priority_symbol_isolation_and_cooldown_skip(tmp_pat
     cal = TradeCalendarService(CalendarConfig(update_at=None, sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(tmp_path / "cal.json")))
     cfg = StreamConfig(
         flush=FlushConfig(archive="15:05"),
-        table="ashare.snapshot",
+        table="ashare.snapshot.living",
         calendar="cn_stock",
         fallback=FallbackConfig(max_failures=1, health_check="30s"),
         sources=[
@@ -961,7 +962,7 @@ async def test_stream_runner_priority_symbol_isolation_and_cooldown_skip(tmp_pat
     em = EastMoneyAShareProvider(ProviderConfig(name="eastmoney"), interval="60s")
     em._last_poll_completed_at = 10**12
     runner_em = StreamRunner(
-        StreamConfig(flush=FlushConfig(archive="15:05"), table="ashare.snapshot", calendar="cn_stock", sources=[ProviderConfig(name="eastmoney")]),
+        StreamConfig(flush=FlushConfig(archive="15:05"), table="ashare.snapshot.living", calendar="cn_stock", sources=[ProviderConfig(name="eastmoney")]),
         cal,
         LivingContext(LivingConfig()).cache,
         provider_factory=lambda _, __: em,
@@ -1060,10 +1061,10 @@ async def test_runtime_health_prepare_order_force_stop_and_push_config(tmp_path)
         server=ServerConfig(ws="ws://127.0.0.1:0/ws"),
         calendars={"cn_stock": CalendarConfig(sources=[SourceItemConfig(name="szse")], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(cal_file), update_at=None)},
         limiters={"em_custom": LimiterConfig(concurrency=1, min_interval=0.0, rpm=7)},
-        streams=[StreamConfig(flush=FlushConfig(archive="15:05"), table="aindex.snapshot", calendar="cn_stock", sources=[ProviderConfig(name="sina")])],
-        events=[EventConfig(update_at="17:30", table="ashare.dragon_tiger", calendar="cn_stock", sources=[SourceItemConfig(name="eastmoney")])],
-        fields=[FieldConfig(update_at="15:30", table="ashare.concept", calendar="cn_stock", sources=[SourceItemConfig(name="eastmoney", limiter="em_custom")])],
-        timeseries=[TimeseriesConfig(update_at="15:05", table="ashare.kline.1d", calendar="cn_stock", sources=[SourceItemConfig(name="sina")])],
+        streams=[StreamConfig(flush=FlushConfig(archive="15:05"), table="aindex.snapshot.living", calendar="cn_stock", sources=[ProviderConfig(name="sina")])],
+        events=[EventConfig(update_at="17:30", table="ashare.dragon_tiger.eastmoney.living", calendar="cn_stock", sources=[SourceItemConfig(name="eastmoney")])],
+        fields=[FieldConfig(update_at="15:30", table="ashare.concept.eastmoney.living", calendar="cn_stock", sources=[SourceItemConfig(name="eastmoney", limiter="em_custom")])],
+        timeseries=[TimeseriesConfig(update_at="15:05", table="ashare.kline.1d.raw.living", calendar="cn_stock", sources=[SourceItemConfig(name="sina")])],
     )
 
     class _DummyFieldSource(EastMoneyScheduledBase):
@@ -1078,12 +1079,12 @@ async def test_runtime_health_prepare_order_force_stop_and_push_config(tmp_path)
 
     class _BlockingProvider(BaseQuoteProvider):
         name = "sina"
-        table = "aindex.snapshot"
+        table = "aindex.snapshot.living"
         requires_symbols = False
         supports_full_market = True
 
         async def probe(self) -> ProbeResult:
-            return ProbeResult(ok=True, latency_ms=1.0, provider="sina", table="aindex.snapshot", sample_count=1)
+            return ProbeResult(ok=True, latency_ms=1.0, provider="sina", table="aindex.snapshot.living", sample_count=1)
 
         async def fetch_quotes(self, symbols=None):
             return [
@@ -1112,42 +1113,42 @@ async def test_runtime_health_prepare_order_force_stop_and_push_config(tmp_path)
 
     # 1) get_health 独立分类与 archive_error
     health_ok = rt.get_health()
-    assert "ashare.kline.1d" in health_ok["timeseries"]
-    assert "ashare.kline.1d" not in health_ok["fields"]
-    rt._archive_runners["aindex.snapshot"]._last_error = "archive io error"
+    assert "ashare.kline.1d.raw.living" in health_ok["timeseries"]
+    assert "ashare.kline.1d.raw.living" not in health_ok["fields"]
+    rt._archive_runners["aindex.snapshot.living"]._last_error = "archive io error"
     health_deg = rt.get_health()
     assert health_deg["status"] == "degraded"
-    assert health_deg["streams"]["aindex.snapshot"]["archive_error"] == "archive io error"
-    rt._archive_runners["aindex.snapshot"]._last_error = None
+    assert health_deg["streams"]["aindex.snapshot.living"]["archive_error"] == "archive io error"
+    rt._archive_runners["aindex.snapshot.living"]._last_error = None
 
-    # 2) prepare() 先 heal_pending 再 restore，且 EastMoneyScheduledBase 消费显式 limiter
+    # 2) prepare() 先 heal_pending 再 load_watermark，且 EastMoneyScheduledBase 消费显式 limiter
     observed: list[str] = []
     orig_heal = rt._scheduled_storage.heal_pending
-    orig_restore = rt.scheduled_runners["ashare.concept"].restore
+    orig_load = rt.scheduled_runners["ashare.concept.eastmoney.living"].load_watermark
 
     async def _spy_heal(table, *args, **kwargs):
-        if table == "ashare.concept":
+        if table == "ashare.concept.eastmoney.living":
             observed.append("heal")
         return await orig_heal(table, *args, **kwargs)
 
-    def _spy_restore(*args, **kwargs):
-        observed.append("restore")
-        return orig_restore(*args, **kwargs)
+    def _spy_load(*args, **kwargs):
+        observed.append("load_watermark")
+        return orig_load(*args, **kwargs)
 
     rt._scheduled_storage.heal_pending = _spy_heal
-    rt.scheduled_runners["ashare.concept"].restore = _spy_restore
+    rt.scheduled_runners["ashare.concept.eastmoney.living"].load_watermark = _spy_load
     await rt.prepare()
-    assert observed == ["heal", "restore"]
+    assert observed == ["heal", "load_watermark"]
 
-    rt.scheduled_runners["ashare.concept"].open()
-    res_field = await rt.scheduled_runners["ashare.concept"]._sources[0].fetch("ashare.concept", "2026-11-27")
+    rt.scheduled_runners["ashare.concept.eastmoney.living"].open()
+    res_field = await rt.scheduled_runners["ashare.concept.eastmoney.living"]._sources[0].fetch("ashare.concept.eastmoney.living", "2026-11-27")
     assert len(res_field.rows) == 1
     assert len(rt.context.limiters.get("em_custom")._window) == 1
-    await rt.scheduled_runners["ashare.concept"].close()
+    await rt.scheduled_runners["ashare.concept.eastmoney.living"].close()
 
     # 3) 超时强杀仍将微批缓冲刷盘至 .staging
-    await rt.runners["aindex.snapshot"].open()
-    await rt.runners["aindex.snapshot"].poll_once()
+    await rt.runners["aindex.snapshot.living"].open()
+    await rt.runners["aindex.snapshot.living"].poll_once()
 
     class _HungJob:
         name = "hung"
@@ -1161,7 +1162,7 @@ async def test_runtime_health_prepare_order_force_stop_and_push_config(tmp_path)
     rt.context.request_stop()
     await rt.scheduler.stop(timeout=0.05)
     await rt._close_runners()
-    assert rt._stream_storages["aindex.snapshot"].has_staged_data("2026-11-27") is True
+    assert rt._stream_storages["aindex.snapshot.living"].has_staged_data("2026-11-27") is True
 
     # 4) events 跨日补偿落盘后在 update_at 前不提前拉取今日数据
     fetch_count = 0
@@ -1177,10 +1178,9 @@ async def test_runtime_health_prepare_order_force_stop_and_push_config(tmp_path)
     cal = rt.context.calendars["cn_stock"]
     ctx = LivingContext(cfg)
     ev_runner = ScheduledTableRunner(
-        EventConfig(calendar="cn_stock", table="ashare.dragon_tiger", update_at="17:30", sources=[SourceItemConfig(name="eastmoney")]),
+        EventConfig(calendar="cn_stock", table="ashare.dragon_tiger.eastmoney.living", update_at="17:30", sources=[SourceItemConfig(name="eastmoney")]),
         kind="events",
         calendar=cal,
-        cache=ctx.cache,
         context=ctx,
         storage=rt._scheduled_storage,
         source_factory=lambda s, _, **kw: _CountingEventSrc(s),
@@ -1205,12 +1205,12 @@ async def test_runtime_health_prepare_order_force_stop_and_push_config(tmp_path)
     # 5) 校验 push_window 负值拒绝与 health 包含 delivery_mode
     with pytest.raises(ValueError, match="push_window"):
         StreamConfig(
-            table="aindex.snapshot",
+            table="aindex.snapshot.living",
             calendar="cn_stock",
             push_window="-10ms",
             flush=FlushConfig(archive="15:05"),
         )
-    assert rt.get_health()["streams"]["aindex.snapshot"]["delivery_mode"] == "poll"
+    assert rt.get_health()["streams"]["aindex.snapshot.living"]["delivery_mode"] == "poll"
 
 
 @pytest.mark.asyncio
@@ -1394,10 +1394,10 @@ async def test_stream_runner_close_delay_captures_trailing_frame(tmp_path: Path)
 
     # 1. close_delay=0.05s: 2 次盘中采集后进入休眠，等待后补采 1 次（总计 3 次）
     cal = _SeqCalendar([True, True, False, False, False])
-    p1 = _MockQuoteProvider("p1", "ashare.snapshot", requires_symbols=False, supports_full_market=True)
+    p1 = _MockQuoteProvider("p1", "ashare.snapshot.living", requires_symbols=False, supports_full_market=True)
     cache = SnapshotCache()
     cfg = StreamConfig(
-        table="ashare.snapshot",
+        table="ashare.snapshot.living",
         calendar="cn_stock",
         interval="0.02s",
         close_delay="0.05s",
@@ -1417,9 +1417,9 @@ async def test_stream_runner_close_delay_captures_trailing_frame(tmp_path: Path)
 
     # 2. close_delay=0s: 仅盘中 2 次，不补采
     cal2 = _SeqCalendar([True, True, False, False, False])
-    p2 = _MockQuoteProvider("p2", "ashare.snapshot", requires_symbols=False, supports_full_market=True)
+    p2 = _MockQuoteProvider("p2", "ashare.snapshot.living", requires_symbols=False, supports_full_market=True)
     cfg_zero = StreamConfig(
-        table="ashare.snapshot",
+        table="ashare.snapshot.living",
         calendar="cn_stock",
         interval="0.02s",
         close_delay="0s",
@@ -1451,9 +1451,9 @@ async def test_stream_runner_close_delay_interrupted_by_stop_event() -> None:
             self._calls += 1
             return self._calls == 1
 
-    p1 = _MockQuoteProvider("p1", "ashare.snapshot", requires_symbols=False, supports_full_market=True)
+    p1 = _MockQuoteProvider("p1", "ashare.snapshot.living", requires_symbols=False, supports_full_market=True)
     cfg = StreamConfig(
-        table="ashare.snapshot",
+        table="ashare.snapshot.living",
         calendar="cn_stock",
         interval="0.02s",
         close_delay="5s",
@@ -1502,13 +1502,13 @@ async def test_stream_runner_async_flush_chunk_non_blocking_and_no_overlap() -> 
 
     slow_storage = _SlowStorage()
     cfg = StreamConfig(
-        table="ashare.snapshot",
+        table="ashare.snapshot.living",
         calendar="cn_stock",
         interval="0.05s",
         flush=FlushConfig(chunk="1s", archive="15:05"),
         sources=[ProviderConfig(name="p1")],
     )
-    p1 = _MockQuoteProvider("p1", "ashare.snapshot", requires_symbols=False, supports_full_market=True)
+    p1 = _MockQuoteProvider("p1", "ashare.snapshot.living", requires_symbols=False, supports_full_market=True)
     runner = StreamRunner(cfg, _StubCalendar(), SnapshotCache(), provider_factory=lambda *_: p1, storage=slow_storage)
     # 强制触发已到期窗口
     runner._last_flush_mono -= 5.0
@@ -1552,13 +1552,13 @@ async def test_stream_runner_flush_failure_updates_cooldown_and_close_still_flus
 
     flaky = _FlakyStorage()
     cfg = StreamConfig(
-        table="ashare.snapshot",
+        table="ashare.snapshot.living",
         calendar="cn_stock",
         interval="0.05s",
         flush=FlushConfig(chunk="1s", archive="15:05"),
         sources=[ProviderConfig(name="p1")],
     )
-    p1 = _MockQuoteProvider("p1", "ashare.snapshot", requires_symbols=False, supports_full_market=True)
+    p1 = _MockQuoteProvider("p1", "ashare.snapshot.living", requires_symbols=False, supports_full_market=True)
     runner = StreamRunner(cfg, _StubCalendar(), SnapshotCache(), provider_factory=lambda *_: p1, storage=flaky)
     runner._last_flush_mono -= 5.0
 
@@ -1584,7 +1584,7 @@ async def test_stream_runner_push_poll_failover_and_incremental_ws(tmp_path) -> 
 
     class _PushPrimaryProvider(BaseQuoteProvider[AShareSnapshotFrame]):
         source_name = "push_src"
-        supported_table = "ashare.snapshot"
+        supported_table = "ashare.snapshot.living"
         delivery_mode = "push"
         requires_symbols = True
         supports_full_market = False
@@ -1638,7 +1638,7 @@ async def test_stream_runner_push_poll_failover_and_incremental_ws(tmp_path) -> 
         pass
 
     # 非 push 驱动默认 wait_push_quotes 必须显式抛出 NotImplementedError
-    poll_backup = _PollBackupProvider("tencent", "ashare.snapshot")
+    poll_backup = _PollBackupProvider("tencent", "ashare.snapshot.living")
     with pytest.raises(NotImplementedError):
         await poll_backup.wait_push_quotes(["sh.600000"])
 
@@ -1659,7 +1659,7 @@ async def test_stream_runner_push_poll_failover_and_incremental_ws(tmp_path) -> 
         },
         streams=[
             StreamConfig(
-                table="ashare.snapshot",
+                table="ashare.snapshot.living",
                 calendar="cn_stock",
                 # 故意把 interval 设很大，验证 push 模式完全不受 interval 控制
                 interval="60s",
@@ -1683,12 +1683,12 @@ async def test_stream_runner_push_poll_failover_and_incremental_ws(tmp_path) -> 
         cfg,
         provider_factory=_factory,
         calendar_factory=lambda *_: _StubCalendar(in_session=True),
-        symbols_override={"ashare.snapshot": ["sh.600000", "sz.000001"]},
+        symbols_override={"ashare.snapshot.living": ["sh.600000", "sz.000001"]},
         max_idle_sleep_seconds=0.05,
     )
     server = LivingWSServer(rt, cfg.server, manage_runtime=True)
-    runner = rt.runners["ashare.snapshot"]
-    storage = rt._stream_storages["ashare.snapshot"]
+    runner = rt.runners["ashare.snapshot.living"]
+    storage = rt._stream_storages["ashare.snapshot.living"]
     assert isinstance(storage, StreamStorage)
 
     await server.start()
@@ -1696,16 +1696,16 @@ async def test_stream_runner_push_poll_failover_and_incremental_ws(tmp_path) -> 
         # 1) 等待 push 冷启动基线完成（不应等待 interval=60s）
         for _ in range(40):
             if runner.active_provider_name == "push_src" and runner.active_delivery_mode == "push" and push_primary.fetch_calls >= 1:
-                row_cnt, _, _ = rt.cache.get_table_meta("ashare.snapshot")
+                row_cnt, _, _ = rt.cache.get_table_meta("ashare.snapshot.living")
                 if row_cnt == 2:
                     break
             await asyncio.sleep(0.02)
-        assert rt.cache.get_table_meta("ashare.snapshot")[0] == 2
+        assert rt.cache.get_table_meta("ashare.snapshot.living")[0] == 2
 
         # 2) WS 客户端全市场订阅先收 2 条基线，随后 push 1 条变更帧只增量推 1 条（不重发全量 2 条）
         async with websockets.connect(f"{server.ws_url}") as ws_all, websockets.connect(f"{server.ws_url}") as ws_watch:
-            await ws_all.send(json.dumps({"op": "subscribe", "req_id": "all", "tables": ["ashare.snapshot"]}))
-            await ws_watch.send(json.dumps({"op": "subscribe", "req_id": "w", "tables": ["ashare.snapshot"], "symbols": ["sz.000001"]}))
+            await ws_all.send(json.dumps({"op": "subscribe", "req_id": "all", "tables": ["ashare.snapshot.living"]}))
+            await ws_watch.send(json.dumps({"op": "subscribe", "req_id": "w", "tables": ["ashare.snapshot.living"], "symbols": ["sz.000001"]}))
 
             assert json.loads(await asyncio.wait_for(ws_all.recv(), timeout=2.0))["type"] == "ack"
             baseline_all = json.loads(await asyncio.wait_for(ws_all.recv(), timeout=2.0))
@@ -1740,7 +1740,7 @@ async def test_stream_runner_push_poll_failover_and_incremental_ws(tmp_path) -> 
                 await asyncio.wait_for(ws_watch.recv(), timeout=0.08)
 
             # op="snapshot" (Pull) 仍返回全市场 2 条截面，且原样保留到内存缓冲
-            await ws_all.send(json.dumps({"op": "snapshot", "req_id": "pull-1", "table": "ashare.snapshot"}))
+            await ws_all.send(json.dumps({"op": "snapshot", "req_id": "pull-1", "table": "ashare.snapshot.living"}))
             pull_msg = json.loads(await asyncio.wait_for(ws_all.recv(), timeout=2.0))
             assert pull_msg["req_id"] == "pull-1"
             assert pull_msg["count"] == 2
@@ -1773,7 +1773,7 @@ async def test_stream_runner_run_push_silent_probe_max_failures_2_recovery_and_s
 
     class _SilentProbePushProvider(BaseQuoteProvider[AShareSnapshotFrame]):
         source_name = "push_src"
-        supported_table = "ashare.snapshot"
+        supported_table = "ashare.snapshot.living"
         delivery_mode = "push"
         requires_symbols = True
         supports_full_market = False
@@ -1821,9 +1821,9 @@ async def test_stream_runner_run_push_silent_probe_max_failures_2_recovery_and_s
             return []
 
     push_src = _SilentProbePushProvider(ProviderConfig(name="push_src", priority=1))
-    poll_backup = _MockQuoteProvider("tencent", "ashare.snapshot")
+    poll_backup = _MockQuoteProvider("tencent", "ashare.snapshot.living")
     cfg = StreamConfig(
-        table="ashare.snapshot",
+        table="ashare.snapshot.living",
         calendar="cn_stock",
         interval="60s",
         push_window="0ms",
@@ -1895,13 +1895,13 @@ async def test_stream_runner_push_backoff_and_config_non_finite_validation() -> 
     """验证 push 模式异常/瞬断退避不空转 CPU，且 push_window / close_delay 拒绝 NaN 与 inf。"""
     for bad in ("nan", "inf", "-1s"):
         with pytest.raises(ValueError):
-            StreamConfig(table="ashare.snapshot", calendar="cn_stock", push_window=bad)
+            StreamConfig(table="ashare.snapshot.living", calendar="cn_stock", push_window=bad)
         with pytest.raises(ValueError):
-            StreamConfig(table="ashare.snapshot", calendar="cn_stock", close_delay=bad)
+            StreamConfig(table="ashare.snapshot.living", calendar="cn_stock", close_delay=bad)
 
     class _FlakyPushProvider(BaseQuoteProvider[AShareSnapshotFrame]):
         source_name = "push_src"
-        supported_table = "ashare.snapshot"
+        supported_table = "ashare.snapshot.living"
         delivery_mode = "push"
         requires_symbols = True
         supports_full_market = False
@@ -1936,9 +1936,9 @@ async def test_stream_runner_push_backoff_and_config_non_finite_validation() -> 
             raise RuntimeError("transient ws disconnect")
 
     push_src = _FlakyPushProvider(ProviderConfig(name="push_src", priority=1))
-    poll_backup = _MockQuoteProvider("tencent", "ashare.snapshot")
+    poll_backup = _MockQuoteProvider("tencent", "ashare.snapshot.living")
     cfg = StreamConfig(
-        table="ashare.snapshot",
+        table="ashare.snapshot.living",
         calendar="cn_stock",
         interval="0.2s",
         push_window="0ms",
@@ -1988,9 +1988,9 @@ async def test_ws_server_slow_consumer_closes_with_1008(tmp_path) -> None:
         streams=[],
     )
     rt = LivingRuntime(cfg)
-    rt.cache.register_table("ashare.snapshot")
+    rt.cache.register_table("ashare.snapshot.living")
     rt.cache.update(
-        "ashare.snapshot",
+        "ashare.snapshot.living",
         [
             AShareSnapshotFrame(
                 symbol="sh.600000",
@@ -2022,13 +2022,13 @@ async def test_ws_server_slow_consumer_closes_with_1008(tmp_path) -> None:
     server._clients[1] = session
 
     # 订阅入队 ack (1) + 全量基线 (2)，队列已满
-    server._handle_subscribe(session, {"tables": ["ashare.snapshot"]}, req_id="sub-1")
+    server._handle_subscribe(session, {"tables": ["ashare.snapshot.living"]}, req_id="sub-1")
     assert session.queue.qsize() == 2
     assert session.closing is False
 
     # 第 3 帧到来触发 QueueFull -> 立即标记 closing 并按 1008 关闭连接（不重复派发）
-    await server._on_runtime_snapshot("ashare.snapshot", 1797318001000, ["sh.600000"])
-    await server._on_runtime_snapshot("ashare.snapshot", 1797318002000, ["sh.600000"])
+    await server._on_runtime_snapshot("ashare.snapshot.living", 1797318001000, ["sh.600000"])
+    await server._on_runtime_snapshot("ashare.snapshot.living", 1797318002000, ["sh.600000"])
     assert session.close_task is not None
     await session.close_task
     assert session.closing is True
@@ -2055,9 +2055,9 @@ async def test_ws_server_slow_consumer_e2e_closes_real_connection_with_1008(tmp_
         streams=[],
     )
     rt = LivingRuntime(cfg)
-    rt.cache.register_table("ashare.snapshot")
+    rt.cache.register_table("ashare.snapshot.living")
     rt.cache.update(
-        "ashare.snapshot",
+        "ashare.snapshot.living",
         [
             AShareSnapshotFrame(
                 symbol="sh.600000",
@@ -2080,19 +2080,19 @@ async def test_ws_server_slow_consumer_e2e_closes_real_connection_with_1008(tmp_
     await server.start()
     try:
         async with websockets.connect(server.ws_url) as ws:
-            await ws.send(json.dumps({"op": "subscribe", "req_id": "sub-e2e", "tables": ["ashare.snapshot"]}))
+            await ws.send(json.dumps({"op": "subscribe", "req_id": "sub-e2e", "tables": ["ashare.snapshot.living"]}))
             # 消费完 ack 和首帧基线，确保订阅已生效
             assert json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))["type"] == "ack"
             assert json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))["type"] == "snapshot"
 
             # 空变更列表 symbols=[] 必须直接忽略，绝不可误广播为全表快照
-            await server._on_runtime_snapshot("ashare.snapshot", 1797318000500, [])
+            await server._on_runtime_snapshot("ashare.snapshot.living", 1797318000500, [])
             with pytest.raises(asyncio.TimeoutError):
                 await asyncio.wait_for(ws.recv(), timeout=0.05)
 
             # 同一个事件循环 tick 内连续压入 3 批快照（> max_client_queue=2），触发真实 1008 断连
             for i in range(3):
-                await server._on_runtime_snapshot("ashare.snapshot", 1797318001000 + i, ["sh.600000"])
+                await server._on_runtime_snapshot("ashare.snapshot.living", 1797318001000 + i, ["sh.600000"])
 
             closed_exc: Optional[websockets.exceptions.ConnectionClosed] = None
             try:
@@ -2119,7 +2119,7 @@ async def test_stream_runner_push_failover_to_poll_does_not_double_fetch() -> No
     """验证 push 主源熔断切换至 poll 备源瞬间遵守 interval 节拍，不零间隔双倍拉取备源。"""
     class _FailingPushProvider(BaseQuoteProvider[AShareSnapshotFrame]):
         source_name = "push_src"
-        supported_table = "ashare.snapshot"
+        supported_table = "ashare.snapshot.living"
         delivery_mode = "push"
         requires_symbols = True
         supports_full_market = False
@@ -2134,9 +2134,9 @@ async def test_stream_runner_push_failover_to_poll_does_not_double_fetch() -> No
             raise RuntimeError("push down")
 
     push_src = _FailingPushProvider(ProviderConfig(name="push_src", priority=1))
-    poll_backup = _MockQuoteProvider("tencent", "ashare.snapshot")
+    poll_backup = _MockQuoteProvider("tencent", "ashare.snapshot.living")
     cfg = StreamConfig(
-        table="ashare.snapshot",
+        table="ashare.snapshot.living",
         calendar="cn_stock",
         interval="5s",
         push_window="0ms",

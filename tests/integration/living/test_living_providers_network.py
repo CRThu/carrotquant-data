@@ -36,7 +36,7 @@ _INDEX_SYMBOLS = ("sh.000001", "sz.399001")
 async def test_live_ashare_snapshot_and_probe(source: str):
     """验证 5 大公网源实盘个股快照拉取、探针健康度及科创板 688 量纲统一（股）"""
     cfg = ProviderConfig(name=source, interval=0.0)
-    provider = LivingProviderRegistry.create(cfg, table="ashare.snapshot")
+    provider = LivingProviderRegistry.create(cfg, table="ashare.snapshot.living")
     async with provider:
         probe = await provider.probe()
         assert probe.ok is True, f"{source} ashare probe failed: {probe.error}"
@@ -69,7 +69,7 @@ async def test_live_ashare_snapshot_and_probe(source: str):
 async def test_live_aindex_snapshot_and_probe(source: str):
     """验证 5 大公网源实盘指数快照拉取、探针健康度及成交量量纲统一（股）"""
     cfg = ProviderConfig(name=source, interval=0.0)
-    provider = LivingProviderRegistry.create(cfg, table="aindex.snapshot")
+    provider = LivingProviderRegistry.create(cfg, table="aindex.snapshot.living")
     async with provider:
         probe = await provider.probe()
         assert probe.ok is True, f"{source} aindex probe failed: {probe.error}"
@@ -103,7 +103,7 @@ async def test_live_full_batch_capacity_and_cross_source_index_consistency():
     batch_syms = [f"sh.{600000 + i}" for i in range(600)] + [f"sz.{1 + i:06d}" for i in range(600)]
     for source in ("tencent", "sina", "wallstreetcn", "xueqiu"):
         cfg = ProviderConfig(name=source, interval=0.3)
-        p = LivingProviderRegistry.create(cfg, table="ashare.snapshot")
+        p = LivingProviderRegistry.create(cfg, table="ashare.snapshot.living")
         async with p:
             frames = await p.fetch_quotes(batch_syms)
             assert len(frames) >= 50, f"{source} large batch returned too few rows: {len(frames)}"
@@ -112,7 +112,7 @@ async def test_live_full_batch_capacity_and_cross_source_index_consistency():
     vols: dict[str, float] = {}
     for source in _PUBLIC_SOURCES:
         cfg = ProviderConfig(name=source, interval=0.3)
-        p = LivingProviderRegistry.create(cfg, table="aindex.snapshot")
+        p = LivingProviderRegistry.create(cfg, table="aindex.snapshot.living")
         async with p:
             frames = await p.fetch_quotes(["sh.000001", "sz.399001"])
             by_sym = {f.symbol: f for f in frames}
@@ -171,5 +171,5 @@ def test_cli_living_probe_network(config_dir):
     result_probe = CliRunner().invoke(app, ["living", "probe", "--config", str(yaml_path)])
     assert result_probe.exit_code == 0
     assert "启动数据源探针健康检测" in result_probe.output
-    assert "ashare.snapshot" in result_probe.output
-    assert "aindex.snapshot" in result_probe.output
+    assert "ashare.snapshot.living" in result_probe.output
+    assert "aindex.snapshot.living" in result_probe.output

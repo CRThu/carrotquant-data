@@ -59,7 +59,7 @@ flowchart TB
 | **东方财富** | 离线 + 实时 | 概念/行业板块、龙虎榜、机构统计、盘中/盘后补全 | 内置源级限流保护 |
 | **Yahoo Finance** | 离线 | 美股指数 (`usindex`) `1d` / `1h` / `5m` 行情 | 支持全局 `proxy` 开关与自动限流 |
 | **FRED** | 离线 | 美债利率等宏观序列 (`macro.rates.1d.fred`) | 无需 API Key，支持全局 `proxy` 开关 |
-| **新浪 / 腾讯 / 华尔街见闻 / 雪球** | 实时 (`living`) | A 股个股与指数盘中连续快照 (`ashare.snapshot` / `aindex.snapshot`) | 多源顺位容错与断路器恢复 |
+| **新浪 / 腾讯 / 华尔街见闻 / 雪球** | 实时 (`living`) | A 股个股与指数盘中连续快照 (`ashare.snapshot.living` / `aindex.snapshot.living`) | 多源顺位容错与断路器恢复 |
 | **StockDB (`free-stockdb`)** ⚠️ | 离线 | A 股/ETF 日线、1 分钟线、复权因子、概念/行业 | 仅作兼容保留 |
 
 > [!WARNING]

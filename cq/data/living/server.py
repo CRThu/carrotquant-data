@@ -224,12 +224,10 @@ class LivingWSServer:
         ts: int,
         symbols: Optional[Sequence[str]] = None,
     ) -> None:
-        """
-        运行时更新缓冲后的即时广播钩子：
-        - 实时快照流 (streams)：仅序列化并推送本批更新的标的（全量基线在首次 subscribe / snapshot 点查时获取）；
-        - 变更驱动表 (events / fields / timeseries)：主动推流给所有订阅了该表的客户端。
-        """
-        changed_symbols = None if (symbols is None or self.runtime.cache.is_on_change(table)) else symbols
+        """实时流更新缓冲后的增量广播钩子（仅推本批变更标的；定时表仅走 status 通知）。"""
+        if not self.runtime.cache.has_table(table):
+            return
+        changed_symbols = symbols
         if changed_symbols is not None and not changed_symbols:
             return
         preencoded_all_market: Optional[str] = None
@@ -264,18 +262,31 @@ class LivingWSServer:
             if event.table in session.subscriptions:
                 self._enqueue_json(session, payload)
 
-    def _resolve_tables(self, raw_tables: Any) -> Tuple[Optional[List[str]], Optional[str]]:
+    def _resolve_tables(
+        self,
+        raw_tables: Any,
+        *,
+        include_scheduled: bool = True,
+    ) -> Tuple[Optional[List[str]], Optional[str]]:
         if not isinstance(raw_tables, list) or not raw_tables:
             return None, "'tables' 必须是非空表名列表"
 
-        known = self.runtime.cache.list_tables()
+        stream_tables = self.runtime.cache.list_tables()
+        known = (
+            list(dict.fromkeys([*stream_tables, *self.runtime.scheduled_runners.keys()]))
+            if include_scheduled
+            else stream_tables
+        )
+        known_set = set(known)
         if raw_tables == ["*"] or "*" in raw_tables:
             return known, None
 
         resolved: List[str] = []
         for item in raw_tables:
             table_id = str(item)
-            if not self.runtime.cache.has_table(table_id):
+            if table_id not in known_set:
+                if not include_scheduled and table_id in self.runtime.scheduled_runners:
+                    return None, f"定时表 '{table_id}' 仅持久化至磁盘 Parquet，请通过 DataReader 读取"
                 return None, f"未知的数据表: {table_id}"
             if table_id not in resolved:
                 resolved.append(table_id)
@@ -320,8 +331,9 @@ class LivingWSServer:
                 symbols=symbols,
             )
             session.subscriptions[table] = spec
-            # 若内存缓冲已有暖数据，订阅后立即回送全量基线首帧消除冷启动等待
-            self._push_table_snapshot(session, spec)
+            # 仅实时流在订阅后回送内存快照基线；定时表只通过 status 推送更新通知
+            if self.runtime.cache.has_table(table):
+                self._push_table_snapshot(session, spec)
 
     def _handle_unsubscribe(self, session: _ClientSession, msg: Dict[str, Any], req_id: Optional[str]) -> None:
         raw_tables = msg.get("tables")
@@ -363,7 +375,7 @@ class LivingWSServer:
             return
 
         if tables is not None:
-            resolved_tables, err = self._resolve_tables(tables)
+            resolved_tables, err = self._resolve_tables(tables, include_scheduled=False)
             if err is not None or resolved_tables is None:
                 self._enqueue_json(session, _error_ack(req_id, "snapshot", err or "invalid tables"))
                 return
@@ -380,7 +392,17 @@ class LivingWSServer:
 
         table_id = str(table)
         if not self.runtime.cache.has_table(table_id):
-            self._enqueue_json(session, _error_ack(req_id, "snapshot", f"未知的数据表: {table_id}"))
+            if table_id in self.runtime.scheduled_runners:
+                self._enqueue_json(
+                    session,
+                    _error_ack(
+                        req_id,
+                        "snapshot",
+                        f"定时表 '{table_id}' 仅持久化至磁盘 Parquet，请通过 DataReader 读取",
+                    ),
+                )
+            else:
+                self._enqueue_json(session, _error_ack(req_id, "snapshot", f"未知的数据表: {table_id}"))
             return
 
         payload = self.runtime.cache.format_snapshot_payload(

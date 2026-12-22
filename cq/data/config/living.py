@@ -378,7 +378,6 @@ class EventConfig(_ScheduledTableConfig):
 
 class FieldConfig(_ScheduledTableConfig):
     """缓变维度映射表配置 (如概念板块、行业板块；跨日沿用旧值至刷新覆盖)。"""
-    max_stale_days: Optional[int] = Field(default=7, ge=0, description="缓存最大允许陈旧天数 (None 表示永不过期)")
 
 
 class TimeseriesConfig(_ScheduledTableConfig):

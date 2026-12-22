@@ -252,7 +252,7 @@ async def test_living_qmt_ws_shared_stream_and_scheduled_tables_e2e(mock_qmt_gat
         assert idx_frames[0].price == pytest.approx(3418.90)
         assert idx_frames[0].volume == pytest.approx(31000000000.0)
 
-    # 2. ScheduledTableRunner 端到端执行 ashare.kline.1d (timeseries) 与 ashare.sector (fields) 落盘
+    # 2. ScheduledTableRunner 端到端执行 ashare.kline.1d.raw.living (timeseries) 与 ashare.sector.qmt.living (fields) 落盘
     cal_cfg = CalendarConfig(
         timezone="Asia/Shanghai",
         file=str(tmp_path / "cal.json"),
@@ -266,7 +266,7 @@ async def test_living_qmt_ws_shared_stream_and_scheduled_tables_e2e(mock_qmt_gat
             calendars={"cn_stock": cal_cfg},
             timeseries=[
                 TimeseriesConfig(
-                    table="ashare.kline.1d",
+                    table="ashare.kline.1d.raw.living",
                     calendar="cn_stock",
                     update_at="15:15",
                     sources=["qmt"],
@@ -274,7 +274,7 @@ async def test_living_qmt_ws_shared_stream_and_scheduled_tables_e2e(mock_qmt_gat
             ],
             fields=[
                 FieldConfig(
-                    table="ashare.sector",
+                    table="ashare.sector.qmt.living",
                     calendar="cn_stock",
                     update_at="15:30",
                     sources=["qmt"],
@@ -293,7 +293,6 @@ async def test_living_qmt_ws_shared_stream_and_scheduled_tables_e2e(mock_qmt_gat
         config=living_cfg.timeseries[0],
         kind="timeseries",
         calendar=cal_svc,
-        cache=cache,
         source_factory=TimeseriesSourceRegistry.create,
         context=ctx,
         storage=storage,
@@ -303,7 +302,6 @@ async def test_living_qmt_ws_shared_stream_and_scheduled_tables_e2e(mock_qmt_gat
         config=living_cfg.fields[0],
         kind="fields",
         calendar=cal_svc,
-        cache=cache,
         source_factory=FieldSourceRegistry.create,
         context=ctx,
         storage=storage,
@@ -316,7 +314,7 @@ async def test_living_qmt_ws_shared_stream_and_scheduled_tables_e2e(mock_qmt_gat
         assert await fl_runner.poll_once(now=fixed_now) is True
 
         # 校验 timeseries Parquet 落盘
-        kline_files = list((storage_dir / "ashare.kline.1d").rglob("*.parquet"))
+        kline_files = list((storage_dir / "ashare.kline.1d.raw.living").rglob("*.parquet"))
         assert len(kline_files) >= 1
         kline_df = pl.read_parquet(kline_files[0])
         assert set(kline_df["symbol"].to_list()) == {"sh.600000", "sz.000001"}
@@ -325,7 +323,7 @@ async def test_living_qmt_ws_shared_stream_and_scheduled_tables_e2e(mock_qmt_gat
         assert vol_by_sym["sz.000001"] == pytest.approx(3200000.0)
 
         # 校验 fields Parquet 落盘（已排除 个人板块 "我的/自选股"）
-        sector_file = storage_dir / "ashare.sector" / "data.parquet"
+        sector_file = storage_dir / "ashare.sector.qmt.living" / "data.parquet"
         assert sector_file.exists()
         sector_df = pl.read_parquet(sector_file)
         assert sector_df.columns == ["sector_path", "sector_name", "symbol"]
@@ -528,7 +526,7 @@ async def test_living_qmt_ws_push_full_chain_e2e(controllable_qmt_gateway, tmp_p
             },
             streams=[
                 StreamConfig(
-                    table="ashare.snapshot",
+                    table="ashare.snapshot.living",
                     calendar="cn_stock",
                     # 故意设置超大 interval，验证 push 模式完全不受 interval 阻塞
                     interval="60s",
@@ -538,7 +536,7 @@ async def test_living_qmt_ws_push_full_chain_e2e(controllable_qmt_gateway, tmp_p
                     sources=[ProviderConfig(name="qmt", priority=1)],
                 ),
                 StreamConfig(
-                    table="aindex.snapshot",
+                    table="aindex.snapshot.living",
                     calendar="cn_stock",
                     interval="60s",
                     push_window="20ms",
@@ -554,8 +552,8 @@ async def test_living_qmt_ws_push_full_chain_e2e(controllable_qmt_gateway, tmp_p
         cfg,
         calendar_factory=lambda *_: _AlwaysInSessionCalendar(),  # type: ignore[arg-type]
         symbols_override={
-            "ashare.snapshot": ["sh.600000", "sz.000001"],
-            "aindex.snapshot": ["sh.000001"],
+            "ashare.snapshot.living": ["sh.600000", "sz.000001"],
+            "aindex.snapshot.living": ["sh.000001"],
         },
     )
     ws_server = LivingWSServer(rt, cfg.server, manage_runtime=True)
@@ -563,13 +561,13 @@ async def test_living_qmt_ws_push_full_chain_e2e(controllable_qmt_gateway, tmp_p
     try:
         # 1) 等待两条 push 流完成冷启动全量基线（不得等 60s）
         for _ in range(80):
-            s_cnt = rt.cache.get_table_meta("ashare.snapshot")[0]
-            i_cnt = rt.cache.get_table_meta("aindex.snapshot")[0]
+            s_cnt = rt.cache.get_table_meta("ashare.snapshot.living")[0]
+            i_cnt = rt.cache.get_table_meta("aindex.snapshot.living")[0]
             if s_cnt == 2 and i_cnt == 1:
                 break
             await asyncio.sleep(0.02)
-        assert rt.cache.get_table_meta("ashare.snapshot")[0] == 2
-        assert rt.cache.get_table_meta("aindex.snapshot")[0] == 1
+        assert rt.cache.get_table_meta("ashare.snapshot.living")[0] == 2
+        assert rt.cache.get_table_meta("aindex.snapshot.living")[0] == 1
         assert ctrl.ws_connections == 1  # 双表严格共享 1 条真实 WS 连接
 
         async with (
@@ -578,11 +576,11 @@ async def test_living_qmt_ws_push_full_chain_e2e(controllable_qmt_gateway, tmp_p
         ):
             # 2) 订阅立即收到全量基线首帧（含冷门股 sz.000001 REST 预热）
             await ws_all.send(
-                json.dumps({"op": "subscribe", "req_id": "sub-all", "tables": ["ashare.snapshot", "aindex.snapshot"]})
+                json.dumps({"op": "subscribe", "req_id": "sub-all", "tables": ["ashare.snapshot.living", "aindex.snapshot.living"]})
             )
             await ws_watch.send(
                 json.dumps(
-                    {"op": "subscribe", "req_id": "sub-watch", "tables": ["ashare.snapshot"], "symbols": ["sz.000001"]}
+                    {"op": "subscribe", "req_id": "sub-watch", "tables": ["ashare.snapshot.living"], "symbols": ["sz.000001"]}
                 )
             )
 
@@ -590,8 +588,8 @@ async def test_living_qmt_ws_push_full_chain_e2e(controllable_qmt_gateway, tmp_p
             b1 = json.loads(await asyncio.wait_for(ws_all.recv(), timeout=2.0))
             b2 = json.loads(await asyncio.wait_for(ws_all.recv(), timeout=2.0))
             baselines = {b1["table"]: b1, b2["table"]: b2}
-            assert baselines["ashare.snapshot"]["count"] == 2
-            assert baselines["aindex.snapshot"]["count"] == 1
+            assert baselines["ashare.snapshot.living"]["count"] == 2
+            assert baselines["aindex.snapshot.living"]["count"] == 1
 
             assert json.loads(await asyncio.wait_for(ws_watch.recv(), timeout=2.0))["type"] == "ack"
             watch_base = json.loads(await asyncio.wait_for(ws_watch.recv(), timeout=2.0))
@@ -612,14 +610,14 @@ async def test_living_qmt_ws_push_full_chain_e2e(controllable_qmt_gateway, tmp_p
                 ts=MOCK_TS_MS + 3000,
             )
             delta_stock = json.loads(await asyncio.wait_for(ws_all.recv(), timeout=2.0))
-            assert delta_stock["table"] == "ashare.snapshot"
+            assert delta_stock["table"] == "ashare.snapshot.living"
             assert delta_stock["count"] == 1
             assert delta_stock["data"][0][0] == "sh.600000"
             assert delta_stock["data"][0][3] == pytest.approx(10.88)
             with pytest.raises(asyncio.TimeoutError):
                 await asyncio.wait_for(ws_watch.recv(), timeout=0.08)
 
-            # 4) Mock Gateway 推指数 sh.000001 更新 -> 仅触发 aindex.snapshot 增量
+            # 4) Mock Gateway 推指数 sh.000001 更新 -> 仅触发 aindex.snapshot.living 增量
             ctrl.push_ticks(
                 {
                     "sh.000001": {
@@ -631,29 +629,29 @@ async def test_living_qmt_ws_push_full_chain_e2e(controllable_qmt_gateway, tmp_p
                 ts=MOCK_TS_MS + 6000,
             )
             delta_idx = json.loads(await asyncio.wait_for(ws_all.recv(), timeout=2.0))
-            assert delta_idx["table"] == "aindex.snapshot"
+            assert delta_idx["table"] == "aindex.snapshot.living"
             assert delta_idx["count"] == 1
             assert delta_idx["data"][0][0] == "sh.000001"
             assert delta_idx["data"][0][3] == pytest.approx(3425.50)
 
             # 5) Pull 点查 (op="snapshot") 返回完整 2 条最新截面；health 显示 delivery_mode="push"
-            await ws_all.send(json.dumps({"op": "snapshot", "req_id": "pull-1", "table": "ashare.snapshot"}))
+            await ws_all.send(json.dumps({"op": "snapshot", "req_id": "pull-1", "table": "ashare.snapshot.living"}))
             pull_msg = json.loads(await asyncio.wait_for(ws_all.recv(), timeout=2.0))
             assert pull_msg["req_id"] == "pull-1"
             assert pull_msg["count"] == 2
 
             await ws_all.send(json.dumps({"op": "health", "req_id": "h-1"}))
             health_msg = json.loads(await asyncio.wait_for(ws_all.recv(), timeout=2.0))
-            assert health_msg["streams"]["ashare.snapshot"]["delivery_mode"] == "push"
-            assert health_msg["streams"]["aindex.snapshot"]["delivery_mode"] == "push"
+            assert health_msg["streams"]["ashare.snapshot.living"]["delivery_mode"] == "push"
+            assert health_msg["streams"]["aindex.snapshot.living"]["delivery_mode"] == "push"
     finally:
         await ws_server.stop()
 
     # 6) 归档落盘验证：基线 (2) + 增量 (1) 全部真实持久化为 Parquet
-    ashare_storage = rt._stream_storages["ashare.snapshot"]
+    ashare_storage = rt._stream_storages["ashare.snapshot.living"]
     assert isinstance(ashare_storage, StreamStorage)
     await ashare_storage.archive()
-    parquet_files = list((storage_dir / "ashare.snapshot").rglob("data.parquet"))
+    parquet_files = list((storage_dir / "ashare.snapshot.living").rglob("data.parquet"))
     assert len(parquet_files) == 1
     df = pl.read_parquet(parquet_files[0])
     assert len(df) == 3
@@ -670,7 +668,7 @@ async def test_living_qmt_ws_1008_failover_rebaseline_and_recovery_e2e(controlla
 
     class _BackupPollProvider(BaseQuoteProvider[AShareSnapshotFrame]):
         source_name = "tencent"
-        supported_table = "ashare.snapshot"
+        supported_table = "ashare.snapshot.living"
         delivery_mode = "poll"
         requires_symbols = True
         supports_full_market = False
@@ -712,7 +710,7 @@ async def test_living_qmt_ws_1008_failover_rebaseline_and_recovery_e2e(controlla
             },
             streams=[
                 StreamConfig(
-                    table="ashare.snapshot",
+                    table="ashare.snapshot.living",
                     calendar="cn_stock",
                     interval="0.1s",
                     push_window="20ms",
@@ -737,21 +735,21 @@ async def test_living_qmt_ws_1008_failover_rebaseline_and_recovery_e2e(controlla
         cfg,
         provider_factory=_factory,
         calendar_factory=lambda *_: _AlwaysInSessionCalendar(),  # type: ignore[arg-type]
-        symbols_override={"ashare.snapshot": ["sh.600000", "sz.000001"]},
+        symbols_override={"ashare.snapshot.living": ["sh.600000", "sz.000001"]},
     )
     ws_server = LivingWSServer(rt, cfg.server, manage_runtime=True)
-    runner = rt.runners["ashare.snapshot"]
+    runner = rt.runners["ashare.snapshot.living"]
     await ws_server.start()
     try:
         for _ in range(80):
-            if rt.cache.get_table_meta("ashare.snapshot")[0] == 2 and runner.active_provider_name == "qmt":
+            if rt.cache.get_table_meta("ashare.snapshot.living")[0] == 2 and runner.active_provider_name == "qmt":
                 break
             await asyncio.sleep(0.02)
         assert runner.active_provider_name == "qmt"
         assert runner.active_delivery_mode == "push"
 
         async with websockets.connect(ws_server.ws_url) as ws:
-            await ws.send(json.dumps({"op": "subscribe", "req_id": "s1", "tables": ["ashare.snapshot"]}))
+            await ws.send(json.dumps({"op": "subscribe", "req_id": "s1", "tables": ["ashare.snapshot.living"]}))
             assert json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))["type"] == "ack"
             assert json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))["type"] == "snapshot"
 
@@ -821,7 +819,7 @@ async def test_living_qmt_rest_poll_full_chain_e2e(controllable_qmt_gateway, tmp
             },
             streams=[
                 StreamConfig(
-                    table="ashare.snapshot",
+                    table="ashare.snapshot.living",
                     calendar="cn_stock",
                     interval="0.08s",
                     close_delay="0s",
@@ -835,13 +833,13 @@ async def test_living_qmt_rest_poll_full_chain_e2e(controllable_qmt_gateway, tmp
     rt = LivingRuntime(
         cfg,
         calendar_factory=lambda *_: _AlwaysInSessionCalendar(),  # type: ignore[arg-type]
-        symbols_override={"ashare.snapshot": ["sh.600000", "sz.000001"]},
+        symbols_override={"ashare.snapshot.living": ["sh.600000", "sz.000001"]},
     )
     ws_server = LivingWSServer(rt, cfg.server, manage_runtime=True)
     await ws_server.start()
     try:
         for _ in range(50):
-            if rt.cache.get_table_meta("ashare.snapshot")[0] == 2:
+            if rt.cache.get_table_meta("ashare.snapshot.living")[0] == 2:
                 break
             await asyncio.sleep(0.02)
         assert ctrl.ws_connections == 0
@@ -850,9 +848,9 @@ async def test_living_qmt_rest_poll_full_chain_e2e(controllable_qmt_gateway, tmp
         async with websockets.connect(ws_server.ws_url) as ws:
             await ws.send(json.dumps({"op": "health", "req_id": "h-rest"}))
             h = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
-            assert h["streams"]["ashare.snapshot"]["delivery_mode"] == "poll"
+            assert h["streams"]["ashare.snapshot.living"]["delivery_mode"] == "poll"
 
-            await ws.send(json.dumps({"op": "subscribe", "req_id": "s-rest", "tables": ["ashare.snapshot"]}))
+            await ws.send(json.dumps({"op": "subscribe", "req_id": "s-rest", "tables": ["ashare.snapshot.living"]}))
             assert json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))["type"] == "ack"
             base = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
             assert base["count"] == 2

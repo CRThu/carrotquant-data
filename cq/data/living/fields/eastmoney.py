@@ -9,7 +9,7 @@ from cq.data.living.table_source import EastMoneyScheduledBase
 from cq.data.provider.em_primitives import BOARD_CONS_SCHEMA, fetch_all_board_cons_rows
 
 
-@register_field_source("eastmoney", "ashare.concept", market="ashare", domain="concept")
+@register_field_source("eastmoney", "ashare.concept.eastmoney.living", market="ashare", domain="concept")
 class EastMoneyConceptSource(EastMoneyScheduledBase):
     """东财概念板块成分股采集源。"""
 
@@ -20,12 +20,12 @@ class EastMoneyConceptSource(EastMoneyScheduledBase):
             "concept",
             should_stop=self.should_stop,
             on_progress=lambda done, total, detail: self.report_progress(
-                done, total, detail, log_label="ashare.concept"
+                done, total, detail, log_label="ashare.concept.eastmoney.living"
             ),
         )
 
 
-@register_field_source("eastmoney", "ashare.industry", market="ashare", domain="industry")
+@register_field_source("eastmoney", "ashare.industry.eastmoney.living", market="ashare", domain="industry")
 class EastMoneyIndustrySource(EastMoneyScheduledBase):
     """东财行业板块成分股采集源。"""
 
@@ -36,6 +36,6 @@ class EastMoneyIndustrySource(EastMoneyScheduledBase):
             "industry",
             should_stop=self.should_stop,
             on_progress=lambda done, total, detail: self.report_progress(
-                done, total, detail, log_label="ashare.industry"
+                done, total, detail, log_label="ashare.industry.eastmoney.living"
             ),
         )

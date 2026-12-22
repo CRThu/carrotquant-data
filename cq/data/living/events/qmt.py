@@ -1,7 +1,7 @@
-"""QMT 独立复权因子 (ashare.adj_factor.qmt) 与除权明细 (ashare.xdxr.qmt) 定时事件源。
+"""QMT 独立复权因子 (ashare.adj_factor.qmt.living) 与除权明细 (ashare.xdxr.qmt.living) 定时事件源。
 
 物理隔离与盘前更新契约（2026-12-15 国金大 QMT 实机验证）：
-- 与 Baostock `ashare.adj_factor`、东财 `ashare.xdxr` 独立建表，杜绝不同复权锚点混写导致价格阶跃；
+- 与 Baostock `ashare.adj_factor.baostock.living`、东财 `ashare.xdxr.eastmoney.living` 独立建表，杜绝不同复权锚点混写导致价格阶跃；
 - QMT 客户端无需重启即可接收当日新增除权因子，盘前切日窗口为 08:30~08:45（推荐 `update_at: "09:00"`）；
 - 每次 `fetch()` 前先对单只哨兵股执行一次 `download_history_data(period="1d")`（~15ms），
   触发沪/深/北全市场除权缓存即时同步落盘，再遍历全市场 `get_divid_factors`（~25s）全量覆盖写入平铺 `data.parquet` (`overwrite=True`)。
@@ -18,6 +18,7 @@ from cq.data.living.provider.qmt import build_qmt_rest_client
 from cq.data.living.table_source import BaseTableSource
 from cq.data.provider.qmt_client import (
     DEFAULT_QMT_DIVID_SENTINEL_SYMBOL,
+    DEFAULT_QMT_MAX_RETRIES,
     QMT_ADJ_FACTOR_COLUMNS,
     QMT_ADJ_FACTOR_SCHEMA,
     QMT_ASHARE_UNIVERSE_SECTOR,
@@ -47,6 +48,7 @@ class _QmtDividEventBaseSource(BaseTableSource):
         self._client, self._owns_client, _, _, _ = build_qmt_rest_client(
             config,
             rest_client=rest_client,
+            max_retries=DEFAULT_QMT_MAX_RETRIES,
         )
 
     async def _resolve_symbols(self) -> List[str]:
@@ -112,14 +114,14 @@ class _QmtDividEventBaseSource(BaseTableSource):
             await self._client.close()
 
 
-@register_event_source("qmt", "ashare.adj_factor.qmt", market="ashare", domain="adj_factor")
+@register_event_source("qmt", "ashare.adj_factor.qmt.living", market="ashare", domain="adj_factor")
 class QmtAdjFactorEventSource(_QmtDividEventBaseSource):
     """QMT 独立后复权因子定时事件源（标准 4 列，overwrite=True 全量覆盖平铺存储）。"""
 
     _output_kind = "adj_factor"
 
 
-@register_event_source("qmt", "ashare.xdxr.qmt", market="ashare", domain="xdxr")
+@register_event_source("qmt", "ashare.xdxr.qmt.living", market="ashare", domain="xdxr")
 class QmtXdxrEventSource(_QmtDividEventBaseSource):
     """QMT 独立除权除息原始明细定时事件源（10 列，overwrite=True 全量覆盖平铺存储）。"""
 

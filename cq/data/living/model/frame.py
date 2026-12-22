@@ -2,7 +2,7 @@
 cq/data/living/model/frame.py
 
 Living 模块核心内存数据帧结构定义。
-包含 A 股个股实时快照 (ashare.snapshot) 与指数实时快照 (aindex.snapshot) 强类型物理模型。
+包含 A 股个股实时快照 (ashare.snapshot.living) 与指数实时快照 (aindex.snapshot.living) 强类型物理模型。
 """
 
 from dataclasses import dataclass, field
@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Tuple
 class AShareSnapshotFrame:
     """
     A 股个股实时快照帧。
-    物理对应存储表 ashare.snapshot，包含基础量价与五档盘口深度。
+    物理对应存储表 ashare.snapshot.living，包含基础量价与五档盘口深度。
     """
     symbol: str
     timestamp: int            # UTC-0 毫秒时间戳 (唯一计算/索引/过滤键)
@@ -30,7 +30,7 @@ class AShareSnapshotFrame:
     asks: List[Tuple[float, float]] = field(default_factory=list)  # 卖一至卖五 [(price, volume_shares), ...]
 
     def to_dict(self) -> Dict[str, Any]:
-        """单次分配直接构造，1:1 对齐 ashare.snapshot 存储 Schema"""
+        """单次分配直接构造，1:1 对齐 ashare.snapshot.living 存储 Schema"""
         b = self.bids
         a = self.asks
         return {
@@ -72,7 +72,7 @@ class AShareSnapshotFrame:
 class AIndexSnapshotFrame:
     """
     A 股大盘与行业指数实时快照帧。
-    物理对应存储表 aindex.snapshot，仅包含点位与市场总成交量额，无订单簿盘口与涨跌停限制。
+    物理对应存储表 aindex.snapshot.living，仅包含点位与市场总成交量额，无订单簿盘口与涨跌停限制。
     """
     symbol: str
     timestamp: int            # UTC-0 毫秒时间戳 (唯一计算/索引/过滤键)
@@ -87,7 +87,7 @@ class AIndexSnapshotFrame:
     amount: float             # 今日累计成交额 (元)
 
     def to_dict(self) -> Dict[str, Any]:
-        """单次分配直接构造，1:1 对齐 aindex.snapshot 存储 Schema"""
+        """单次分配直接构造，1:1 对齐 aindex.snapshot.living 存储 Schema"""
         return {
             "symbol": self.symbol,
             "datetime": self.datetime,

@@ -115,11 +115,11 @@ class _TencentBaseProvider(BaseAsyncHttpProvider[TFrame]):
         return await self._gather_batches(batches, self._fetch_batch)
 
 
-@register_living_provider("tencent", "ashare.snapshot", market="ashare", domain="snapshot")
+@register_living_provider("tencent", "ashare.snapshot.living", market="ashare", domain="snapshot")
 class TencentAShareProvider(_TencentBaseProvider[AShareSnapshotFrame]):
     """腾讯 A 股个股实时快照驱动 (含五档盘口，成交量与盘口量统一归一化为股)。"""
 
-    supported_table = "ashare.snapshot"
+    supported_table = "ashare.snapshot.living"
     probe_symbols = ("sh.600000",)
 
     def _parse_parts(self, symbol: str, parts: List[str]) -> Optional[AShareSnapshotFrame]:
@@ -170,11 +170,11 @@ class TencentAShareProvider(_TencentBaseProvider[AShareSnapshotFrame]):
         )
 
 
-@register_living_provider("tencent", "aindex.snapshot", market="aindex", domain="snapshot")
+@register_living_provider("tencent", "aindex.snapshot.living", market="aindex", domain="snapshot")
 class TencentIndexProvider(_TencentBaseProvider[AIndexSnapshotFrame]):
     """腾讯 A 股指数实时快照驱动。"""
 
-    supported_table = "aindex.snapshot"
+    supported_table = "aindex.snapshot.living"
     probe_symbols = ("sh.000001",)
 
     def _parse_parts(self, symbol: str, parts: List[str]) -> Optional[AIndexSnapshotFrame]:

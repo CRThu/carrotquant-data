@@ -395,7 +395,7 @@ async def test_living_proxy_three_modes_and_real_async_loopback(monkeypatch):
                 },
                 "streams": [
                     {
-                        "table": "ashare.snapshot",
+                        "table": "ashare.snapshot.living",
                         "calendar": "cn",
                         "symbols": "cn_a",
                         "flush": {"chunk": "5s", "archive": "15:10"},
@@ -530,7 +530,7 @@ async def test_living_proxy_three_modes_and_real_async_loopback(monkeypatch):
     ts_raw["providers"]["sina"] = {"proxy": True}
     ts_raw["living"]["timeseries"] = [
         {
-            "table": "ashare.kline.1d",
+            "table": "ashare.kline.1d.raw.living",
             "calendar": "cn",
             "update_at": "15:10",
             "sources": ["eastmoney", "sina"],
@@ -540,8 +540,8 @@ async def test_living_proxy_three_modes_and_real_async_loopback(monkeypatch):
     ts_cfg = ts_app.living
     rt = LivingRuntime(ts_cfg, storage_enabled=False, proxy_config=ts_app.proxy)
 
-    runner = rt.runners["ashare.snapshot"]
-    rt_provider = runner._default_provider_factory(ts_cfg.streams[0].sources[0], "ashare.snapshot")
+    runner = rt.runners["ashare.snapshot.living"]
+    rt_provider = runner._default_provider_factory(ts_cfg.streams[0].sources[0], "ashare.snapshot.living")
     assert rt_provider._http.proxy_url == "http://127.0.0.1:7890"
 
     cal_svc = rt.context.calendars["cn"]
@@ -632,7 +632,7 @@ living:
       update_at: "08:30"
       sources: ["eastmoney"]
   streams:
-    - table: "ashare.snapshot"
+    - table: "ashare.snapshot.living"
       calendar: "cn"
       symbols: "cn_a"
       flush:
@@ -697,7 +697,7 @@ living:
             async def probe(self):
                 from cq.data.living.provider.base import ProbeResult
 
-                return ProbeResult(ok=True, latency_ms=1.0, provider="eastmoney", table="ashare.snapshot", sample_count=1)
+                return ProbeResult(ok=True, latency_ms=1.0, provider="eastmoney", table="ashare.snapshot.living", sample_count=1)
 
         def _fake_create(pcfg, table, proxy_config=None):
             seen_proxies.append(proxy_config.to_url() if proxy_config is not None else None)
@@ -705,7 +705,7 @@ living:
 
         monkeypatch.setattr("cq.data.living.cli.LivingProviderRegistry.create", _fake_create)
         runner = CliRunner()
-        res = runner.invoke(cli_app, ["living", "probe", "-c", str(yaml_file), "-s", "ashare.snapshot"])
+        res = runner.invoke(cli_app, ["living", "probe", "-c", str(yaml_file), "-s", "ashare.snapshot.living"])
         assert res.exit_code == 0, res.output
         assert settings.proxy is not None
         assert settings.proxy.to_url() == "http://127.0.0.1:7890"

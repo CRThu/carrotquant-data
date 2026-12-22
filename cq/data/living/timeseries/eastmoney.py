@@ -1,4 +1,4 @@
-"""盘后日线 (ashare.kline.1d) 东财采集实现（复用实时全市场快照驱动）。"""
+"""盘后日线 (ashare.kline.1d.raw.living) 东财采集实现（复用实时全市场快照驱动）。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from cq.data.living.timeseries._utils import frames_to_daily_result
 from cq.data.living.timeseries.registry import register_timeseries_source
 
 
-@register_timeseries_source("eastmoney", "ashare.kline.1d", market="ashare", domain="kline", freq="1d", adj="raw")
+@register_timeseries_source("eastmoney", "ashare.kline.1d.raw.living", market="ashare", domain="kline", freq="1d", adj="raw")
 class EastMoneyDailyKlineSource(BaseTableSource):
     """复用东财全市场快照驱动拉取当日收盘定格 1d K 线。"""
 

@@ -143,14 +143,14 @@ living:
 
   # 实时行情流（默认 interval: 3s, push_window: 50ms, close_delay: 15s, flush: 10m/15:05）
   streams:
-    - table: ashare.snapshot
+    - table: ashare.snapshot.living
       calendar: cn_stock
       symbols: cn_ashare
       flush:
         chunk: "10m"
         archive: "15:05"
       sources:
-        # - qmt                    # 需配置顶层 providers.qmt（默认 mode: ws，与 aindex.snapshot 共享长连接）
+        # - qmt                    # 需配置顶层 providers.qmt（默认 mode: ws，与 aindex.snapshot.living 共享长连接）
         - sina
         - tencent
         - wallstreetcn
@@ -161,14 +161,14 @@ living:
       # push_window: "50ms"      # push 模式（如 qmt mode: ws）微批合并窗口；设为 "0s" 关闭
       # close_delay: "15s"       # 交易时段结束后延迟补采 1 帧（覆盖收盘集合竞价）；设为 "0s" 关闭
 
-    - table: aindex.snapshot
+    - table: aindex.snapshot.living
       calendar: cn_stock
       symbols: cn_aindex
       flush:
         chunk: "10m"
         archive: "15:05"
       sources:
-        # - qmt                    # 与 ashare.snapshot 共享同一条 WS /v1/ws 长连接
+        # - qmt                    # 与 ashare.snapshot.living 共享同一条 WS /v1/ws 长连接
         - sina
         - tencent
         - wallstreetcn
@@ -180,38 +180,38 @@ living:
 
   # 每日强时效事件表（跨日清空，按触发时间升序）
   events:
-    - table: ashare.xdxr
+    - table: ashare.xdxr.eastmoney.living
       calendar: cn_stock
       update_at: "08:15"
       sources:
         - eastmoney
 
     # QMT 独立复权因子与除权明细（需配置顶层 providers.qmt；QMT 盘前切日窗口 08:30~08:45，推荐 09:00 拉取，内置单股哨兵预热）
-    # - table: ashare.adj_factor.qmt
+    # - table: ashare.adj_factor.qmt.living
     #   calendar: cn_stock
     #   update_at: "09:00"
     #   sources:
     #     - qmt
     #
-    # - table: ashare.xdxr.qmt
+    # - table: ashare.xdxr.qmt.living
     #   calendar: cn_stock
     #   update_at: "09:00"
     #   sources:
     #     - qmt
 
-    - table: ashare.dragon_tiger
+    - table: ashare.dragon_tiger.eastmoney.living
       calendar: cn_stock
       update_at: "17:30"
       sources:
         - eastmoney
 
-    - table: ashare.inst_trade
+    - table: ashare.inst_trade.eastmoney.living
       calendar: cn_stock
       update_at: "17:30"
       sources:
         - eastmoney
 
-    - table: ashare.adj_factor
+    - table: ashare.adj_factor.baostock.living
       calendar: cn_stock
       update_at: "22:00"
       sources:
@@ -219,7 +219,7 @@ living:
 
   # 每日盘后定时时序表
   timeseries:
-    - table: ashare.kline.1d
+    - table: ashare.kline.1d.raw.living
       calendar: cn_stock
       symbols: cn_ashare
       update_at: "15:05"
@@ -230,19 +230,19 @@ living:
 
   # 每日缓变维度映射表（跨日沿用旧值至新截面就绪，按触发时间升序）
   fields:
-    - table: ashare.concept
+    - table: ashare.concept.eastmoney.living
       calendar: cn_stock
       update_at: "07:00"
       sources:
         - eastmoney
 
-    - table: ashare.industry
+    - table: ashare.industry.eastmoney.living
       calendar: cn_stock
       update_at: "07:10"
       sources:
         - eastmoney
 
-    # - table: ashare.sector       # QMT 独立板块映射表（与东财 concept/industry 隔离，需配置 providers.qmt，盘前切日后 09:05 拉取）
+    # - table: ashare.sector.qmt.living       # QMT 独立板块映射表（与东财 concept/industry 隔离，需配置 providers.qmt，盘前切日后 09:05 拉取）
     #   calendar: cn_stock
     #   update_at: "09:05"
     #   sources:

@@ -292,7 +292,7 @@ async def test_qmt_live_living_daily_kline_and_sector_fields() -> None:
     )
     daily_src.set_timezone("Asia/Shanghai")
     try:
-        daily_res = await daily_src.fetch("ashare.kline.1d", latest_trade_date)
+        daily_res = await daily_src.fetch("ashare.kline.1d.raw.living", latest_trade_date)
         assert daily_res.source == "qmt"
         assert daily_res.columns == DAILY_KLINE_COLUMNS
     finally:
@@ -314,7 +314,7 @@ async def test_qmt_live_living_daily_kline_and_sector_fields() -> None:
             rest_client=client,
         )
         try:
-            sector_res = await sector_src.fetch("ashare.sector", latest_trade_date)
+            sector_res = await sector_src.fetch("ashare.sector.qmt.living", latest_trade_date)
             assert sector_res.source == "qmt"
             assert sector_res.columns == list(QMT_SECTOR_COLUMNS)
             assert len(sector_res.rows) > 0
@@ -330,12 +330,12 @@ async def test_qmt_live_living_daily_kline_and_sector_fields() -> None:
         config=SourceItemConfig(name="qmt", url=url, token=token, timeout=15.0, symbols=["sh.600000", "sz.000001"])
     )
     try:
-        adj_res = await adj_src.fetch("ashare.adj_factor.qmt", latest_trade_date)
+        adj_res = await adj_src.fetch("ashare.adj_factor.qmt.living", latest_trade_date)
         assert adj_res.source == "qmt" and adj_res.overwrite is True
         assert adj_res.columns == list(QMT_ADJ_FACTOR_COLUMNS)
         assert len(adj_res.rows) > 20
 
-        xdxr_res = await xdxr_src.fetch("ashare.xdxr.qmt", latest_trade_date)
+        xdxr_res = await xdxr_src.fetch("ashare.xdxr.qmt.living", latest_trade_date)
         assert xdxr_res.source == "qmt" and xdxr_res.overwrite is True
         assert xdxr_res.columns == list(QMT_XDXR_COLUMNS)
         assert len(xdxr_res.rows) > 20

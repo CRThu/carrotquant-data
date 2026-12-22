@@ -7,18 +7,23 @@ cq/data/living/symbols/sources/qmt.py
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional, Set, Tuple
+import asyncio
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from cq.data.config.living import SourceItemConfig
 from cq.data.living.provider.qmt import build_qmt_rest_client
 from cq.data.living.symbols.base import BaseSymbolSource
 from cq.data.living.symbols.sources.registry import register_symbol_source
 from cq.data.provider.qmt_client import (
+    DEFAULT_QMT_MAX_RETRIES,
     DEFAULT_QMT_TIMEOUT_SECONDS,
     QMT_AINDEX_UNIVERSE_SECTORS,
     QMT_ASHARE_UNIVERSE_SECTOR,
     AsyncQmtRestClient,
 )
+
+
+_DEFAULT_DETAIL_CONCURRENCY = 16
 
 
 class _QmtSymbolBaseSource(BaseSymbolSource):
@@ -40,14 +45,21 @@ class _QmtSymbolBaseSource(BaseSymbolSource):
             config,
             rest_client=rest_client,
             timeout=self.timeout_seconds,
+            max_retries=DEFAULT_QMT_MAX_RETRIES,
         )
 
     async def open(self) -> None:
         if self._owns_client:
             await self._client.open()
 
+    async def _fetch_instrument_name(self, sym: str, sem: asyncio.Semaphore) -> Tuple[str, str]:
+        async with sem:
+            detail = await self._client.get_instrument_detail(sym)
+        name = str(detail.get("InstrumentName") or "").strip() if isinstance(detail, dict) else ""
+        return sym, name
+
     async def fetch_symbols(self) -> Dict[str, str]:
-        """拉取指定 QMT 权威板块成分股；仅返回代码集合（名称留空以避免数千次逐股 RPC）。"""
+        """拉取指定 QMT 权威板块成分股并并发补齐合约中文名称（本地网关 RPC）。"""
         if not self.universe_sectors:
             return {}
         merged: Set[str] = set()
@@ -57,7 +69,14 @@ class _QmtSymbolBaseSource(BaseSymbolSource):
                 cleaned = str(sym or "").strip()
                 if cleaned:
                     merged.add(cleaned)
-        return {sym: "" for sym in sorted(merged)}
+        ordered = sorted(merged)
+        if not ordered:
+            return {}
+        sem = asyncio.Semaphore(_DEFAULT_DETAIL_CONCURRENCY)
+        pairs: List[Tuple[str, str]] = await asyncio.gather(
+            *(self._fetch_instrument_name(sym, sem) for sym in ordered)
+        )
+        return dict(pairs)
 
     async def close(self) -> None:
         if self._owns_client:

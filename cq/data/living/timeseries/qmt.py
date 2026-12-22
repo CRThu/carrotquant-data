@@ -1,4 +1,4 @@
-"""盘后日线 (ashare.kline.1d) QMT 采集实现（复用全市场 full-tick 与 frames_to_daily_result）。"""
+"""盘后日线 (ashare.kline.1d.raw.living) QMT 采集实现（复用全市场 full-tick 与 frames_to_daily_result）。"""
 
 from __future__ import annotations
 
@@ -11,12 +11,13 @@ from cq.data.living.table_source import BaseTableSource
 from cq.data.living.timeseries._utils import frames_to_daily_result
 from cq.data.living.timeseries.registry import register_timeseries_source
 from cq.data.provider.qmt_client import (
+    DEFAULT_QMT_MAX_RETRIES,
     QMT_ASHARE_UNIVERSE_SECTOR,
     AsyncQmtRestClient,
 )
 
 
-@register_timeseries_source("qmt", "ashare.kline.1d", market="ashare", domain="kline", freq="1d", adj="raw")
+@register_timeseries_source("qmt", "ashare.kline.1d.raw.living", market="ashare", domain="kline", freq="1d", adj="raw")
 class QmtDailyKlineSource(BaseTableSource):
     """复用共享标的代码池 (SymbolPoolService) 与 QMT REST full-tick 拉取当日收盘 1d K 线。"""
 
@@ -33,6 +34,7 @@ class QmtDailyKlineSource(BaseTableSource):
         self._client, self._owns_client, url, token, timeout = build_qmt_rest_client(
             config,
             rest_client=rest_client,
+            max_retries=DEFAULT_QMT_MAX_RETRIES,
         )
         raw_batch_size = config.get("batch_size") if config is not None else None
         batch_size = int(raw_batch_size) if raw_batch_size is not None else None

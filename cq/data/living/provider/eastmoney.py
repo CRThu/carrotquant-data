@@ -270,11 +270,11 @@ class _EastMoneyBaseProvider(BaseAsyncHttpProvider[TFrame]):
             )
 
 
-@register_living_provider("eastmoney", "ashare.snapshot", market="ashare", domain="snapshot")
+@register_living_provider("eastmoney", "ashare.snapshot.living", market="ashare", domain="snapshot")
 class EastMoneyAShareProvider(_EastMoneyBaseProvider[AShareSnapshotFrame]):
     """东方财富 A 股个股实时快照驱动。"""
 
-    supported_table = "ashare.snapshot"
+    supported_table = "ashare.snapshot.living"
     probe_symbols = ("sh.600000",)
     clist_fs = _ASHARE_CLIST_FS
 
@@ -311,11 +311,11 @@ class EastMoneyAShareProvider(_EastMoneyBaseProvider[AShareSnapshotFrame]):
         )
 
 
-@register_living_provider("eastmoney", "aindex.snapshot", market="aindex", domain="snapshot")
+@register_living_provider("eastmoney", "aindex.snapshot.living", market="aindex", domain="snapshot")
 class EastMoneyIndexProvider(_EastMoneyBaseProvider[AIndexSnapshotFrame]):
     """东方财富 A 股指数实时快照驱动。"""
 
-    supported_table = "aindex.snapshot"
+    supported_table = "aindex.snapshot.living"
     probe_symbols = ("sh.000001",)
     clist_fs = _AINDEX_CLIST_FS
 

@@ -21,15 +21,15 @@ pytestmark = pytest.mark.network
 
 @pytest.mark.asyncio
 async def test_living_eastmoney_events_network():
-    lhb = EventSourceRegistry.create(SourceItemConfig(name="eastmoney"), table="ashare.dragon_tiger")
-    res_lhb = await lhb.fetch("ashare.dragon_tiger", "2026-06-18")
+    lhb = EventSourceRegistry.create(SourceItemConfig(name="eastmoney"), table="ashare.dragon_tiger.eastmoney.living")
+    res_lhb = await lhb.fetch("ashare.dragon_tiger.eastmoney.living", "2026-06-18")
     assert res_lhb.source == "eastmoney"
     assert len(res_lhb.rows) > 0
     assert "symbol" in res_lhb.columns
     assert res_lhb.rows[0]["symbol"].startswith(("sh.", "sz.", "bj."))
 
-    inst = EventSourceRegistry.create(SourceItemConfig(name="eastmoney"), table="ashare.inst_trade")
-    res_inst = await inst.fetch("ashare.inst_trade", "2026-06-18")
+    inst = EventSourceRegistry.create(SourceItemConfig(name="eastmoney"), table="ashare.inst_trade.eastmoney.living")
+    res_inst = await inst.fetch("ashare.inst_trade.eastmoney.living", "2026-06-18")
     assert res_inst.source == "eastmoney"
     assert len(res_inst.rows) > 0
     assert "buy_times" in res_inst.columns
@@ -41,9 +41,9 @@ async def test_living_eastmoney_field_respects_stop_event_network():
     ctx.stop_event.set()
     concept = FieldSourceRegistry.create(
         SourceItemConfig(name="eastmoney"),
-        table="ashare.concept",
+        table="ashare.concept.eastmoney.living",
         context=ctx,
     )
 
     with pytest.raises(InterruptedError):
-        await concept.fetch("ashare.concept", "2026-06-18")
+        await concept.fetch("ashare.concept.eastmoney.living", "2026-06-18")

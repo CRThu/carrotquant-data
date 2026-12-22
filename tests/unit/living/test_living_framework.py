@@ -168,9 +168,9 @@ def test_load_living_yaml(config_dir):
     assert ashare_pool.update_at == "09:15"
     assert [s.name for s in ashare_pool.sources] == ["sina", "eastmoney"]
 
-    stock_stream = cfg.get_stream("ashare.snapshot")
+    stock_stream = cfg.get_stream("ashare.snapshot.living")
     assert stock_stream is not None
-    assert stock_stream.table == "ashare.snapshot"
+    assert stock_stream.table == "ashare.snapshot.living"
     assert stock_stream.calendar == "cn_stock"
     assert stock_stream.symbols == "cn_ashare"
     assert len(stock_stream.sources) == 5
@@ -184,16 +184,16 @@ def test_load_living_yaml(config_dir):
     assert stock_stream.sources[0].priority == 1
     assert stock_stream.sources[-1].get("interval") == "60s"
 
-    index_stream = cfg.get_stream("aindex.snapshot")
+    index_stream = cfg.get_stream("aindex.snapshot.living")
     assert index_stream is not None
-    assert index_stream.table == "aindex.snapshot"
+    assert index_stream.table == "aindex.snapshot.living"
     assert index_stream.calendar == "cn_stock"
     assert len(index_stream.sources) == 5
     assert index_stream.sources[0].name == "sina"
 
 
 def test_ashare_snapshot_frame_to_dict():
-    """测试 A 股个股快照帧序列化与字段展平 (对齐 ashare.snapshot)"""
+    """测试 A 股个股快照帧序列化与字段展平 (对齐 ashare.snapshot.living)"""
     frame = AShareSnapshotFrame(
         symbol="sh.600000",
         timestamp=1764034260000,
@@ -219,7 +219,7 @@ def test_ashare_snapshot_frame_to_dict():
 
 
 def test_aindex_snapshot_frame_to_dict():
-    """测试 A 股指数快照帧序列化 (对齐 aindex.snapshot)"""
+    """测试 A 股指数快照帧序列化 (对齐 aindex.snapshot.living)"""
     frame = AIndexSnapshotFrame(
         symbol="sh.000001",
         timestamp=1764034260000,
@@ -281,8 +281,8 @@ def test_cli_living_commands(config_dir, monkeypatch):
     result_probe = runner.invoke(app, ["living", "probe", "--config", str(yaml_path)])
     assert result_probe.exit_code == 0
     assert "启动数据源探针健康检测" in result_probe.output
-    assert "ashare.snapshot" in result_probe.output
-    assert "aindex.snapshot" in result_probe.output
+    assert "ashare.snapshot.living" in result_probe.output
+    assert "aindex.snapshot.living" in result_probe.output
     assert "[OK]" in result_probe.output
 
     # 3. probe 异常退出码校验（任一数据源失败应返回 exit_code=1）
@@ -320,7 +320,7 @@ def test_living_root_resolution_and_precedence(config_dir, tmp_path, monkeypatch
     assert Path(app_env.logs.dir) == env_root / "logs"
     assert Path(app_env.living.calendars["cn_stock"].file) == env_root / "data/living/trade_calendar.json"
     assert Path(app_env.living.symbols["cn_ashare"].file) == env_root / "data/living/symbols_ashare.json"
-    assert app_env.living.get_field("ashare.concept") is not None
+    assert app_env.living.get_field("ashare.concept.eastmoney.living") is not None
 
     # 3. 显式参数 root 覆盖 YAML root，且绝对路径保持不变
     cli_root = tmp_path / "cli_root"
@@ -380,7 +380,7 @@ def test_living_config_validates_refs_session_hours_jitter_and_flush():
             streams=[
                 StreamConfig(
                     flush=FlushConfig(archive="15:05"),
-                    table="ashare.snapshot",
+                    table="ashare.snapshot.living",
                     calendar="no_such_cal",
                     sources=[ProviderConfig(name="sina")],
                 )
@@ -393,7 +393,7 @@ def test_living_config_validates_refs_session_hours_jitter_and_flush():
             streams=[
                 StreamConfig(
                     flush=FlushConfig(archive="15:05"),
-                    table="ashare.snapshot",
+                    table="ashare.snapshot.living",
                     calendar="cn_stock",
                     symbols="no_such_pool",
                     sources=[ProviderConfig(name="sina")],
@@ -432,7 +432,7 @@ def test_living_config_validates_refs_session_hours_jitter_and_flush():
     with pytest.raises(ValidationError):
         FlushConfig()
     with pytest.raises(ValidationError):
-        StreamConfig(table="ashare.snapshot")
+        StreamConfig(table="ashare.snapshot.living")
 
     from cq.data.living.symbols.service import SymbolPoolService
     with pytest.raises(ValueError, match="timezone"):
@@ -463,39 +463,39 @@ def test_living_registries_expose_explicit_table_attrs():
     from cq.data.living.provider.registry import LivingProviderRegistry
     from cq.data.living.timeseries import TimeseriesSourceRegistry
 
-    assert LivingProviderRegistry.get_scope_attrs("ashare.snapshot") == {
+    assert LivingProviderRegistry.get_scope_attrs("ashare.snapshot.living") == {
         "market": "ashare",
         "domain": "snapshot",
     }
-    assert LivingProviderRegistry.get_scope_attrs("aindex.snapshot") == {
+    assert LivingProviderRegistry.get_scope_attrs("aindex.snapshot.living") == {
         "market": "aindex",
         "domain": "snapshot",
     }
-    assert EventSourceRegistry.get_scope_attrs("ashare.xdxr") == {
+    assert EventSourceRegistry.get_scope_attrs("ashare.xdxr.eastmoney.living") == {
         "market": "ashare",
         "domain": "xdxr",
     }
-    assert EventSourceRegistry.get_scope_attrs("ashare.dragon_tiger") == {
+    assert EventSourceRegistry.get_scope_attrs("ashare.dragon_tiger.eastmoney.living") == {
         "market": "ashare",
         "domain": "dragon_tiger",
     }
-    assert EventSourceRegistry.get_scope_attrs("ashare.inst_trade") == {
+    assert EventSourceRegistry.get_scope_attrs("ashare.inst_trade.eastmoney.living") == {
         "market": "ashare",
         "domain": "inst_trade",
     }
-    assert EventSourceRegistry.get_scope_attrs("ashare.adj_factor") == {
+    assert EventSourceRegistry.get_scope_attrs("ashare.adj_factor.baostock.living") == {
         "market": "ashare",
         "domain": "adj_factor",
     }
-    assert FieldSourceRegistry.get_scope_attrs("ashare.concept") == {
+    assert FieldSourceRegistry.get_scope_attrs("ashare.concept.eastmoney.living") == {
         "market": "ashare",
         "domain": "concept",
     }
-    assert FieldSourceRegistry.get_scope_attrs("ashare.industry") == {
+    assert FieldSourceRegistry.get_scope_attrs("ashare.industry.eastmoney.living") == {
         "market": "ashare",
         "domain": "industry",
     }
-    assert TimeseriesSourceRegistry.get_scope_attrs("ashare.kline.1d") == {
+    assert TimeseriesSourceRegistry.get_scope_attrs("ashare.kline.1d.raw.living") == {
         "market": "ashare",
         "domain": "kline",
         "freq": "1d",
@@ -528,13 +528,13 @@ def test_living_runtime_wires_registered_attrs_and_yaml_overrides(tmp_path):
         streams=[
             StreamConfig(
                 flush=FlushConfig(archive="15:05"),
-                table="ashare.snapshot",
+                table="ashare.snapshot.living",
                 calendar="cn_stock",
                 sources=[ProviderConfig(name="sina")],
             ),
             StreamConfig(
                 flush=FlushConfig(archive="15:05"),
-                table="aindex.snapshot",
+                table="aindex.snapshot.living",
                 calendar="cn_stock",
                 sources=[ProviderConfig(name="sina")],
                 attrs={"custom": "yes"},
@@ -542,7 +542,7 @@ def test_living_runtime_wires_registered_attrs_and_yaml_overrides(tmp_path):
         ],
         events=[
             EventConfig(
-                table="ashare.xdxr",
+                table="ashare.xdxr.eastmoney.living",
                 calendar="cn_stock",
                 update_at="08:15",
                 sources=[SourceItemConfig(name="eastmoney")],
@@ -550,7 +550,7 @@ def test_living_runtime_wires_registered_attrs_and_yaml_overrides(tmp_path):
         ],
         fields=[
             FieldConfig(
-                table="ashare.concept",
+                table="ashare.concept.eastmoney.living",
                 calendar="cn_stock",
                 update_at="07:00",
                 sources=[SourceItemConfig(name="eastmoney")],
@@ -558,7 +558,7 @@ def test_living_runtime_wires_registered_attrs_and_yaml_overrides(tmp_path):
         ],
         timeseries=[
             TimeseriesConfig(
-                table="ashare.kline.1d",
+                table="ashare.kline.1d.raw.living",
                 calendar="cn_stock",
                 update_at="15:05",
                 sources=[SourceItemConfig(name="sina")],
@@ -568,25 +568,25 @@ def test_living_runtime_wires_registered_attrs_and_yaml_overrides(tmp_path):
     )
 
     rt = LivingRuntime(cfg)
-    assert rt._stream_storages["ashare.snapshot"]._attrs == {
+    assert rt._stream_storages["ashare.snapshot.living"]._attrs == {
         "market": "ashare",
         "domain": "snapshot",
     }
-    assert rt._stream_storages["aindex.snapshot"]._attrs == {
+    assert rt._stream_storages["aindex.snapshot.living"]._attrs == {
         "market": "aindex",
         "domain": "snapshot",
         "custom": "yes",
     }
     assert rt._scheduled_storage is not None
-    assert rt._scheduled_storage._resolve_attrs("ashare.xdxr") == {
+    assert rt._scheduled_storage._resolve_attrs("ashare.xdxr.eastmoney.living") == {
         "market": "ashare",
         "domain": "xdxr",
     }
-    assert rt._scheduled_storage._resolve_attrs("ashare.concept") == {
+    assert rt._scheduled_storage._resolve_attrs("ashare.concept.eastmoney.living") == {
         "market": "ashare",
         "domain": "concept",
     }
-    assert rt._scheduled_storage._resolve_attrs("ashare.kline.1d") == {
+    assert rt._scheduled_storage._resolve_attrs("ashare.kline.1d.raw.living") == {
         "market": "ashare",
         "domain": "kline",
         "freq": "1d",

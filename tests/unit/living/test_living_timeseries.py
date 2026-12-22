@@ -1,7 +1,7 @@
 """
 tests/unit/living/test_living_timeseries.py
 
-Living 盘后定时时序表 (timeseries，如 ashare.kline.1d) 单元测试（全离线 Mock）。
+Living 盘后定时时序表 (timeseries，如 ashare.kline.1d.raw.living) 单元测试（全离线 Mock）。
 覆盖：
 1. TimeseriesConfig / LivingConfig 校验与 root 路径重映射；
 2. TimeseriesSourceRegistry & EastMoneyDailyKlineSource 快照转 1d；
@@ -57,7 +57,7 @@ def test_living_config_timeseries_validation_and_root(tmp_path: Path) -> None:
                 },
                 "timeseries": [
                     {
-                        "table": "ashare.kline.1d",
+                        "table": "ashare.kline.1d.raw.living",
                         "calendar": "cn_stock",
                         "update_at": "15:05",
                         "sources": ["eastmoney"],
@@ -67,7 +67,7 @@ def test_living_config_timeseries_validation_and_root(tmp_path: Path) -> None:
         }
     )
     cfg = app_cfg.living
-    assert cfg.get_timeseries("ashare.kline.1d") is not None
+    assert cfg.get_timeseries("ashare.kline.1d.raw.living") is not None
     assert cfg.timeseries[0].update_at == "15:05"
 
     with pytest.raises(ValueError, match="重复的数据表定义"):
@@ -82,8 +82,8 @@ def test_living_config_timeseries_validation_and_root(tmp_path: Path) -> None:
                         "file": "trade_calendar.json",
                     }
                 },
-                "streams": [{"table": "ashare.kline.1d", "calendar": "cn_stock", "flush": {"archive": "15:05"}}],
-                "timeseries": [{"table": "ashare.kline.1d", "calendar": "cn_stock", "update_at": "15:05", "sources": ["eastmoney"]}],
+                "streams": [{"table": "ashare.kline.1d.raw.living", "calendar": "cn_stock", "flush": {"archive": "15:05"}}],
+                "timeseries": [{"table": "ashare.kline.1d.raw.living", "calendar": "cn_stock", "update_at": "15:05", "sources": ["eastmoney"]}],
             }
         )
 
@@ -91,7 +91,7 @@ def test_living_config_timeseries_validation_and_root(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_daily_kline_source_and_timeseries_storage_read_matrix(tmp_path: Path) -> None:
     assert (
-        TimeseriesSourceRegistry.get_source_class("eastmoney", "ashare.kline.1d")
+        TimeseriesSourceRegistry.get_source_class("eastmoney", "ashare.kline.1d.raw.living")
         is EastMoneyDailyKlineSource
     )
 
@@ -126,7 +126,7 @@ async def test_daily_kline_source_and_timeseries_storage_read_matrix(tmp_path: P
         ),
     ]
     with patch.object(src._provider, "fetch_quotes", return_value=fake_frames):
-        res = await src.fetch("ashare.kline.1d", "2026-12-01")
+        res = await src.fetch("ashare.kline.1d.raw.living", "2026-12-01")
 
     assert len(res.rows) == 1
     assert res.rows[0]["symbol"] == "sh.600519"
@@ -134,17 +134,17 @@ async def test_daily_kline_source_and_timeseries_storage_read_matrix(tmp_path: P
     assert res.rows[0]["preclose"] == pytest.approx(1495.0)
 
     storage = ScheduledStorage(tmp_path)
-    written = await storage.save_result("ashare.kline.1d", res, kind="timeseries", tz_name="Asia/Shanghai")
+    written = await storage.save_result("ashare.kline.1d.raw.living", res, kind="timeseries", tz_name="Asia/Shanghai")
     assert written == 1
 
-    pq_file = tmp_path / "ashare.kline.1d" / "year=2026" / "data.parquet"
+    pq_file = tmp_path / "ashare.kline.1d.raw.living" / "year=2026" / "data.parquet"
     assert pq_file.is_file()
-    meta = json.loads((tmp_path / "ashare.kline.1d" / "metadata.json").read_text(encoding="utf-8"))
+    meta = json.loads((tmp_path / "ashare.kline.1d.raw.living" / "metadata.json").read_text(encoding="utf-8"))
     assert meta["category"] == "timeseries"
 
     reader = DataReader(data_dir=str(tmp_path))
     mat = reader.read_matrix(
-        table_id="ashare.kline.1d",
+        table_id="ashare.kline.1d.raw.living",
         format="parquet",
         fields=["close", "preclose"],
         symbols=["sh.600519"],
@@ -169,7 +169,7 @@ async def test_runtime_wires_timeseries_runner() -> None:
             },
             "timeseries": [
                 {
-                    "table": "ashare.kline.1d",
+                    "table": "ashare.kline.1d.raw.living",
                     "calendar": "cn_stock",
                     "update_at": "15:05",
                     "sources": ["eastmoney"],
@@ -188,16 +188,15 @@ async def test_runtime_wires_timeseries_runner() -> None:
         cfg,
         timeseries_source_factory=lambda s, t, **kw: _StubSource(config=s),
     )
-    assert "ashare.kline.1d" in runtime.scheduled_runners
-    assert runtime.scheduled_runners["ashare.kline.1d"].kind == "timeseries"
-    assert runtime.cache.has_table("ashare.kline.1d")
-    assert runtime.cache.is_on_change("ashare.kline.1d") is True
+    assert "ashare.kline.1d.raw.living" in runtime.scheduled_runners
+    assert runtime.scheduled_runners["ashare.kline.1d.raw.living"].kind == "timeseries"
+    assert not runtime.cache.has_table("ashare.kline.1d.raw.living")
 
 
 @pytest.mark.asyncio
 async def test_sina_daily_kline_source_and_living_yaml_valid(tmp_path: Path) -> None:
     assert (
-        TimeseriesSourceRegistry.get_source_class("sina", "ashare.kline.1d")
+        TimeseriesSourceRegistry.get_source_class("sina", "ashare.kline.1d.raw.living")
         is SinaDailyKlineSource
     )
 
@@ -226,7 +225,7 @@ async def test_sina_daily_kline_source_and_living_yaml_valid(tmp_path: Path) -> 
         amount=52000000.0,
     )
     with patch.object(src._provider, "fetch_quotes", return_value=[fake_frame]) as mock_fetch:
-        res = await src.fetch("ashare.kline.1d", "2026-12-01")
+        res = await src.fetch("ashare.kline.1d.raw.living", "2026-12-01")
         mock_fetch.assert_awaited_once_with(symbols=["sh.600000"])
 
     assert res.source == "sina"
@@ -237,9 +236,9 @@ async def test_sina_daily_kline_source_and_living_yaml_valid(tmp_path: Path) -> 
     assert cfg.storage.dir == "data/living"
     assert Path(cfg.calendars["cn_stock"].file) == Path("data/living/trade_calendar.json")
     assert Path(cfg.symbols["cn_ashare"].file) == Path("data/living/symbols_ashare.json")
-    assert cfg.get_event("ashare.xdxr") is not None
-    assert cfg.get_event("ashare.adj_factor") is not None
-    ts_cfg = cfg.get_timeseries("ashare.kline.1d")
+    assert cfg.get_event("ashare.xdxr.eastmoney.living") is not None
+    assert cfg.get_event("ashare.adj_factor.baostock.living") is not None
+    ts_cfg = cfg.get_timeseries("ashare.kline.1d.raw.living")
     assert ts_cfg is not None
     assert ts_cfg.symbols == "cn_ashare"
 
@@ -320,6 +319,20 @@ async def test_frames_to_daily_result_filters_invalid_and_stale_frames() -> None
             volume=100.0,
             amount=20000.0,
         ),
+        # 缺失 timestamp (<= 0) 亦必须过滤，禁止混入目标交易日
+        AShareSnapshotFrame(
+            symbol="sz.000002",
+            timestamp=0,
+            datetime="2026-12-01T15:00:00.000+08:00",
+            price=12.0,
+            open=11.8,
+            high=12.2,
+            low=11.7,
+            close=12.0,
+            preclose=11.9,
+            volume=100.0,
+            amount=1200.0,
+        ),
     ]
     res = frames_to_daily_result(frames, source="sina", trade_date="2026-12-01", tz_name="Asia/Shanghai")
     assert [r["symbol"] for r in res.rows] == ["sh.600000"]
@@ -331,7 +344,7 @@ async def test_sina_daily_kline_symbol_fallbacks_and_close(tmp_path: Path) -> No
     src_explicit = SinaDailyKlineSource(config=SourceItemConfig(name="sina", symbols=["sz.000001"]))
     src_explicit.set_timezone("Asia/Shanghai")
     with patch.object(src_explicit._provider, "fetch_quotes", return_value=[]) as mock_fetch:
-        await src_explicit.fetch("ashare.kline.1d", "2026-12-01")
+        await src_explicit.fetch("ashare.kline.1d.raw.living", "2026-12-01")
         mock_fetch.assert_awaited_once_with(symbols=["sz.000001"])
     with (
         patch.object(src_explicit._provider, "close", new_callable=AsyncMock) as mock_p_close,
@@ -348,7 +361,7 @@ async def test_sina_daily_kline_symbol_fallbacks_and_close(tmp_path: Path) -> No
         patch.object(src_fallback._symbol_source, "fetch_symbols", return_value={"sh.600519": "贵州茅台"}),
         patch.object(src_fallback._provider, "fetch_quotes", return_value=[]) as mock_fetch,
     ):
-        await src_fallback.fetch("ashare.kline.1d", "2026-12-01")
+        await src_fallback.fetch("ashare.kline.1d.raw.living", "2026-12-01")
         mock_fetch.assert_awaited_once_with(symbols=["sh.600519"])
 
 
@@ -377,13 +390,13 @@ async def test_scheduled_storage_timeseries_heal_pending(tmp_path: Path) -> None
             "amount": [1000.0, 2000.0],
         }
     )
-    pq.write_series("ashare.kline.1d", df, mode="append")
-    assert any((tmp_path / "ashare.kline.1d").glob("**/.staging/*.parquet"))
+    pq.write_series("ashare.kline.1d.raw.living", df, mode="append")
+    assert any((tmp_path / "ashare.kline.1d.raw.living").glob("**/.staging/*.parquet"))
 
-    healed = await storage.heal_pending("ashare.kline.1d", kind="timeseries", tz_name="Asia/Shanghai")
+    healed = await storage.heal_pending("ashare.kline.1d.raw.living", kind="timeseries", tz_name="Asia/Shanghai")
     assert healed is True
-    assert not any((tmp_path / "ashare.kline.1d").glob("**/.staging/*.parquet"))
-    out = pl.read_parquet(tmp_path / "ashare.kline.1d/year=2026/data.parquet")
+    assert not any((tmp_path / "ashare.kline.1d.raw.living").glob("**/.staging/*.parquet"))
+    out = pl.read_parquet(tmp_path / "ashare.kline.1d.raw.living/year=2026/data.parquet")
     assert len(out) == 1
     assert out["close"][0] == pytest.approx(10.4)
 
@@ -414,7 +427,7 @@ async def test_eastmoney_daily_kline_source_fetch_end_to_end():
         amount=15000000.0,
     )
     with patch.object(src._provider, "fetch_quotes", new=AsyncMock(return_value=[fake_frame])) as mock_fetch:
-        res = await src.fetch("ashare.kline.1d", "2026-12-01")
+        res = await src.fetch("ashare.kline.1d.raw.living", "2026-12-01")
         mock_fetch.assert_awaited_once_with(symbols=None)
 
     assert res.source == "eastmoney"

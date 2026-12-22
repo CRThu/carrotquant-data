@@ -70,7 +70,7 @@ class _StubCalendar:
 
 class _LocalAShareProvider(BaseQuoteProvider):
     name = "tencent"
-    table = "ashare.snapshot"
+    table = "ashare.snapshot.living"
     requires_symbols = True
     supports_full_market = False
 
@@ -136,7 +136,6 @@ class _LocalTableSource(BaseTableSource):
 @pytest.mark.asyncio
 async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monkeypatch):
     """端到端验证 Living 采集/WS广播/微批归档/崩溃自愈与离线 SDK/REST/CLI 互通。"""
-    import cq.data.living.runtime as runtime_mod
     import cq.data.living.scheduler as scheduler_mod
 
     class _FrozenIntradayDatetime(datetime):
@@ -144,7 +143,6 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         def now(cls, tz=None):
             return datetime(2026, 11, 27, 14, 59, 30, tzinfo=tz)
 
-    monkeypatch.setattr(runtime_mod, "datetime", _FrozenIntradayDatetime)
     monkeypatch.setattr(scheduler_mod, "datetime", _FrozenIntradayDatetime)
     ts_active = int(datetime(2026, 11, 27, 14, 59, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
     ts_suspended = int(datetime(2026, 11, 25, 15, 0, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
@@ -155,7 +153,7 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         calendars={"cn_stock": CalendarConfig(sources=[], timezone="Asia/Shanghai", update_at=None, sessions=["09:30-11:30", "13:00-15:00"])},
         streams=[
             StreamConfig(
-                table="ashare.snapshot",
+                table="ashare.snapshot.living",
                 calendar="cn_stock",
                 interval="40ms",
                 flush=FlushConfig(chunk="150ms", archive="15:05"),
@@ -164,7 +162,7 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         ],
         events=[
             EventConfig(
-                table="ashare.dragon_tiger",
+                table="ashare.dragon_tiger.eastmoney.living",
                 calendar="cn_stock",
                 update_at="00:00",
                 sources=[SourceItemConfig(name="eastmoney")],
@@ -172,7 +170,7 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         ],
         fields=[
             FieldConfig(
-                table="ashare.concept",
+                table="ashare.concept.eastmoney.living",
                 calendar="cn_stock",
                 update_at="00:00",
                 sources=[SourceItemConfig(name="eastmoney")],
@@ -180,7 +178,7 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         ],
         timeseries=[
             TimeseriesConfig(
-                table="ashare.kline.1d",
+                table="ashare.kline.1d.raw.living",
                 calendar="cn_stock",
                 update_at="00:00",
                 sources=[SourceItemConfig(name="sina")],
@@ -257,7 +255,7 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         event_source_factory=lambda _, __, **kw: _LocalTableSource(ev_res),
         field_source_factory=lambda _, __, **kw: _LocalTableSource(fld_res),
         timeseries_source_factory=lambda _, __, **kw: _LocalTableSource(ts_res),
-        symbols_override={"ashare.snapshot": ["sh.600000", "sz.000001"]},
+        symbols_override={"ashare.snapshot.living": ["sh.600000", "sz.000001"]},
         max_idle_sleep_seconds=0.05,
     )
     server = LivingWSServer(runtime, cfg.server, manage_runtime=True)
@@ -272,7 +270,7 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
                     {
                         "op": "subscribe",
                         "req_id": "sub-e2e",
-                        "tables": ["ashare.snapshot"],
+                        "tables": ["ashare.snapshot.living"],
                     }
                 )
             )
@@ -286,31 +284,31 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
                     received_snap = frame
                     break
             assert received_snap is not None
-            assert received_snap["table"] == "ashare.snapshot"
+            assert received_snap["table"] == "ashare.snapshot.living"
             assert received_snap["count"] == 2
 
         # 2. 等待 run() 周期刷出 .staging 与定时表写入 Parquet（events 月度、fields 平铺覆盖）
-        runner = runtime.runners["ashare.snapshot"]
+        runner = runtime.runners["ashare.snapshot.living"]
         assert runner._storage is not None
         for _ in range(40):
             if (
                 runner._storage.has_staged_data("2026-11-27")
-                and (tmp_path / "ashare.dragon_tiger" / "year=2026" / "month=11" / "data.parquet").is_file()
-                and (tmp_path / "ashare.concept" / "data.parquet").is_file()
-                and (tmp_path / "ashare.kline.1d" / "year=2026" / "data.parquet").is_file()
+                and (tmp_path / "ashare.dragon_tiger.eastmoney.living" / "year=2026" / "month=11" / "data.parquet").is_file()
+                and (tmp_path / "ashare.concept.eastmoney.living" / "data.parquet").is_file()
+                and (tmp_path / "ashare.kline.1d.raw.living" / "year=2026" / "data.parquet").is_file()
             ):
                 break
             await asyncio.sleep(0.05)
 
-        assert (tmp_path / "ashare.concept" / "data.parquet").is_file()
-        assert (tmp_path / "ashare.kline.1d" / "year=2026" / "data.parquet").is_file()
+        assert (tmp_path / "ashare.concept.eastmoney.living" / "data.parquet").is_file()
+        assert (tmp_path / "ashare.kline.1d.raw.living" / "year=2026" / "data.parquet").is_file()
 
         assert runner._storage.has_staged_data("2026-11-27") is True
         # 仅存在 .staging 时 DataReader 隔离，不读取未归档分片
-        assert DataReader(data_dir=tmp_path).read_series("ashare.snapshot").is_empty()
+        assert DataReader(data_dir=tmp_path).read_series("ashare.snapshot.living").is_empty()
 
         # 3. 到达盘后归档时间点：当日 + 停牌历史日一并归档
-        await runtime._archive_runners["ashare.snapshot"].tick_once(
+        await runtime._archive_runners["ashare.snapshot.living"].tick_once(
             now=datetime(2026, 11, 27, 15, 5, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
         )
         assert runner._storage.has_staged_data() is False
@@ -318,7 +316,7 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         await server.stop()
 
     # 4. 模拟进程崩溃遗留 .staging（streams 与 fields），重新启动 LivingRuntime 验证 prepare() 自动自愈
-    orphan_stream_stage = tmp_path / "ashare.snapshot" / "year=2026" / "month=11" / "day=26" / ".staging"
+    orphan_stream_stage = tmp_path / "ashare.snapshot.living" / "year=2026" / "month=11" / "day=26" / ".staging"
     orphan_stream_stage.mkdir(parents=True, exist_ok=True)
     ts_crash = int(datetime(2026, 11, 26, 14, 58, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
     (
@@ -332,7 +330,7 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         .write_parquet(orphan_stream_stage / "part_crash.parquet")
     )
 
-    orphan_field_stage = tmp_path / "ashare.concept" / ".staging"
+    orphan_field_stage = tmp_path / "ashare.concept.eastmoney.living" / ".staging"
     orphan_field_stage.mkdir(parents=True, exist_ok=True)
     pl.DataFrame({
         "board_code": ["BK01"],
@@ -349,14 +347,17 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         event_source_factory=lambda _, __, **kw: _LocalTableSource(ev_res),
         field_source_factory=lambda _, __, **kw: _LocalTableSource(fld_res),
         timeseries_source_factory=lambda _, __, **kw: _LocalTableSource(ts_res),
-        symbols_override={"ashare.snapshot": ["sh.600000", "sz.000001"]},
+        symbols_override={"ashare.snapshot.living": ["sh.600000", "sz.000001"]},
     )
     await rt_recover.prepare()
     assert not orphan_stream_stage.exists()
     assert not orphan_field_stage.exists()
-    assert (tmp_path / "ashare.snapshot" / "year=2026" / "month=11" / "day=26" / "data.parquet").is_file()
-    assert (tmp_path / "ashare.concept" / "data.parquet").is_file()
-    assert rt_recover.cache.get_table_meta("ashare.concept")[0] == 1
+    assert (tmp_path / "ashare.snapshot.living" / "year=2026" / "month=11" / "day=26" / "data.parquet").is_file()
+    assert (tmp_path / "ashare.concept.eastmoney.living" / "data.parquet").is_file()
+    assert not rt_recover.cache.has_table("ashare.concept.eastmoney.living")
+    concept_status = rt_recover.scheduled_runners["ashare.concept.eastmoney.living"].get_status()
+    assert concept_status["ready"] is True
+    assert concept_status["row_count"] == 1
 
     # 5. 验证与离线 Python SDK、FastAPI REST 与 Typer CLI 100% 互通（退出前恢复全局 settings）
     orig_data_dir = settings.offline.storage.dir
@@ -366,33 +367,33 @@ async def test_living_ws_persistence_heal_and_offline_interop_e2e(tmp_path, monk
         settings.mounts = [str(tmp_path)]
 
         tables = {t["table_id"] for t in cq.data.list_tables()}
-        assert {"ashare.snapshot", "ashare.dragon_tiger", "ashare.concept", "ashare.kline.1d"} <= tables
-        assert cq.data.list_symbols("ashare.snapshot") == ["sh.600000", "sz.000001"]
-        assert cq.data.get_row_count("ashare.snapshot") >= 3
+        assert {"ashare.snapshot.living", "ashare.dragon_tiger.eastmoney.living", "ashare.concept.eastmoney.living", "ashare.kline.1d.raw.living"} <= tables
+        assert cq.data.list_symbols("ashare.snapshot.living") == ["sh.600000", "sz.000001"]
+        assert cq.data.get_row_count("ashare.snapshot.living") >= 3
 
-        sdk_df = cq.data.read("ashare.snapshot", symbols=["sz.000001"])
+        sdk_df = cq.data.read("ashare.snapshot.living", symbols=["sz.000001"])
         assert len(sdk_df) == 1
         assert sdk_df["price"][0] == 11.5
 
-        lhb_df = cq.data.read("ashare.dragon_tiger")
+        lhb_df = cq.data.read("ashare.dragon_tiger.eastmoney.living")
         assert lhb_df.schema["day1_change_rate"] == pl.Float64
 
-        concept_df = cq.data.read("ashare.concept")
+        concept_df = cq.data.read("ashare.concept.eastmoney.living")
         assert len(concept_df) == 1
         assert concept_df["board_code"][0] == "BK01"
 
         client = TestClient(rest_app)
         resp_tables = client.get("/api/v1/tables")
         assert resp_tables.status_code == 200
-        assert any(t["table_id"] == "ashare.snapshot" for t in resp_tables.json()["tables"])
+        assert any(t["table_id"] == "ashare.snapshot.living" for t in resp_tables.json()["tables"])
 
-        resp_query = client.get("/api/v1/tables/ashare.snapshot/data", params={"symbols": "sz.000001"})
+        resp_query = client.get("/api/v1/tables/ashare.snapshot.living/data", params={"symbols": "sz.000001"})
         assert resp_query.status_code == 200
         assert len(resp_query.json()["data"]) == 1
 
         cli_res = CliRunner().invoke(cli_app, ["info"])
         assert cli_res.exit_code == 0, cli_res.output
-        assert "ashare.snapshot" in cli_res.output
+        assert "ashare.snapshot.living" in cli_res.output
     finally:
         settings.offline.storage.dir = orig_data_dir
         settings.mounts = orig_mounts

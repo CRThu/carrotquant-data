@@ -419,10 +419,8 @@ async def test_calendar_single_cooldown_with_respect_cooldown_false(tmp_path):
         update_at="08:30",
         retry_interval_seconds=0.05,
         fn=lambda: cal.ensure_ready(save=False, now=now_t, respect_cooldown=False),
-        get_updated_at=lambda: cal._updated_at,
         needs_refresh_fn=lambda dt: cal.needs_refresh(now=dt),
         trading_days_only=False,
-        require_cutoff_when_empty=False,
     )
     await daily.tick_once(now=now_t)
     assert calls == 1

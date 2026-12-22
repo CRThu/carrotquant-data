@@ -254,7 +254,7 @@ def test_living_validators_do_not_mutate_input_dict():
     assert raw_cal["sources"] == ["szse"]
 
     raw_stream = {
-        "table": "ashare.snapshot",
+        "table": "ashare.snapshot.living",
         "calendar": "cn",
         "sources": ["tencent"],
         "flush": {"chunk": "10m", "archive": "15:05"},
@@ -264,7 +264,7 @@ def test_living_validators_do_not_mutate_input_dict():
     assert "name" not in raw_stream
 
     raw_event = {
-        "table": "ashare.xdxr",
+        "table": "ashare.xdxr.eastmoney.living",
         "calendar": "cn",
         "update_at": "09:00",
         "sources": ["qmt"],

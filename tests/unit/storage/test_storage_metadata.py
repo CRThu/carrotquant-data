@@ -158,7 +158,12 @@ def test_unidirectional_layer_imports():
             f"{storage_rel} 不应反向依赖上层: {mods}"
         )
 
-    assert not any("scheduled" in m for m in _imported_modules("living/storage.py"))
+    for living_storage_rel in (
+        "living/storage/__init__.py",
+        "living/storage/stream.py",
+        "living/storage/scheduled.py",
+    ):
+        assert not any("scheduled_runner" in m for m in _imported_modules(living_storage_rel))
     assert not any("living.provider.eastmoney" in m for m in _imported_modules("living/symbols/sources/eastmoney.py"))
     assert hasattr(ScheduledTableRunner, "timezone")
 

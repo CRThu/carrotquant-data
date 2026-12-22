@@ -135,7 +135,7 @@
 
 - **`ashare.tick.raw.qmt`（34 列）**：对齐 `AShareSnapshotFrame` 基础量价与五档深度（`symbol`, `datetime`, `timestamp`, `price`, `open`, `high`, `low`, `close`, `preclose`, `volume`, `amount`, `bid1..5`, `bid_vol1..5`, `ask1..5`, `ask_vol1..5`），额外保留以下 3 个 QMT 专属扩展列；
 - **`aindex.tick.raw.qmt`（13 列）**：对齐 `AIndexSnapshotFrame`（无五档）+ `transaction_num`、`stock_status`（指数实测 `openInt` 全为 `0`，不落盘 `trade_phase`）；
-- **与 Living `ashare.snapshot` 的边界**：Living 实时快照为多源共享通用帧模型，不包含下方 QMT 专属列，以避免专有字段污染通用抽象。
+- **与 Living `ashare.snapshot.living` 的边界**：Living 实时快照为多源共享通用帧模型，不包含下方 QMT 专属列，以避免专有字段污染通用抽象。
 
 | 字段名 | 类型 | 原始字段 | 适用表 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |

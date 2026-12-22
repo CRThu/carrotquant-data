@@ -43,9 +43,7 @@ async def test_daily_runner_trading_day_gate_cross_day_reset_and_exception_isola
         update_at="15:05",
         retry_interval_seconds=60.0,
         fn=_ok_fn,
-        get_updated_at=lambda: updated_at,
         trading_days_only=True,
-        require_cutoff_when_empty=True,
         max_sleep_seconds=30.0,
     )
     assert await runner.tick_once(now=datetime(2026, 11, 27, 15, 5, tzinfo=TZ_SH)) is True
@@ -69,9 +67,8 @@ async def test_daily_runner_trading_day_gate_cross_day_reset_and_exception_isola
         update_at="08:30",
         retry_interval_seconds=60.0,
         fn=_inc_cal,
-        get_updated_at=lambda: None,
+        needs_refresh_fn=lambda _dt: True,
         trading_days_only=False,
-        require_cutoff_when_empty=False,
     )
     assert await cal_runner.tick_once(now=datetime(2026, 11, 28, 9, 0, tzinfo=TZ_SH)) is True
     assert cal_calls == 1
@@ -86,9 +83,8 @@ async def test_daily_runner_trading_day_gate_cross_day_reset_and_exception_isola
         update_at="08:30",
         retry_interval_seconds=0.05,
         fn=_boom,
-        get_updated_at=lambda: None,
+        needs_refresh_fn=lambda _dt: True,
         trading_days_only=False,
-        require_cutoff_when_empty=False,
     )
     assert await err_runner.tick_once(now=datetime(2026, 11, 27, 9, 0, tzinfo=TZ_SH)) is False
     assert err_runner.last_error == "disk full"
@@ -142,10 +138,8 @@ async def test_daily_runner_cross_year_sleep_cap_and_async_loop(tmp_path: Path):
         update_at="08:30",
         retry_interval_seconds=10.0,
         fn=_sync_cal,
-        get_updated_at=lambda: cal_2026._updated_at,
         needs_refresh_fn=lambda dt: cal_2026.needs_refresh(now=dt),
         trading_days_only=False,
-        require_cutoff_when_empty=False,
         max_sleep_seconds=3600.0,
     )
     t_new_year = datetime(2027, 1, 4, 0, 5, 0, tzinfo=TZ_SH)
@@ -171,10 +165,8 @@ async def test_daily_runner_cross_year_sleep_cap_and_async_loop(tmp_path: Path):
         update_at="08:30",
         retry_interval_seconds=0.05,
         fn=_sync_loop,
-        get_updated_at=lambda: cal_loop._updated_at,
         needs_refresh_fn=lambda dt: cal_loop.needs_refresh(now=dt),
         trading_days_only=False,
-        require_cutoff_when_empty=False,
         max_sleep_seconds=0.05,
     )
     stop_event = asyncio.Event()

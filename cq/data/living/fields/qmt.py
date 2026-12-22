@@ -1,4 +1,4 @@
-"""QMT 独立板块成分映射表 (fields: ashare.sector) 采集实现。"""
+"""QMT 独立板块成分映射表 (fields: ashare.sector.qmt.living) 采集实现。"""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from cq.data.living.model import TableFetchResult
 from cq.data.living.provider.qmt import build_qmt_rest_client
 from cq.data.living.table_source import BaseTableSource
 from cq.data.provider.qmt_client import (
+    DEFAULT_QMT_MAX_RETRIES,
     QMT_SECTOR_COLUMNS,
     QMT_SECTOR_SCHEMA,
     AsyncQmtRestClient,
@@ -17,10 +18,10 @@ from cq.data.provider.qmt_client import (
 )
 
 
-@register_field_source("qmt", "ashare.sector", market="ashare", domain="sector")
+@register_field_source("qmt", "ashare.sector.qmt.living", market="ashare", domain="sector")
 class QmtSectorFieldSource(BaseTableSource):
     """
-    QMT 独立板块成分股维度表采集源（与东财 ashare.industry / ashare.concept 物理隔离）。
+    QMT 独立板块成分股维度表采集源（与东财 ashare.industry.eastmoney.living / ashare.concept.eastmoney.living 物理隔离）。
     复用 qmt_client.filter_public_sectors 排除个人/杂项根节点，按单通道串行拉取成分股。
     """
 
@@ -37,6 +38,7 @@ class QmtSectorFieldSource(BaseTableSource):
         self._client, self._owns_client, _, _, _ = build_qmt_rest_client(
             config,
             rest_client=rest_client,
+            max_retries=DEFAULT_QMT_MAX_RETRIES,
         )
 
     async def fetch(self, table: str, trade_date: str) -> TableFetchResult:
@@ -57,7 +59,7 @@ class QmtSectorFieldSource(BaseTableSource):
                         "symbol": sym,
                     }
                 )
-            self.report_progress(idx, total, sector_path, log_label="ashare.sector")
+            self.report_progress(idx, total, sector_path, log_label="ashare.sector.qmt.living")
 
         return TableFetchResult(
             columns=list(QMT_SECTOR_COLUMNS),
