@@ -63,6 +63,18 @@
 2. **核心双时间轴 (`timestamp`, `datetime`)**：
    - `timestamp` (`pl.Int64`)：UTC 毫秒时间戳，物理时序主键与排序列（所有 Hive `year=/month=/day=` 分区目录亦统一按 UTC 0 划分）。
    - `datetime` (`pl.String`)：带本地时区偏移的 ISO 8601 标准时间字符串（如 `2024-01-03T15:00:00.000+08:00`），偏移由表级 `metadata.json["timezone"]` 决定并在 DST 切换日自动随日期调整（如 `-05:00` / `-04:00`）。
+   - **全表入库时间锚点速查（SSOT）**：
+
+     | 表类别 | 市场时区 (`timezone`) | 本地挂钟锚点 | 对应 UTC (`Z`) | 说明 |
+     | :--- | :--- | :--- | :--- | :--- |
+     | A 股日线 (`ashare`/`aindex`/`aetf` `.kline.1d.*`，含 `.living`) | `Asia/Shanghai` | `15:00:00.000+08:00` | `07:00:00Z` | 覆盖 Baostock / TDX / QMT / StockDB 收盘 |
+     | A 股复权 / 除权事件 (`adj_factor` / `xdxr`，含 `.living`) | `Asia/Shanghai` | `15:00:00.000+08:00` | `07:00:00Z` | 复权引擎按本地自然日生效，QMT 离线与 Living 共享 `compute_qmt_divid_rows` |
+     | 分钟线 / Tick (`1m` / `5m` / `tick` / `snapshot.living`) | `Asia/Shanghai` | 真实 Bar / 快照时刻 | 对应 UTC | 原样转 UTC，不做日线偏移 |
+     | 龙虎榜 / 机构交易 (`dragon_tiger` / `inst_trade`，含 `.living`) | `Asia/Shanghai` | `18:00:00.000+08:00` | `10:00:00Z` | 盘后保守发布时刻；日线 `open` 配 `align_by="day"`，分钟线配 `align_by="asof"` |
+     | 美股指数日线 (`usindex.kline.1d.raw.yahoo`) | `America/New_York` | `17:00:00.000` (EDT/EST) | EDT `21:00:00Z` / EST `22:00:00Z` | 统一保守覆盖股指 `16:00`、`VIX` `16:15`、`DXY` `17:00` ET，零人为 `NaN` |
+     | 美国利率 (`usrate.1d.fred`) | `America/New_York` | `00:00:00.000` (EDT/EST) | EDT `04:00:00Z` / EST `05:00:00Z` | **观测归属日（非真实发布时间）**，须按序列自行推断滞后（见 10 节） |
+     | 静态维表 (`*.basic.*` / `concept` / `industry` / `sector`) | 视表而定 | 无时间轴 | 无 | 截面/映射表，不含 `timestamp` |
+
 3. **价格与量能物理量纲规范**：价格保留 2~4 位小数，金额统一以人民币“元”为单位，成交量统一以“股”为单位。
 
 ---
@@ -213,7 +225,7 @@
 | `day2_change_rate` | `pl.Float64` | 上榜后 2 日后验涨跌幅 (%) |
 | `day5_change_rate` | `pl.Float64` | 上榜后 5 日后验涨跌幅 (%) |
 | `day10_change_rate` | `pl.Float64` | 上榜后 10 日后验涨跌幅 (%) |
-| `datetime` / `timestamp` | - | 标准时间轴 |
+| `datetime` / `timestamp` | - | 标准时间轴（盘后保守对齐至当日 `18:00:00.000+08:00`；日线 `open` 撮合请配 `align_by="day"`，分钟线请配 `align_by="asof"`） |
 
 ---
 
@@ -235,7 +247,7 @@
 | `turnover_rate` | `pl.Float64` | 当日换手率 (%) |
 | `float_market_cap` | `pl.Float64` | 当日流通市值 (元) |
 | `explanation` | `pl.String` | 上榜原因说明 |
-| `datetime` / `timestamp` | - | 标准时间轴 |
+| `datetime` / `timestamp` | - | 标准时间轴（盘后保守对齐至当日 `18:00:00.000+08:00`；日线 `open` 撮合请配 `align_by="day"`，分钟线请配 `align_by="asof"`） |
 
 ---
 
@@ -319,7 +331,17 @@
 
 ## 10. 美股核心指数与美国利率数据表 (`usindex.*` / `usrate.*`)
 
-全部表统一绑定市场时区 `timezone="America/New_York"`，日线时间轴直接锚定美东当日 `00:00:00`（不叠加人为收盘偏移，`DataCleaner` 自动处理 EST `-05:00` 与 EDT `-04:00` 夏令时切换）。
+全部表统一绑定市场时区 `timezone="America/New_York"`（`DataCleaner` 自动处理 EST `-05:00` 与 EDT `-04:00` 夏令时切换），但两张时序表时间锚点语义不同：
+
+- **`usindex.kline.1d.raw.yahoo`**：统一锚定美东当日 **`17:00:00`**（EST `22:00Z` / EDT `21:00Z`，北京次日 `06:00` / `05:00 CST`），保守覆盖股指（`16:00 ET`）、`VIX`（`16:15 ET`）与 `DXY`（`17:00 ET`）常规收口，并保持单表每日 1 行时间戳零人为 `NaN`；跨市场 `asof` 对齐 A 股时无需再传 `offset`。
+- **`usrate.1d.fred`**：`timestamp` 为**观测归属日美东 `00:00:00`（非真实发布时间）**，消费端必须自行按序列推断滞后，且需按同日历分组提取避免 `matrix()` 混装产生大量 `NaN`：
+
+| 序列组 | 日历 | 真实发布时刻（需调用方自行滞后） |
+| :--- | :--- | :--- |
+| `US*` / `TIPS*`（H.15） | 工作日 | 下一工作日 `16:15 ET`（单日历 `shift(1)` + `16.25h~17h`） |
+| `SOFR` | 工作日 | 下一工作日 `08:00 ET` |
+| `DFF`（EFFR） | 7 天自然日（含周末延续值） | 下一工作日 `08:00 ET`（**勿直接 `shift(1)`**） |
+| `DFEDTARU` / `DFEDTARL` / `DFEDTAR` | 7 天自然日 | FOMC 决议日 `14:00 ET` |
 
 ### 10.1 美股核心指数日线 (`usindex.kline.1d.raw.yahoo`) 与清单 (`usindex.basic.yahoo`)
 
@@ -417,5 +439,5 @@
 }
 ```
 
-- `timezone` 为表级市场挂钟时区（IANA 格式，如 `"Asia/Shanghai"`、`"America/New_York"`、`"UTC"`）。读取、日期范围裁剪（`start_date`/`end_date`）与日频复权对齐均以该字段为准（动态复权要求 K 线表与因子表 `timezone` 严格一致，新建未注册表未指定时默认写入 `"UTC"`）；若 `metadata.json` 缺失 `timezone` 且调用方未显式传入 `tz`，读取与刷新将显式报错（零隐式回退）。
+- `timezone` 为表级市场挂钟时区（IANA 格式，如 `"Asia/Shanghai"`、`"America/New_York"`、`"UTC"`）。读取、日期范围裁剪（`start_date`/`end_date`）与日频复权对齐均以该字段为准（动态复权要求 K 线表与因子表 `timezone` 严格一致；新建未注册的 `timeseries` / `events` 表必须显式指定 `timezone`/`tz`，仅 `fields` 静态表默认 `"UTC"`）；若 `metadata.json` 缺失 `timezone` 且调用方未显式传入 `tz`，读取与刷新将显式报错（零隐式回退）。
 - `attrs` 由 `@register_table(..., market=..., domain=..., freq=..., adj=...)` 或 `DataWriter.write(..., attrs=...)` 透传落盘，用于脱离 `table_id` 字符串硬编码进行数据集识别，可通过 `MetadataReader.get_attrs()` 与 `MetadataReader.find_tables(**attrs)` 检索。

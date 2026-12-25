@@ -524,7 +524,7 @@ def test_timeseries_iter_matrix_by_symbols_and_dates(tmp_path, monkeypatch):
         )
     )
     assert [list(b.dates) for b in step_gt_batches] == [[t0], [t2]]
-    assert step_gt_batches[0].symbols == ["sh.600000", "sz.000001"]
+    assert step_gt_batches[0].symbols == ["sz.000001", "sh.600000"]
 
 
 def test_review_defect_fixes_and_hive_pruning(tmp_path, monkeypatch):

@@ -18,6 +18,7 @@ from cq.data.service.metadata_manager import MetadataManager
 from cq.data.service.metadata_reader import resolve_table_category
 from cq.data.storage.metadata import (
     detect_mounted_table_format,
+    has_data_files,
     load_metadata,
     parse_polars_schema,
     resolve_parquet_scan_source,
@@ -34,6 +35,23 @@ from cq.data.utils.time_utils import (
     parse_date_to_ts,
     ts_to_iso,
 )
+
+
+def validate_matrix_fill_value(dtype: Any, fill_value: float) -> None:
+    """整数矩阵禁止使用非有限 fill_value（NaN/Inf）。"""
+    if np.issubdtype(np.dtype(dtype), np.integer) and not np.isfinite(float(fill_value)):
+        raise ValueError(
+            f"Integer dtype {dtype!r} requires a finite fill_value, got {fill_value!r}."
+        )
+
+
+def _normalize_matrix_symbols(symbols: Optional[Union[str, Sequence[str]]]) -> List[str]:
+    """将显式 symbols 归一化为保序去重列表（None 返回空列表）。"""
+    if isinstance(symbols, str):
+        return [symbols]
+    if isinstance(symbols, (list, tuple)):
+        return list(dict.fromkeys(symbols))
+    return []
 
 
 def ts_to_local_date_expr(
@@ -252,9 +270,17 @@ class DataReader:
         if "symbol" in field_list:
             raise ValueError("MatrixData only supports numeric fields; 'symbol' is a string index axis.")
 
+        validate_matrix_fill_value(dtype, fill_value)
+        if symbols is not None and not isinstance(symbols, (str, list, tuple)):
+            raise TypeError(
+                f"symbols must be str, list, tuple, or None, got {type(symbols).__name__}."
+            )
+
+        explicit_syms = _normalize_matrix_symbols(symbols)
+        preserve_sym_order = isinstance(symbols, (list, tuple))
         req_cols = list(dict.fromkeys(["symbol", "timestamp", *field_list]))
         target_dates = _validate_strictly_increasing_dates(dates) if dates is not None else None
-        if isinstance(symbols, list) and len(symbols) == 0:
+        if preserve_sym_order and len(explicit_syms) == 0:
             empty_dates = target_dates if target_dates is not None else np.empty(0, dtype=np.int64)
             empty_arrays = {
                 f: np.empty((len(empty_dates), 0), dtype=dtype, order=order) for f in field_list
@@ -273,9 +299,8 @@ class DataReader:
         )
         if target_dates is not None:
             if len(target_dates) == 0:
-                empty_syms = [symbols] if isinstance(symbols, str) else (sorted(dict.fromkeys(symbols)) if isinstance(symbols, list) else [])
-                empty_arrays = {f: np.empty((0, len(empty_syms)), dtype=dtype, order=order) for f in field_list}
-                return MatrixData(dates=np.empty(0, dtype=np.int64), symbols=empty_syms, arrays=empty_arrays)
+                empty_arrays = {f: np.empty((0, len(explicit_syms)), dtype=dtype, order=order) for f in field_list}
+                return MatrixData(dates=np.empty(0, dtype=np.int64), symbols=explicit_syms, arrays=empty_arrays)
             lf = lf.filter(
                 (pl.col("timestamp") >= int(target_dates[0]))
                 & (pl.col("timestamp") <= int(target_dates[-1]))
@@ -284,22 +309,16 @@ class DataReader:
         df = lf.collect()
 
         if df.is_empty():
-            if isinstance(symbols, str):
-                empty_syms = [symbols]
-            elif isinstance(symbols, list):
-                empty_syms = sorted(dict.fromkeys(symbols))
-            else:
-                empty_syms = []
             empty_dates = target_dates if target_dates is not None else np.empty(0, dtype=np.int64)
             empty_arrays = {
                 f: (
-                    np.full((len(empty_dates), len(empty_syms)), fill_value, dtype=dtype, order=order)
-                    if len(empty_dates) > 0 and len(empty_syms) > 0
-                    else np.empty((len(empty_dates), len(empty_syms)), dtype=dtype, order=order)
+                    np.full((len(empty_dates), len(explicit_syms)), fill_value, dtype=dtype, order=order)
+                    if len(empty_dates) > 0 and len(explicit_syms) > 0
+                    else np.empty((len(empty_dates), len(explicit_syms)), dtype=dtype, order=order)
                 )
                 for f in field_list
             }
-            return MatrixData(dates=empty_dates, symbols=empty_syms, arrays=empty_arrays)
+            return MatrixData(dates=empty_dates, symbols=explicit_syms, arrays=empty_arrays)
 
         missing_fields = [f for f in field_list if f not in df.columns]
         if missing_fields:
@@ -309,23 +328,27 @@ class DataReader:
         sym_raw = df.drop_in_place("symbol").to_numpy()
 
         resolved_dates = target_dates if target_dates is not None else np.unique(ts_raw).astype(np.int64, copy=False)
-        if isinstance(symbols, str):
-            symbols_out = [symbols]
-        elif isinstance(symbols, list):
-            symbols_out = sorted(dict.fromkeys(symbols))
-        else:
-            symbols_out = np.unique(sym_raw).tolist()
+        symbols_out = explicit_syms if symbols is not None else np.unique(sym_raw).tolist()
 
         row_idx = np.searchsorted(resolved_dates, ts_raw)
         sym_arr = np.asarray(symbols_out)
-        col_idx = np.searchsorted(sym_arr, sym_raw)
+        if preserve_sym_order and len(symbols_out) > 1:
+            # 显式 symbols 列表保序去重：先经 argsort 映射二分查表，再还原至调用方原始列序
+            sym_order = np.argsort(sym_arr)
+            sym_sorted = sym_arr[sym_order]
+            pos = np.searchsorted(sym_sorted, sym_raw)
+            clamped = np.minimum(pos, len(sym_sorted) - 1)
+            in_col = (pos < len(sym_sorted)) & (sym_sorted[clamped] == sym_raw)
+            col_idx = sym_order[clamped]
+        else:
+            col_idx = np.searchsorted(sym_arr, sym_raw)
+            in_col = (col_idx < len(symbols_out)) & (
+                sym_arr[np.minimum(col_idx, max(len(symbols_out) - 1, 0))] == sym_raw
+            )
 
         # 仅保留同时落在目标 dates 与 symbols_out 内的行
         in_row = (row_idx < len(resolved_dates)) & (
             resolved_dates[np.minimum(row_idx, max(len(resolved_dates) - 1, 0))] == ts_raw
-        )
-        in_col = (col_idx < len(symbols_out)) & (
-            sym_arr[np.minimum(col_idx, max(len(symbols_out) - 1, 0))] == sym_raw
         )
         in_bounds = in_row & in_col
         if not np.all(in_bounds):
@@ -640,10 +663,12 @@ class DataReader:
 
         if isinstance(source, list) and not source:
             return pl.LazyFrame(schema=polars_schema) if polars_schema else pl.LazyFrame()
+        if isinstance(source, str) and "*" in source and not has_data_files(table_dir, "parquet"):
+            return pl.LazyFrame(schema=polars_schema) if polars_schema else pl.LazyFrame()
 
         try:
             return pl.scan_parquet(source, schema=polars_schema)
-        except (FileNotFoundError, OSError, pl.exceptions.PolarsError):
+        except FileNotFoundError:
             return None
 
     def _build_csv_lazy(
@@ -750,12 +775,16 @@ class DataReader:
         tz: Optional[str] = None,
     ) -> pl.LazyFrame:
         """底层统一惰性扫描与切片核心实现：Parquet 与 CSV 共用同一后置过滤、排序与投影契约。"""
-        if isinstance(symbols, str):
-            symbol_list = [symbols]
-        elif isinstance(symbols, list):
-            symbol_list = symbols
-        else:
+        if symbols is None:
             symbol_list = None
+        elif isinstance(symbols, str):
+            symbol_list = [symbols]
+        elif isinstance(symbols, (list, tuple)):
+            symbol_list = list(symbols)
+        else:
+            raise TypeError(
+                f"symbols must be str, list, tuple, or None, got {type(symbols).__name__}."
+            )
 
         fmt = self._determine_format(table_id, format)
         root_dir = self._resolve_root(table_id, fmt)
@@ -792,7 +821,7 @@ class DataReader:
 
         try:
             schema_names = set(q.collect_schema().names())
-        except (FileNotFoundError, OSError, pl.exceptions.PolarsError):
+        except FileNotFoundError:
             return pl.LazyFrame()
 
         if not schema_names:

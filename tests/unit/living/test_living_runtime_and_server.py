@@ -1062,7 +1062,7 @@ async def test_runtime_health_prepare_order_force_stop_and_push_config(tmp_path)
         calendars={"cn_stock": CalendarConfig(sources=[SourceItemConfig(name="szse")], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(cal_file), update_at=None)},
         limiters={"em_custom": LimiterConfig(concurrency=1, min_interval=0.0, rpm=7)},
         streams=[StreamConfig(flush=FlushConfig(archive="15:05"), table="aindex.snapshot.living", calendar="cn_stock", sources=[ProviderConfig(name="sina")])],
-        events=[EventConfig(update_at="17:30", table="ashare.dragon_tiger.eastmoney.living", calendar="cn_stock", sources=[SourceItemConfig(name="eastmoney")])],
+        events=[EventConfig(update_at="18:00", table="ashare.dragon_tiger.eastmoney.living", calendar="cn_stock", sources=[SourceItemConfig(name="eastmoney")])],
         fields=[FieldConfig(update_at="15:30", table="ashare.concept.eastmoney.living", calendar="cn_stock", sources=[SourceItemConfig(name="eastmoney", limiter="em_custom")])],
         timeseries=[TimeseriesConfig(update_at="15:05", table="ashare.kline.1d.raw.living", calendar="cn_stock", sources=[SourceItemConfig(name="sina")])],
     )
@@ -1178,7 +1178,7 @@ async def test_runtime_health_prepare_order_force_stop_and_push_config(tmp_path)
     cal = rt.context.calendars["cn_stock"]
     ctx = LivingContext(cfg)
     ev_runner = ScheduledTableRunner(
-        EventConfig(calendar="cn_stock", table="ashare.dragon_tiger.eastmoney.living", update_at="17:30", sources=[SourceItemConfig(name="eastmoney")]),
+        EventConfig(calendar="cn_stock", table="ashare.dragon_tiger.eastmoney.living", update_at="18:00", sources=[SourceItemConfig(name="eastmoney")]),
         kind="events",
         calendar=cal,
         context=ctx,
@@ -1197,7 +1197,7 @@ async def test_runtime_health_prepare_order_force_stop_and_push_config(tmp_path)
         source="eastmoney",
         trade_date="2026-11-26",
     )
-    ev_runner._updated_at = "2026-11-26T17:35:00+08:00"
+    ev_runner._updated_at = "2026-11-26T18:05:00+08:00"
     assert await ev_runner.poll_once(now=datetime(2026, 11, 27, 9, 0, tzinfo=tz_sh)) is False
     assert ev_runner._pending_save is None
     assert fetch_count == 0

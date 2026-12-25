@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock, patch
@@ -163,6 +163,7 @@ async def test_event_and_field_registries_reuse_primitives():
 
     lhb_src = EventSourceRegistry.create(SourceItemConfig(name="eastmoney"), table="ashare.dragon_tiger.eastmoney.living")
     assert isinstance(lhb_src, EastMoneyDragonTigerSource)
+    assert lhb_src.close_shift_hours == 18
     mock_dc_resp = {
         "count": 1,
         "data": [
@@ -182,6 +183,16 @@ async def test_event_and_field_registries_reuse_primitives():
     assert len(res.rows) == 1
     assert res.rows[0]["symbol"] == "sz.000001"
     assert res.rows[0]["close_price"] == 11.2
+    assert res.rows[0]["datetime"] == "2026-11-26T18:00:00.000+08:00"
+    assert res.rows[0]["timestamp"] == int(datetime(2026, 11, 26, 10, 0, tzinfo=timezone.utc).timestamp() * 1000)
+
+    inst_src = EventSourceRegistry.create(SourceItemConfig(name="eastmoney"), table="ashare.inst_trade.eastmoney.living")
+    assert isinstance(inst_src, EastMoneyInstTradeSource)
+    assert inst_src.close_shift_hours == 18
+    with patch("cq.data.provider.em_primitives.em_datacenter", return_value=mock_dc_resp):
+        inst_res = await inst_src.fetch("ashare.inst_trade.eastmoney.living", "2026-11-26")
+    assert inst_res.rows[0]["datetime"] == "2026-11-26T18:00:00.000+08:00"
+    assert inst_res.rows[0]["timestamp"] == int(datetime(2026, 11, 26, 10, 0, tzinfo=timezone.utc).timestamp() * 1000)
 
     concept_src = FieldSourceRegistry.create(SourceItemConfig(name="eastmoney"), table="ashare.concept.eastmoney.living")
     assert isinstance(concept_src, EastMoneyConceptSource)
@@ -233,7 +244,7 @@ async def test_scheduled_runner_event_invalidates_across_day_and_no_fast_fail(tm
     cfg = EventConfig(
         calendar="cn_stock",
         table="ashare.dragon_tiger.eastmoney.living",
-        update_at="17:30",
+        update_at="18:00",
         retry_interval="0s",
         sources=[SourceItemConfig(name="stub_em", priority=1)],
     )
@@ -245,7 +256,7 @@ async def test_scheduled_runner_event_invalidates_across_day_and_no_fast_fail(tm
         on_status=on_status,
     )
 
-    now_26_evening = datetime(2026, 11, 26, 17, 35, tzinfo=TZ_SH)
+    now_26_evening = datetime(2026, 11, 26, 18, 5, tzinfo=TZ_SH)
     assert runner.load_watermark(now=now_26_evening) is False
 
     assert await runner.poll_once(now=now_26_evening) is False
@@ -442,7 +453,7 @@ def test_living_config_rejects_duplicate_table_across_sections():
     with pytest.raises(ValueError, match="重复的数据表定义"):
         LivingConfig(
             calendars={"cn_stock": CalendarConfig(update_at=None, sources=[], sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai")},
-            events=[EventConfig(calendar="cn_stock", update_at="17:30", table="ashare.dragon_tiger.eastmoney.living", sources=[SourceItemConfig(name="eastmoney")])],
+            events=[EventConfig(calendar="cn_stock", update_at="18:00", table="ashare.dragon_tiger.eastmoney.living", sources=[SourceItemConfig(name="eastmoney")])],
             fields=[FieldConfig(calendar="cn_stock", update_at="15:30", table="ashare.dragon_tiger.eastmoney.living", sources=[SourceItemConfig(name="eastmoney")])],
         )
 
@@ -478,7 +489,7 @@ async def test_event_invalidates_clears_last_error_and_stop_signal_aborts(tmp_pa
     cfg = EventConfig(
         calendar="cn_stock",
         table="ashare.dragon_tiger.eastmoney.living",
-        update_at="17:30",
+        update_at="18:00",
         retry_interval="0s",
         sources=[SourceItemConfig(name="stub_em", priority=1)],
     )
@@ -488,7 +499,7 @@ async def test_event_invalidates_clears_last_error_and_stop_signal_aborts(tmp_pa
         calendar=cal,
         source_factory=lambda _, __, **kw: stub_src,
     )
-    assert await runner.poll_once(now=datetime(2026, 11, 26, 17, 35, tzinfo=TZ_SH)) is True
+    assert await runner.poll_once(now=datetime(2026, 11, 26, 18, 5, tzinfo=TZ_SH)) is True
     runner._last_error = "transient error"
 
     # 切日时 last_error 应同步清空
@@ -558,7 +569,7 @@ async def test_scheduled_runner_fallback_cooldown_nontrading_and_interrupted(tmp
     cfg = EventConfig(
         calendar="cn_stock",
         table="ashare.dragon_tiger.eastmoney.living",
-        update_at="17:30",
+        update_at="18:00",
         retry_interval="60s",
         sources=[
             SourceItemConfig(name="src_a", priority=2),
@@ -591,7 +602,7 @@ async def test_scheduled_runner_fallback_cooldown_nontrading_and_interrupted(tmp
     assert len(src_b.calls) == 0 and len(src_a.calls) == 0
 
     # 2) 多源按 priority 排序：priority=1 的 src_b 返回空时，应继续回退到 src_a 并成功
-    now_ok = datetime(2026, 11, 26, 17, 35, tzinfo=TZ_SH)
+    now_ok = datetime(2026, 11, 26, 18, 5, tzinfo=TZ_SH)
     assert await runner.poll_once(now=now_ok) is True
     assert len(src_b.calls) == 1 and len(src_a.calls) == 1
     assert runner.get_status()["active_source"] == "src_a"
@@ -599,7 +610,7 @@ async def test_scheduled_runner_fallback_cooldown_nontrading_and_interrupted(tmp
     # 3) retry_interval="60s" 冷却窗口：首次抛错后，窗口内再次 tick_once 不重复请求
     src_fail = _StubTableSource([RuntimeError("err1"), RuntimeError("err2")])
     runner2 = ScheduledTableRunner(
-        EventConfig(calendar="cn_stock", table="ashare.inst_trade.eastmoney.living", update_at="17:30", retry_interval="60s", sources=[SourceItemConfig(name="s")]),
+        EventConfig(calendar="cn_stock", table="ashare.inst_trade.eastmoney.living", update_at="18:00", retry_interval="60s", sources=[SourceItemConfig(name="s")]),
         kind="events",
         calendar=cal,
         source_factory=lambda _, __, **kw: src_fail,
@@ -607,7 +618,7 @@ async def test_scheduled_runner_fallback_cooldown_nontrading_and_interrupted(tmp
     daily2 = DailyRunner(
         name="events-retry-test",
         calendar=cal,
-        update_at="17:30",
+        update_at="18:00",
         retry_interval_seconds=60.0,
         fn=lambda: runner2.poll_once(now=now_ok),
         needs_refresh_fn=lambda dt: runner2.needs_refresh(now=dt),
@@ -631,7 +642,7 @@ async def test_scheduled_runner_fallback_cooldown_nontrading_and_interrupted(tmp
     # 5) 空 sources 在 open() 时显式抛错
     with pytest.raises(ValueError, match="未配置任何数据源"):
         ScheduledTableRunner(
-            EventConfig(calendar="cn_stock", update_at="17:30", table="ashare.empty_test", sources=[]),
+            EventConfig(calendar="cn_stock", update_at="18:00", table="ashare.empty_test", sources=[]),
             kind="events",
             calendar=cal,
             source_factory=lambda _, __, **kw: src_int,
@@ -647,29 +658,29 @@ async def test_event_waits_for_update_at_when_empty_while_field_fetches_immediat
         [TableFetchResult(columns=["symbol"], rows=[{"symbol": "sh.600519"}], source="s", trade_date="2026-11-27")]
     )
     event_runner = ScheduledTableRunner(
-        EventConfig(calendar="cn_stock", table="ashare.dragon_tiger.eastmoney.living", update_at="17:30", retry_interval="0s", sources=[SourceItemConfig(name="s")]),
+        EventConfig(calendar="cn_stock", table="ashare.dragon_tiger.eastmoney.living", update_at="18:00", retry_interval="0s", sources=[SourceItemConfig(name="s")]),
         kind="events",
         calendar=cal,
         source_factory=lambda _, __, **kw: event_src,
     )
     t_before = datetime(2026, 11, 27, 13, 55, tzinfo=TZ_SH)
-    t_after = datetime(2026, 11, 27, 17, 30, tzinfo=TZ_SH)
+    t_after = datetime(2026, 11, 27, 18, 0, tzinfo=TZ_SH)
     current_t = t_before
     event_daily = DailyRunner(
         name="events-cutoff-test",
         calendar=cal,
-        update_at="17:30",
+        update_at="18:00",
         retry_interval_seconds=0.05,
         fn=lambda: event_runner.poll_once(now=current_t),
         needs_refresh_fn=lambda dt: event_runner.needs_refresh(now=dt),
         trading_days_only=True,
     )
 
-    # 盘中 13:55 尚未到 17:30，event 无缓存也不应提前发起请求
+    # 盘中 13:55 尚未到 18:00，event 无缓存也不应提前发起请求
     assert await event_daily.tick_once(now=t_before) is False
     assert len(event_src.calls) == 0
 
-    # 到达 17:30 后正常拉取
+    # 到达 18:00 后正常拉取
     current_t = t_after
     assert await event_daily.tick_once(now=t_after) is True
     assert len(event_src.calls) == 1
@@ -679,7 +690,7 @@ async def test_event_waits_for_update_at_when_empty_while_field_fetches_immediat
         [TableFetchResult(columns=["symbol"], rows=[{"symbol": "sh.600519"}], source="s", trade_date="2026-11-27")]
     )
     field_runner = ScheduledTableRunner(
-        FieldConfig(calendar="cn_stock", table="ashare.concept.eastmoney.living", update_at="17:30", retry_interval="0s", sources=[SourceItemConfig(name="s")]),
+        FieldConfig(calendar="cn_stock", table="ashare.concept.eastmoney.living", update_at="18:00", retry_interval="0s", sources=[SourceItemConfig(name="s")]),
         kind="fields",
         calendar=cal,
         source_factory=lambda _, __, **kw: field_src,
@@ -688,7 +699,7 @@ async def test_event_waits_for_update_at_when_empty_while_field_fetches_immediat
     field_daily = DailyRunner(
         name="fields-cutoff-test",
         calendar=cal,
-        update_at="17:30",
+        update_at="18:00",
         retry_interval_seconds=0.05,
         fn=lambda: field_runner.poll_once(now=field_t),
         needs_refresh_fn=lambda dt: field_runner.needs_refresh(now=dt),
@@ -766,7 +777,7 @@ def test_runtime_stream_filter_and_missing_calendar_validation(tmp_path: Path):
     cal_file.write_text('{"trading_days": ["2026-11-26"]}', encoding="utf-8")
     cfg = LivingConfig(
         calendars={"cn_stock": CalendarConfig(sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(cal_file), update_at=None, sources=[SourceItemConfig(name="szse")])},
-        events=[EventConfig(calendar="cn_stock", update_at="17:30", table="ashare.dragon_tiger.eastmoney.living", sources=[SourceItemConfig(name="eastmoney")])],
+        events=[EventConfig(calendar="cn_stock", update_at="18:00", table="ashare.dragon_tiger.eastmoney.living", sources=[SourceItemConfig(name="eastmoney")])],
         fields=[FieldConfig(calendar="cn_stock", update_at="15:30", table="ashare.concept.eastmoney.living", sources=[SourceItemConfig(name="eastmoney")])],
     )
     rt = LivingRuntime(cfg, stream_filter="ashare.dragon_tiger.eastmoney.living")
@@ -775,7 +786,7 @@ def test_runtime_stream_filter_and_missing_calendar_validation(tmp_path: Path):
     with pytest.raises(ValueError, match="未定义的 calendar"):
         LivingConfig(
             calendars={"cn_stock": CalendarConfig(sessions=["09:30-11:30", "13:00-15:00"], timezone="Asia/Shanghai", file=str(cal_file), update_at=None, sources=[SourceItemConfig(name="szse")])},
-            events=[EventConfig(update_at="17:30", table="ashare.dragon_tiger.eastmoney.living", calendar="missing_cal", sources=[SourceItemConfig(name="eastmoney")])],
+            events=[EventConfig(update_at="18:00", table="ashare.dragon_tiger.eastmoney.living", calendar="missing_cal", sources=[SourceItemConfig(name="eastmoney")])],
         )
 
 
@@ -1035,7 +1046,7 @@ async def test_runtime_has_no_startup_fn_and_does_not_cache_scheduled_tables(tmp
             EventConfig(
                 calendar="cn_stock",
                 table="ashare.dragon_tiger.eastmoney.living",
-                update_at="17:30",
+                update_at="18:00",
                 sources=[SourceItemConfig(name="eastmoney", priority=1)],
             )
         ],

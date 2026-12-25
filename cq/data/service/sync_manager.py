@@ -126,10 +126,10 @@ class SyncManager:
                 provider = self.provider_mgr.get_provider(table_id, **(provider_kwargs or {}))
             category = provider.get_table_category(table_id)
         except ValueError as exc:
-            logger.warning(f"[Sync] 表 '{table_id}' 跳过同步更新（{exc}）")
+            logger.error(f"[Sync] 表 '{table_id}' 同步失败（{exc}）")
             sync_tracker.start_task(table_id, message=f"正在准备同步 {table_id}...")
-            sync_tracker.finish_task(table_id, success=True, message=f"已跳过更新: {exc}")
-            return
+            sync_tracker.finish_task(table_id, success=False, message=f"同步失败: {exc}", error_msg=str(exc))
+            raise
 
         storages = {}
         table_lock = TableWriteLock(self.data_dir, table_id, blocking=False)

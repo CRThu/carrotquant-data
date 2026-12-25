@@ -133,7 +133,10 @@ for batch_mat in cq.data.timeseries.iter_matrix(
     pass
 ```
 
-> **约束**：对无复权因子的市场（如 `aindex`）显式传入 `adj="adj"` 时会直接抛出 `ValueError`，拒绝静默降级为 `raw`。
+> **约束**：
+> - 对无复权因子的市场（如 `aindex`）显式传入 `adj="adj"` 时会直接抛出 `ValueError`，拒绝静默降级为 `raw`。
+> - `matrix()` / `iter_matrix()` 显式传入 `symbols` 列表时按输入顺序**保序去重**，未传（`None`）时按字典序返回；下游仍建议按 `mat.symbols` 寻址避免列错位。
+> - 若单表混装不同交易日历的序列（如 `usrate.1d.fred` 的 7 天自然日政策利率与工作日美债曲线），`matrix()` 取时间戳并集会产生大量 `NaN`（不做隐式 `ffill`），请按同日历分组提取。
 >
 > **大规模数据防 OOM 提示**：全市场全历史（尤其是高频长表）直接全量 `read()` 或 `matrix()` 可能超出物理内存导致 **OOM**。大规模计算建议：
 > 1. 优先使用 `scan(..., sort=False, columns=[...])` 配合 Polars 流式聚合，跳过跨分区全局排序并仅读取必要列；
@@ -227,7 +230,8 @@ df = cq.data.read(
    - 按物理 `table_id` 返回未物化的 `pl.LazyFrame`，可继续拼接 `.filter()` / `.with_columns()` 后流式 `.collect()`，实现零冗余内存占用的谓词下推；若无需严格 `(symbol, timestamp)` 有序，传 `sort=False` 可跳过全局排序。
 2. **`cq.data.DataAdjuster` 与 `cq.data.AdjustmentFactors`**
    - `DataAdjuster.adjust(df_kline, df_factor, price_columns=...)`：对 Polars DataFrame 执行后复权折算。
-   - `DataAdjuster.load_factors(dates, symbols, factor_table_id, field="back_adj_factor", dtype=np.float64, order="C", format="auto")`：加载并压缩为日频 `AdjustmentFactors`（自动清洗 `<=0` 异常因子并保底 `1.0`；因子表缺失或为 0 行时显式抛出 `FileNotFoundError` / `ValueError`）。
+   - **校验口径差异**：`timeseries.read(adj="adj")` 与 `timeseries.scan(adj="adj")` 经 `adjust_lazy()` 惰性透传（不额外全表预扫描，异常 `null`/`NaN`/非正因子会直接体现为计算结果）；`timeseries.matrix(adj="adj")` 与 `DataAdjuster.load_factors()` / `adjust()` 则在折算前 Fail-Fast 抛出 `ValueError`。
+   - `DataAdjuster.load_factors(dates, symbols, factor_table_id, field="back_adj_factor", dtype=np.float64, order="C", format="auto")`：加载并压缩为日频 `AdjustmentFactors`（遇到 `null`/`NaN`/`Inf`/`<=0` 异常因子、因子表缺失或为 0 行时显式抛出 `FileNotFoundError` / `ValueError`，严禁静默洗白为 `1.0`）。
    - `factors.apply(matrix, price_fields=("open", "high", "low", "close"), inplace=False)`：将日频因子高效广播应用于 `1d`/`5m`/`1m` `MatrixData`。
 
 ```python

@@ -21,6 +21,9 @@ from cq.data.provider.em_utils import em_datacenter, em_push2
 # 常量与字段契约
 # ---------------------------------------------------------------------------
 
+# 龙虎榜 / 机构买卖盘后保守发布小时偏移（18:00 CST）
+EM_POST_CLOSE_SHIFT_HOURS = 18
+
 # push2 板块列表与成分股字段契约
 # 板块 fs 参数: m:90 t:3 f:!50 = 概念板块; m:90 t:2 f:!50 = 行业板块
 BOARD_FIELDS = "f12,f14"  # f12=板块代码, f14=板块名称

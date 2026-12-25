@@ -127,7 +127,7 @@ def slice_and_paginate_df(
                 df = df.filter(pl.col(col).is_in(typed_vals))
 
     if order is not None:
-        sort_col = next((c for c in ["timestamp", "datetime", "date"] if c in df.columns), None)
+        sort_col = "timestamp" if "timestamp" in df.columns else None
         order_norm = order.strip().lower()
         if sort_col and order_norm == "desc":
             df = df.sort(sort_col, descending=True)

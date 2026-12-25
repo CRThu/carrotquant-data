@@ -22,6 +22,7 @@ from cq.data.storage.resolver import (
     detect_table_format,
     detect_table_layout,
     is_hidden_or_temp,
+    has_data_files,
     resolve_data_files,
     resolve_parquet_scan_source,
     resolve_scan_source,
@@ -157,18 +158,20 @@ def load_metadata(
     *,
     format_suffix: Optional[bool] = None,
 ) -> Dict[str, Any]:
-    """加载 metadata.json，缺失或损坏时返回空字典；旧版缺 version 时自动补齐 1。"""
+    """加载 metadata.json，缺失时返回空字典；损坏或类型非法时显式抛错；旧版缺 version 时自动补齐 1。"""
     path = get_metadata_path(base_dir, table_id, fmt, format_suffix=format_suffix)
-    if not path.exists():
-        return {}
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
-            if isinstance(data, dict) and data and "version" not in data:
-                data["version"] = 1
-            return data if isinstance(data, dict) else {}
-    except (json.JSONDecodeError, IOError):
+    except FileNotFoundError:
         return {}
+    if not isinstance(data, dict):
+        raise ValueError(
+            f"Invalid metadata.json at '{path}': expected JSON object, got {type(data).__name__}."
+        )
+    if data and "version" not in data:
+        data["version"] = 1
+    return data
 
 
 def save_metadata(
@@ -351,6 +354,7 @@ __all__ = [
     "POLARS_TYPE_MAP",
     "parse_polars_schema",
     "is_hidden_or_temp",
+    "has_data_files",
     "resolve_data_files",
     "scan_table_dirs",
     "scan_mounted_tables",

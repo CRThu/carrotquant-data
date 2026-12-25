@@ -5,6 +5,7 @@ tests/unit/storage/test_reader_contracts_and_scan.py
 Parquet/CSV 排序一致性、CSV 重复扫盘修复与 DataReader 实例缓存。
 """
 
+import json
 import shutil
 import tempfile
 from pathlib import Path
@@ -17,6 +18,7 @@ import pytest
 from cq.data.config import settings
 from cq.data.service.models import MatrixData
 from cq.data.service.protocols import DataReaderProtocol, MetadataReaderProtocol
+from cq.data.service.query import iter_matrix_timeseries
 from cq.data.service.reader import (
     DataReader,
     get_data_reader,
@@ -30,6 +32,8 @@ from cq.data.service.reader import (
 from cq.data.service.writer import DataWriter
 from cq.data.service.metadata_reader import MetadataReader
 from cq.data.storage.csv_storage import CSVStorage
+from cq.data.storage.metadata import has_data_files, load_metadata
+from cq.data.storage.parquet_storage import ParquetStorage
 from cq.data.utils.time_utils import parse_date_to_ts, ts_to_iso
 
 
@@ -366,7 +370,7 @@ def test_read_matrix_empty_and_validation_errors(temp_env):
         data_dir=temp_env,
     )
     assert m_empty.shape == (0, 2)
-    assert m_empty.symbols == ["sh.600000", "sz.000001"]
+    assert m_empty.symbols == ["sz.000001", "sh.600000"]
     assert m_empty["close"].shape == (0, 2)
 
     table_id = "ashare.kline.1d.mock"
@@ -494,3 +498,162 @@ def test_ashare_kline_get_matrix_dynamic_adjustment(temp_env, monkeypatch):
     assert m_adj["open"][:, 0].tolist() == [15.0, 20.0]
     assert m_adj["close"][:, 0].tolist() == [15.0, 20.0]
     assert m_adj["volume"][:, 0].tolist() == [1000.0, 2000.0]
+
+
+def test_read_matrix_preserves_explicit_symbol_order_and_deduplicates(temp_env):
+    """验证 read_matrix 与 iter_matrix_timeseries 显式传入 symbols 列表时保序去重且列数据不出错位。"""
+    table_id = "aindex.kline.1d.raw.order"
+    t1 = parse_date_to_ts("2024-01-02")
+    t2 = parse_date_to_ts("2024-01-03")
+    req_syms = ["sh.000300", "sh.000905", "sh.000852", "sz.399006"]
+    close_map = {"sh.000300": 3400.0, "sh.000905": 5200.0, "sh.000852": 5800.0, "sz.399006": 1900.0}
+
+    rows = []
+    for ts in (t1, t2):
+        for sym in req_syms:
+            rows.append(
+                {
+                    "symbol": sym,
+                    "timestamp": ts,
+                    "datetime": ts_to_iso(ts),
+                    "close": close_map[sym],
+                }
+            )
+    DataWriter(data_dir=temp_env).write(
+        table_id=table_id,
+        df=pl.DataFrame(rows),
+        category="timeseries",
+        formats=["parquet"],
+        mode="overwrite",
+        attrs={"market": "aindex", "domain": "kline", "freq": "1d", "adj": "raw"},
+        tz="UTC",
+    )
+
+    m = read_matrix(
+        table_id=table_id,
+        fields="close",
+        symbols=[*req_syms, "sh.000905"],
+        data_dir=temp_env,
+    )
+    assert m.symbols == req_syms
+    assert m["close"][0].tolist() == [close_map[s] for s in req_syms]
+
+    batches = list(
+        iter_matrix_timeseries(
+            fields="close",
+            table_id=table_id,
+            symbols=req_syms,
+            by="symbols",
+            batch_size=2,
+            data_dir=temp_env,
+        )
+    )
+    assert [b.symbols for b in batches] == [["sh.000300", "sh.000905"], ["sh.000852", "sz.399006"]]
+    assert batches[0]["close"][0].tolist() == [3400.0, 5200.0]
+    assert batches[1]["close"][0].tolist() == [5800.0, 1900.0]
+
+    # tuple 保序去重、by="dates"、单标的、空列表、缺失标的及非法参数拦截
+    req_tuple = ("sz.399006", "sh.000300", "sz.399006")
+    m_tup = read_matrix(table_id=table_id, fields="close", symbols=req_tuple, data_dir=temp_env)
+    assert m_tup.symbols == ["sz.399006", "sh.000300"]
+    assert m_tup["close"][0].tolist() == [1900.0, 3400.0]
+
+    date_batches = list(
+        iter_matrix_timeseries(
+            fields="close",
+            table_id=table_id,
+            symbols=req_tuple,
+            by="dates",
+            batch_size=1,
+            data_dir=temp_env,
+        )
+    )
+    assert len(date_batches) == 2
+    assert all(b.symbols == ["sz.399006", "sh.000300"] for b in date_batches)
+
+    m_single = read_matrix(table_id=table_id, fields="close", symbols="sh.000852", data_dir=temp_env)
+    assert m_single.symbols == ["sh.000852"]
+    assert m_single["close"][0].tolist() == [5800.0]
+
+    m_empty = read_matrix(table_id=table_id, fields="close", symbols=[], data_dir=temp_env)
+    assert m_empty.symbols == [] and m_empty["close"].shape[1] == 0
+
+    m_missing = read_matrix(table_id=table_id, fields="close", symbols=["sh.999999"], data_dir=temp_env)
+    assert m_missing.symbols == ["sh.999999"] and m_missing.shape == (0, 1)
+
+    with pytest.raises(TypeError, match="symbols must be"):
+        read_matrix(table_id=table_id, fields="close", symbols=123, data_dir=temp_env)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="Integer dtype"):
+        read_matrix(table_id=table_id, fields="close", dtype=np.int64, data_dir=temp_env)
+    with pytest.raises(ValueError, match="Integer dtype"):
+        read_matrix(table_id=table_id, fields="close", symbols=[], dtype=np.int64, data_dir=temp_env)
+    with pytest.raises(ValueError, match="Integer dtype"):
+        list(
+            iter_matrix_timeseries(
+                fields="close", table_id=table_id, symbols=[], dtype=np.int64, data_dir=temp_env
+            )
+        )
+
+
+def test_corrupt_metadata_and_parquet_raise_while_empty_hive_returns_empty(temp_env):
+    """验证损坏的 metadata.json / parquet 显式抛错，而合法空 Hive 分区目录返回空 LazyFrame。"""
+    # 1. 损坏 JSON 与非 dict JSON 必须显式抛错
+    bad_dir = temp_env / "bad.meta.parquet"
+    bad_dir.mkdir(parents=True)
+    (bad_dir / "metadata.json").write_text("{not valid json", encoding="utf-8")
+    with pytest.raises(json.JSONDecodeError):
+        load_metadata(temp_env, "bad.meta", "parquet")
+
+    (bad_dir / "metadata.json").write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="expected JSON object"):
+        load_metadata(temp_env, "bad.meta", "parquet")
+
+    # 2. 合法 metadata.json + 空 Hive 目录仍返回空 LazyFrame（短路探测忽略隐藏/临时文件）
+    empty_dir = temp_env / "empty.hive.parquet"
+    (empty_dir / "year=2024" / ".staging").mkdir(parents=True)
+    (empty_dir / "year=2024" / ".staging" / "tmp.parquet").write_bytes(b"tmp")
+    (empty_dir / "year=2024" / "part.parquet.tmp").write_bytes(b"tmp")
+    assert has_data_files(empty_dir, "parquet") is False
+    (empty_dir / "metadata.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "table_id": "empty.hive",
+                "category": "timeseries",
+                "format": "parquet",
+                "layout": "hive",
+                "partition": "year",
+                "timezone": "UTC",
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert scan_series("empty.hive", data_dir=temp_env).collect().is_empty()
+
+    # 3. 损坏 parquet 文件必须显式抛错，禁止静默返回空结果
+    corrupt_dir = temp_env / "corrupt.pq.parquet"
+    (corrupt_dir / "year=2024").mkdir(parents=True)
+    (corrupt_dir / "year=2024" / "part.parquet").write_bytes(b"NOT_A_PARQUET_FILE")
+    (corrupt_dir / "metadata.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "table_id": "corrupt.pq",
+                "category": "timeseries",
+                "format": "parquet",
+                "layout": "hive",
+                "partition": "year",
+                "timezone": "UTC",
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(pl.exceptions.PolarsError):
+        scan_series("corrupt.pq", data_dir=temp_env).collect()
+
+    ps = ParquetStorage(data_dir=str(temp_env), category="timeseries", format_suffix=True)
+    assert has_data_files(corrupt_dir, "parquet") is True
+    with pytest.raises(pl.exceptions.PolarsError):
+        ps.get_all_symbols("corrupt.pq")
+    with pytest.raises(pl.exceptions.PolarsError):
+        ps.get_unique_timestamps("corrupt.pq")

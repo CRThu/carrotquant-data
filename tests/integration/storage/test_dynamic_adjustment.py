@@ -313,14 +313,14 @@ def test_end_to_end_matrix_adjustment_1d_1m_and_aetf(populated_kline_and_factor_
         end_date="2024-06-05",
     )
     assert m_1d.shape == (2, 3)
-    assert m_1d.symbols == ["sh.600000", "sh.688001", "sz.000001"]
-    # sh.600000: 2024-06-01 close=10.0*1.2=12.0; 2024-06-05 close=10.4*1.5=15.6
+    assert m_1d.symbols == ["sh.600000", "sz.000001", "sh.688001"]
+    # sh.600000 (idx=0): 2024-06-01 close=10.0*1.2=12.0; 2024-06-05 close=10.4*1.5=15.6
     assert m_1d["close"][0, 0] == pytest.approx(12.0)
     assert m_1d["close"][1, 0] == pytest.approx(15.6)
-    # sh.688001 (idx=1): 2024-06-05 close=50.0*1.0=50.0
-    assert m_1d["close"][1, 1] == pytest.approx(50.0)
-    # sz.000001 (idx=2): 2024-06-05 close=20.0*2.0=40.0
-    assert m_1d["close"][1, 2] == pytest.approx(40.0)
+    # sz.000001 (idx=1): 2024-06-05 close=20.0*2.0=40.0
+    assert m_1d["close"][1, 1] == pytest.approx(40.0)
+    # sh.688001 (idx=2): 2024-06-05 close=50.0*1.0=50.0
+    assert m_1d["close"][1, 2] == pytest.approx(50.0)
     # volume 保持物理原样
     assert m_1d["volume"][1, 0] == pytest.approx(1200.0)
 

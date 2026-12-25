@@ -315,7 +315,7 @@ class _TimeseriesSDK:
             factor_table_id: 可选，显式指定复权因子表 ID。
             factor_source: 可选，显式指定复权因子数据源。
             adj_columns: 可选，自定义待复权价格列名。
-            symbols: 标的代码或代码列表。
+            symbols: 标的代码或代码列表（传入列表时按输入顺序保序去重；未传时按字典序返回）。
             start_date: 起始日期（``'YYYY-MM-DD'``）。
             end_date: 结束日期（``'YYYY-MM-DD'``）。
             dtype: 目标数组元素类型（默认 ``np.float64``）；大规模计算推荐传入 ``np.float32`` 直接减半内存。
@@ -397,7 +397,7 @@ class _TimeseriesSDK:
             factor_table_id: 可选，显式指定复权因子表 ID。
             factor_source: 可选，显式指定复权因子数据源。
             adj_columns: 可选，自定义待复权价格列名。
-            symbols: 标的代码或代码列表。
+            symbols: 标的代码或代码列表（传入列表时按输入顺序保序去重；未传时按字典序返回）。
             start_date: 起始日期（``'YYYY-MM-DD'``）。
             end_date: 结束日期（``'YYYY-MM-DD'``）。
             dtype: 目标数组元素类型（默认 ``np.float64``；大规模计算推荐传入 ``np.float32``）。

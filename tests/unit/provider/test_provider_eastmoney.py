@@ -8,6 +8,7 @@
 5. 防封工具 em_utils 的节流/重试逻辑
 """
 
+from datetime import datetime, timezone
 import pytest
 from unittest.mock import MagicMock, patch
 import polars as pl
@@ -331,12 +332,16 @@ class TestDragonTigerFetch:
             assert isinstance(df, pl.DataFrame)
 
     def test_fetch_dragon_tiger_has_standard_columns(self, provider, sample_lhb_data):
-        """龙虎榜 DataFrame 应包含 symbol, datetime, timestamp 标准列。"""
+        """龙虎榜 DataFrame 应包含标准列且盘后时间戳对齐至 18:00:00+08:00。"""
         with patch.object(provider, "_fetch_datacenter_paginated", return_value=sample_lhb_data):
             df = provider._fetch_dragon_tiger("2026-06-18", "2026-06-18")
             assert "symbol" in df.columns
             assert "datetime" in df.columns
             assert "timestamp" in df.columns
+            assert df["datetime"].to_list() == ["2026-06-18T18:00:00.000+08:00"]
+            assert df["timestamp"].to_list() == [
+                int(datetime(2026, 6, 18, 10, 0, tzinfo=timezone.utc).timestamp() * 1000)
+            ]
 
     def test_fetch_dragon_tiger_renames_all_fields(self, provider, sample_lhb_data):
         """龙虎榜应将全部东财字段重命名为 snake_case (trade_date 被 DataCleaner 消费后移除)。"""
@@ -382,12 +387,16 @@ class TestInstTradeFetch:
             assert isinstance(df, pl.DataFrame)
 
     def test_fetch_inst_trade_has_standard_columns(self, provider, sample_inst_data):
-        """机构交易 DataFrame 应包含 symbol, datetime, timestamp 标准列。"""
+        """机构交易 DataFrame 应包含标准列且盘后时间戳对齐至 18:00:00+08:00。"""
         with patch.object(provider, "_fetch_datacenter_paginated", return_value=sample_inst_data):
             df = provider._fetch_inst_trade("2026-06-18", "2026-06-18")
             assert "symbol" in df.columns
             assert "datetime" in df.columns
             assert "timestamp" in df.columns
+            assert df["datetime"].to_list() == ["2026-06-18T18:00:00.000+08:00"]
+            assert df["timestamp"].to_list() == [
+                int(datetime(2026, 6, 18, 10, 0, tzinfo=timezone.utc).timestamp() * 1000)
+            ]
 
     def test_fetch_inst_trade_renames_all_fields(self, provider, sample_inst_data):
         """机构交易应将全部东财字段重命名为 snake_case (trade_date 被 DataCleaner 消费后移除)。"""

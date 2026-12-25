@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
 from curl_cffi import CurlOpt
@@ -94,6 +95,10 @@ def test_fred_fetch_csv_parsing_dst_and_dot_filtering(monkeypatch):
     assert df["datetime"].to_list() == [
         "2026-07-02T00:00:00.000-04:00",
         "2026-11-02T00:00:00.000-05:00",
+    ]
+    assert df["timestamp"].to_list() == [
+        int(datetime(2026, 7, 2, 4, 0, tzinfo=timezone.utc).timestamp() * 1000),
+        int(datetime(2026, 11, 2, 5, 0, tzinfo=timezone.utc).timestamp() * 1000),
     ]
     assert df["value"].to_list() == pytest.approx([4.35, 4.86])
 

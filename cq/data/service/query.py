@@ -340,9 +340,9 @@ def scan_timeseries(
     if not kline_schema:
         return lf_kline
 
-    # 列裁剪下推：仅保留目标列 + 复权关联必需键 (symbol + 首选时间键)，避免加载冗余字符串列
+    # 列裁剪下推：仅保留目标列 + 复权关联必需键 (symbol + timestamp SSOT)，避免加载冗余字符串列
     if col_list:
-        time_key = next((k for k in ("timestamp", "datetime", "date") if k in kline_schema), None)
+        time_key = "timestamp" if "timestamp" in kline_schema else None
         needed_cols = list(dict.fromkeys([*col_list, "symbol", *([time_key] if time_key else [])]))
         valid_needed = [c for c in needed_cols if c in kline_schema]
         if valid_needed:
@@ -382,8 +382,7 @@ def scan_timeseries(
         raise FileNotFoundError(
             f"Adjustment factor table '{factor_tid}' schema could not be loaded."
         )
-    f_time_key = next((k for k in ("timestamp", "datetime", "date") if k in factor_schema), None)
-    f_needed = [c for c in ("symbol", f_time_key, "back_adj_factor") if c and c in factor_schema]
+    f_needed = [c for c in ("symbol", "timestamp", "back_adj_factor") if c in factor_schema]
     if f_needed:
         lf_factor = lf_factor.select(f_needed)
 
@@ -530,6 +529,8 @@ def matrix_timeseries(
     提取时间×标的对齐矩阵 (MatrixData)，支持静态 adj 直读与日频因子原地乘法折算（无 join_asof 开销）。
     大规模数值计算建议传 dtype=np.float32 减半内存，并按计算方向选 order='C'（截面）或 'F'（单标的时序递推）。
     """
+    dr.validate_matrix_fill_value(dtype, fill_value)
+
     field_list = [fields] if isinstance(fields, str) else list(dict.fromkeys(fields))
     reader, resolved_tid, resolved_fmt, factor_tid = _resolve_matrix_context(
         table_id=table_id,
@@ -601,6 +602,8 @@ def iter_matrix_timeseries(
     if actual_step <= 0:
         raise ValueError(f"step must be a positive integer, got {actual_step}.")
 
+    dr.validate_matrix_fill_value(dtype, fill_value)
+
     field_list = [fields] if isinstance(fields, str) else list(dict.fromkeys(fields))
     reader, resolved_tid, resolved_fmt, factor_tid = _resolve_matrix_context(
         table_id=table_id,
@@ -634,11 +637,7 @@ def iter_matrix_timeseries(
         return
     all_dates = ts_df["timestamp"].to_numpy().astype(np.int64, copy=False)
 
-    if isinstance(symbols, str):
-        all_symbols = [symbols]
-    elif isinstance(symbols, list):
-        all_symbols = sorted(dict.fromkeys(symbols))
-    else:
+    if symbols is None:
         sym_df = (
             reader.scan_series(
                 table_id=resolved_tid,
@@ -654,6 +653,14 @@ def iter_matrix_timeseries(
             .collect()
         )
         all_symbols = sym_df["symbol"].to_list() if not sym_df.is_empty() else []
+    elif isinstance(symbols, str):
+        all_symbols = [symbols]
+    elif isinstance(symbols, (list, tuple)):
+        all_symbols = list(dict.fromkeys(symbols))
+    else:
+        raise TypeError(
+            f"symbols must be str, list, tuple, or None, got {type(symbols).__name__}."
+        )
 
     if not all_symbols:
         return

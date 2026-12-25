@@ -99,13 +99,15 @@ class TDXProvider(BaseProvider):
         raise ValueError(f"Unsupported Universe prefix: '{prefix}'. Only 'ashare' and 'aindex' are supported.")
 
     def _get_bj_symbols_online(self, prefix: str = "ashare") -> list[str]:
-        """在线获取北交所代码列表。优先使用 fetch_stock_list_online，若为空则复用既有 BaostockProvider 的基础库探查，失败时 Warning 优雅放弃。"""
+        """在线获取北交所代码列表。优先使用 fetch_stock_list_online，若为空或失败则回退 BaostockProvider；两者均失败时显式抛错禁止静默丢弃 BJ 市场。"""
+        tdx_exc: Optional[Exception] = None
         try:
             bj = fetch_stock_list_online(market="bj")
             if bj:
                 return [tdx_code_to_standard(c) for c in bj]
-        except Exception:
-            pass
+        except Exception as exc:
+            tdx_exc = exc
+            logger.warning(f"[TDX] 在线拉取北交所代码列表失败，尝试回退 Baostock 基础库: {exc}")
 
         try:
             from cq.data.provider.baostock_provider import BaostockProvider
@@ -114,12 +116,17 @@ class TDXProvider(BaseProvider):
                 source="baostock", market=prefix, domain="kline", freq="1d", adj="raw"
             )
             if not bs_table_id:
-                return []
+                raise RuntimeError(f"未找到用于北交所 {prefix} 代码发现的 Baostock 表规格。")
             bs_symbols = bp.get_all_symbols(bs_table_id)
-            return [s for s in bs_symbols if s.startswith("bj.")]
-        except Exception as e:
-            logger.warning(f"[TDX] 无法通过 Baostock 基础库拉取北交所 {prefix} 代码列表 (将自动跳过 BJ 市场): {e}")
-            return []
+            bj_symbols = [s for s in bs_symbols if s.startswith("bj.")]
+            if not bj_symbols and prefix == "ashare":
+                raise RuntimeError("Baostock 返回的 ashare 代码列表中不包含任何 bj.* 标的。")
+            return bj_symbols
+        except Exception as exc:
+            detail = f"TDX={tdx_exc!r}, Baostock={exc!r}" if tdx_exc is not None else f"Baostock={exc!r}"
+            raise RuntimeError(
+                f"[TDX] 无法拉取北交所 {prefix} 代码列表（禁止静默丢弃 BJ 市场）: {detail}"
+            ) from exc
 
     def _get_all_symbols_online(self, prefix: str) -> list[str]:
         if prefix == "aindex":

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
 
@@ -102,7 +102,7 @@ def test_yahoo_get_all_symbols_and_basic_table():
 
 
 def test_yahoo_fetch_kline_dst_alignment_and_cleaning(monkeypatch):
-    """验证美东夏令时 (-04:00) / 冬令时 (-05:00) 00:00:00 日界对齐、空行剔除与 9 列基准 Schema。"""
+    """验证美东夏令时 (-04:00) / 冬令时 (-05:00) 17:00:00 日界对齐、空行剔除与 9 列基准 Schema。"""
     ny = ZoneInfo("America/New_York")
     ts_summer = int(datetime(2026, 7, 2, 9, 30, tzinfo=ny).timestamp())
     ts_null = int(datetime(2026, 7, 3, 9, 30, tzinfo=ny).timestamp())
@@ -132,8 +132,12 @@ def test_yahoo_fetch_kline_dst_alignment_and_cleaning(monkeypatch):
     assert df.height == 2
     assert df["symbol"].to_list() == ["SPX", "SPX"]
     assert df["datetime"].to_list() == [
-        "2026-07-02T00:00:00.000-04:00",
-        "2026-11-02T00:00:00.000-05:00",
+        "2026-07-02T17:00:00.000-04:00",
+        "2026-11-02T17:00:00.000-05:00",
+    ]
+    assert df["timestamp"].to_list() == [
+        int(datetime(2026, 7, 2, 21, 0, tzinfo=timezone.utc).timestamp() * 1000),
+        int(datetime(2026, 11, 2, 22, 0, tzinfo=timezone.utc).timestamp() * 1000),
     ]
     assert df["volume"].to_list() == [0.0, 123456.0]
     assert df["amount"].to_list() == [0.0, 0.0]
@@ -227,7 +231,7 @@ def test_yahoo_sync_manager_end_to_end(tmp_path, monkeypatch):
     out_df = reader.read_series("usindex.kline.1d.raw.yahoo", format="parquet")
     assert out_df.height == 1
     assert out_df["symbol"][0] == "DJI"
-    assert out_df["datetime"][0] == "2026-12-15T00:00:00.000-05:00"
+    assert out_df["datetime"][0] == "2026-12-15T17:00:00.000-05:00"
     assert out_df["close"][0] == pytest.approx(47713.51)
 
 
@@ -254,8 +258,8 @@ def test_yahoo_pre_1970_negative_timestamp_and_ohlc_invariants(monkeypatch):
     df = provider.fetch("usindex.kline.1d.raw.yahoo", "SPX", "1969-12-31T12:00:00", "2026-07-02T23:59:59")
     assert df.height == 2
     assert df["datetime"].to_list() == [
-        "1969-12-31T00:00:00.000-05:00",
-        "2026-07-02T00:00:00.000-04:00",
+        "1969-12-31T17:00:00.000-05:00",
+        "2026-07-02T17:00:00.000-04:00",
     ]
     assert df["high"][0] == pytest.approx(110.0)
     assert df["low"][0] == pytest.approx(105.0)

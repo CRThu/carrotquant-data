@@ -471,8 +471,8 @@ class TestTdxSymbolFilter:
             assert "bj.920001" in symbols
             assert mock_bp.get_all_symbols.called
 
-    def test_bj_symbols_fallback_warning_on_exception(self, provider):
-        """当拉取 BJ 列表抛出异常时，抓取逻辑捕获异常、日志 Warning 告警，并放弃 BJ 保证 SH/SZ 顺畅。"""
+    def test_bj_symbols_raises_when_both_sources_fail(self, provider):
+        """当 TDX 与 Baostock 均无法拉取 BJ 列表时必须显式抛错，禁止静默丢弃 BJ 市场。"""
         with patch("cq.data.provider.tdx_provider.fetch_stock_list_online") as mock_tdx_fetch, \
              patch("cq.data.provider.baostock_provider.BaostockProvider", side_effect=RuntimeError("Baostock down")):
             mock_tdx_fetch.side_effect = lambda market: {
@@ -481,9 +481,25 @@ class TestTdxSymbolFilter:
                 "bj": [],
             }[market]
 
+            with pytest.raises(RuntimeError, match="禁止静默丢弃 BJ 市场"):
+                provider._get_all_symbols_online("ashare")
+
+    def test_bj_symbols_tdx_exception_logs_and_falls_back_to_baostock(self, provider):
+        """当 TDX 拉取 BJ 抛异常时记录告警并回退 Baostock 基础库，成功时返回完整列表。"""
+        mock_bp = MagicMock()
+        mock_bp.get_all_symbols.return_value = ["bj.832000"]
+
+        def _fetch(market):
+            if market == "bj":
+                raise RuntimeError("TDX bj error")
+            return {"sh": ["sh600000"], "sz": ["sz000001"]}[market]
+
+        with patch("cq.data.provider.tdx_provider.fetch_stock_list_online", side_effect=_fetch), \
+             patch("cq.data.provider.baostock_provider.BaostockProvider", return_value=mock_bp), \
+             patch("cq.data.provider.tdx_provider.logger.warning") as mock_warn:
             symbols = provider._get_all_symbols_online("ashare")
-            # 应该包含 SH 和 SZ 代码，优雅跳过 BJ
-            assert symbols == ["sh.600000", "sz.000001"]
+            assert symbols == ["bj.832000", "sh.600000", "sz.000001"]
+            assert mock_warn.called
 
     def test_b_share_symbols_filtered_out_for_ashare(self, provider):
         """验证 ashare 表严格过滤剔除 B 股代码 (sh.900xxx / sz.200xxx)，纯粹代表 A 股个股。"""
@@ -710,6 +726,14 @@ class TestTdxDownloader:
         out_dir = tmp_path / "zero_size_out"
         download_and_extract(out_dir, task_id="test.download.zero_size")
         assert (out_dir / "sh" / "lday" / "sh600000.day").exists()
+
+    @patch("cq.data.provider.tdx_provider.fetch_stock_list_online", return_value=[])
+    @patch("cq.data.provider.baostock_provider.BaostockProvider.get_all_symbols", return_value=["sh.600000", "sz.000001"])
+    def test_get_bj_symbols_ashare_raises_when_baostock_has_no_bj(self, _mock_bs, _mock_tdx):
+        from cq.data.provider.tdx_provider import TDXProvider
+
+        with pytest.raises(RuntimeError, match="不包含任何 bj\\.\\*"):
+            TDXProvider()._get_bj_symbols_online(prefix="ashare")
 
 
 

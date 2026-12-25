@@ -1,9 +1,10 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 DEFAULT_TIMEZONE = "UTC"
 DAY_MS = 86_400 * 1000
+_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=ZoneInfo("UTC"))
 
 
 def ts_to_str(ts_ms: Optional[int], fmt: str = "%Y-%m-%d", display_tz: str = DEFAULT_TIMEZONE) -> str:
@@ -43,7 +44,8 @@ def ts_to_iso(ts_ms: Optional[int], display_tz: str = DEFAULT_TIMEZONE) -> str:
     if ts_ms is None:
         return ""
     try:
-        dt = datetime.fromtimestamp(ts_ms / 1000, tz=ZoneInfo(display_tz))
+        # 基于 UTC 纪元加减避免 Windows CRT fromtimestamp 对 1970 年前负时间戳抛 OSError
+        dt = (_EPOCH_UTC + timedelta(milliseconds=ts_ms)).astimezone(ZoneInfo(display_tz))
         return dt.isoformat(timespec="milliseconds")
     except (ValueError, OSError, OverflowError):
         return ""

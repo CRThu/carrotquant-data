@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 from typing import Any, Dict, Optional, Union
 
@@ -48,20 +47,15 @@ def generate_metadata(
     else:
         raise ValueError("目录中未找到任何 .parquet 或 .csv 数据文件。")
 
+    existing_meta = load_metadata(target_dir.parent, target_dir.name, fmt, format_suffix=False)
     if table_id and table_id.strip():
         resolved_tid = table_id.strip()
     else:
         existing_tid: Optional[str] = None
-        existing_meta_path = target_dir / "metadata.json"
-        if existing_meta_path.is_file():
-            try:
-                existing_raw = json.loads(existing_meta_path.read_text(encoding="utf-8"))
-                if isinstance(existing_raw, dict) and isinstance(existing_raw.get("table_id"), str):
-                    candidate = existing_raw["table_id"].strip()
-                    if candidate:
-                        existing_tid = candidate
-            except (json.JSONDecodeError, OSError):
-                pass
+        if isinstance(existing_meta, dict) and isinstance(existing_meta.get("table_id"), str):
+            candidate = existing_meta["table_id"].strip()
+            if candidate:
+                existing_tid = candidate
         if not existing_tid:
             raise ValueError("未指定 table_id，且目标目录中不存在有效的 metadata.json，请通过 --table-id 显式指定。")
         resolved_tid = existing_tid
@@ -88,7 +82,6 @@ def generate_metadata(
         if spec is not None and spec.attrs:
             resolved_attrs = dict(spec.attrs)
 
-    existing_meta = load_metadata(target_dir.parent, target_dir.name, fmt, format_suffix=False)
     resolved_tz = resolve_write_timezone(
         resolved_tid,
         resolved_category,

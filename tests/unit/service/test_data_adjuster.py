@@ -4,6 +4,7 @@ tests/unit/test_adjuster.py
 单元测试：DataAdjuster 动态后复权引擎与七大核心边界防御测试。
 """
 
+import json
 import shutil
 import tempfile
 from pathlib import Path
@@ -268,43 +269,75 @@ class TestDataAdjusterEdgeCases:
         assert DataAdjuster.adjust(df_kline, None)["close"].to_list() == [10.0]
         assert DataAdjuster.adjust(df_kline, pl.DataFrame())["close"].to_list() == [10.0]
 
-    def test_adjust_date_and_timestamp_column_variations(self):
-        """测试使用 date 或 timestamp 列进行日期匹配的场景及无时间列的防御。"""
-        # 使用 date 列
-        df_kline_date = pl.DataFrame({
-            "symbol": ["sh.600000"],
-            "date": ["2024-06-01"],
-            "close": [10.0]
-        })
-        df_factor_date = pl.DataFrame({
-            "symbol": ["sh.600000"],
-            "date": ["2024-06-01"],
-            "back_adj_factor": [2.0]
-        })
-        res_date = DataAdjuster.adjust(df_kline_date, df_factor_date)
-        assert res_date["close"].to_list() == [20.0]
-
-        # 使用 timestamp 整数毫秒列
+    def test_adjust_timestamp_required_and_missing_columns_raise(self):
+        """验证复权引擎严格要求 timestamp 主键，缺失必需列时显式抛错禁止静默退回 raw。"""
         df_kline_ts = pl.DataFrame({
             "symbol": ["sh.600000"],
             "timestamp": [1717225200000],
-            "close": [10.0]
+            "close": [10.0],
         })
         df_factor_ts = pl.DataFrame({
             "symbol": ["sh.600000"],
             "timestamp": [1717225200000],
-            "back_adj_factor": [2.0]
+            "back_adj_factor": [2.0],
         })
         res_ts = DataAdjuster.adjust(df_kline_ts, df_factor_ts)
         assert res_ts["close"].to_list() == [20.0]
 
-        # 缺少价格列直接返回
+        # 缺少价格列直接返回（无待复权目标列）
         df_no_price = pl.DataFrame({"symbol": ["sh.600000"], "volume": [100]})
-        assert DataAdjuster.adjust(df_no_price, df_factor_date)["volume"].to_list() == [100]
+        assert DataAdjuster.adjust(df_no_price, df_factor_ts)["volume"].to_list() == [100]
 
-        # 缺少时间字段直接返回
-        df_no_time = pl.DataFrame({"symbol": ["sh.600000"], "close": [10.0]})
-        assert DataAdjuster.adjust(df_no_time, df_factor_date)["close"].to_list() == [10.0]
+        # 仅含字符串 date 列或缺失 timestamp / back_adj_factor 必须显式抛错
+        df_kline_date = pl.DataFrame({"symbol": ["sh.600000"], "date": ["2024-06-01"], "close": [10.0]})
+        df_factor_date = pl.DataFrame({"symbol": ["sh.600000"], "date": ["2024-06-01"], "back_adj_factor": [2.0]})
+        with pytest.raises(ValueError, match="timestamp"):
+            DataAdjuster.adjust(df_kline_date, df_factor_date)
+        with pytest.raises(ValueError, match="timestamp"):
+            DataAdjuster.adjust(pl.DataFrame({"symbol": ["sh.600000"], "close": [10.0]}), df_factor_ts)
+        with pytest.raises(ValueError, match="back_adj_factor"):
+            DataAdjuster.adjust(df_kline_ts, pl.DataFrame({"symbol": ["sh.600000"], "timestamp": [1717225200000]}))
+
+    @pytest.mark.parametrize("bad_val", [None, float("nan"), float("inf"), float("-inf"), 0.0, -1.5])
+    def test_adjust_and_adjust_lazy_reject_or_expose_invalid_factor(self, bad_val):
+        """验证 adjust 显式拒绝 null/NaN/Inf/<=0 因子；adjust_lazy 保持惰性且不静默丢弃 null 因子行。"""
+        t1, t2 = 1717225200000, 1717311600000
+        df_kline = pl.DataFrame({
+            "symbol": ["sh.600000", "sh.600000"],
+            "timestamp": [t1, t2],
+            "close": [10.0, 20.0],
+        })
+        df_factor = pl.DataFrame(
+            {
+                "symbol": ["sh.600000", "sh.600000"],
+                "timestamp": [t1, t2],
+                "back_adj_factor": [1.5, bad_val],
+            },
+            schema={
+                "symbol": pl.String,
+                "timestamp": pl.Int64,
+                "back_adj_factor": pl.Float64,
+            },
+        )
+        with pytest.raises(ValueError, match="invalid null/non-finite/non-positive"):
+            DataAdjuster.adjust(df_kline, df_factor)
+
+        if bad_val is None:
+            lf_res = DataAdjuster.adjust_lazy(df_kline.lazy(), df_factor.lazy())
+            assert isinstance(lf_res, pl.LazyFrame)
+            res = lf_res.collect()
+            assert res["close"][0] == pytest.approx(15.0)
+            # 严禁静默丢弃 null 因子并回退使用前日 1.5
+            assert res["close"][1] is None
+
+            # 同日多条因子在未预排序输入下按 timestamp 取最新值（确定性）
+            df_dup_factor = pl.DataFrame({
+                "symbol": ["sh.600000", "sh.600000"],
+                "timestamp": [t1 + 3600_000, t1],
+                "back_adj_factor": [2.0, 1.5],
+            })
+            res_dup = DataAdjuster.adjust_lazy(df_kline.slice(0, 1).lazy(), df_dup_factor.lazy()).collect()
+            assert res_dup["close"][0] == pytest.approx(20.0)
 
 
 class TestAdjustmentFactorsAndMatrixAdjuster:
@@ -392,23 +425,39 @@ class TestAdjustmentFactorsAndMatrixAdjuster:
         with pytest.raises(ValueError, match="does not match expected"):
             factors.apply_array(np.array([[10.0, 20.0]]), np.array([d1], dtype=np.int64))
 
-    def test_load_factors_compresses_to_daily_and_sanitizes_invalid(self, temp_dir):
-        """验证 load_factors 对 1m 时间轴仅产出日频 (D, N) 矩阵，并清洗 <=0 非法因子为 1.0。"""
+    def test_load_factors_compresses_to_daily_and_rejects_invalid(self, temp_dir):
+        """验证 load_factors 对 1m 时间轴仅产出日频 (D, N) 矩阵，且遇 <=0 非法因子立即抛错禁止洗白为 1.0。"""
         t1 = parse_date_to_ts("2024-06-03")
         t2 = parse_date_to_ts("2024-06-04")
-        factor_table = "ashare.adj_factor.mock"
+        valid_table = "ashare.adj_factor.valid"
+        invalid_table = "ashare.adj_factor.invalid"
 
-        df_factor = pl.DataFrame(
-            {
-                "symbol": ["sh.600000", "sh.600000", "sz.000001"],
-                "timestamp": [t1, t2, t1],
-                "datetime": [ts_to_iso(t1), ts_to_iso(t2), ts_to_iso(t1)],
-                "back_adj_factor": [1.5, -2.0, 0.0],
-            }
+        writer = DataWriter(data_dir=temp_dir)
+        writer.write(
+            table_id=valid_table,
+            df=pl.DataFrame(
+                {
+                    "symbol": ["sh.600000", "sh.600000"],
+                    "timestamp": [t1, t2],
+                    "datetime": [ts_to_iso(t1), ts_to_iso(t2)],
+                    "back_adj_factor": [1.5, 2.0],
+                }
+            ),
+            category="events",
+            formats=["parquet"],
+            mode="overwrite",
+            tz="UTC",
         )
-        DataWriter(data_dir=temp_dir).write(
-            table_id=factor_table,
-            df=df_factor,
+        writer.write(
+            table_id=invalid_table,
+            df=pl.DataFrame(
+                {
+                    "symbol": ["sh.600000", "sh.600000", "sz.000001"],
+                    "timestamp": [t1, t2, t1],
+                    "datetime": [ts_to_iso(t1), ts_to_iso(t2), ts_to_iso(t1)],
+                    "back_adj_factor": [1.5, -2.0, 0.0],
+                }
+            ),
             category="events",
             formats=["parquet"],
             mode="overwrite",
@@ -428,13 +477,183 @@ class TestAdjustmentFactorsAndMatrixAdjuster:
         factors = DataAdjuster.load_factors(
             dates=dates_1m,
             symbols=["sh.600000", "sz.000001"],
-            factor_table_id=factor_table,
+            factor_table_id=valid_table,
             reader=reader,
         )
-        # 4 根 1m Bar 压缩为 2 个交易日
+        # 4 根 1m Bar 压缩为 2 个交易日；无记录标的 sz.000001 保底 1.0
         assert factors.shape == (2, 2)
-        assert factors.daily_factors[:, 0].tolist() == [1.5, 1.0]
+        assert factors.daily_factors[:, 0].tolist() == [1.5, 2.0]
         assert factors.daily_factors[:, 1].tolist() == [1.0, 1.0]
+
+        # 未排序 dates 仍按 max(dates) 裁剪，不截断 t2；float32 溢出显式抛错
+        unsorted_dates = np.array([t2 + 10 * 3600_000, t1 + 10 * 3600_000], dtype=np.int64)
+        factors_u = DataAdjuster.load_factors(
+            dates=unsorted_dates,
+            symbols=["sh.600000"],
+            factor_table_id=valid_table,
+            reader=reader,
+        )
+        assert factors_u.daily_factors[:, 0].tolist() == [1.5, 2.0]
+
+        with pytest.raises(KeyError, match="missing_factor"):
+            DataAdjuster.load_factors(
+                dates=dates_1m,
+                symbols=["sz.000001"],
+                factor_table_id=valid_table,
+                field="missing_factor",
+                reader=reader,
+            )
+
+        overflow_tid = "ashare.adj_factor.overflow"
+        writer.write(
+            table_id=overflow_tid,
+            df=pl.DataFrame(
+                {
+                    "symbol": ["sh.600000"],
+                    "timestamp": [t1],
+                    "datetime": [ts_to_iso(t1)],
+                    "back_adj_factor": [1e40],
+                }
+            ),
+            category="events",
+            formats=["parquet"],
+            mode="overwrite",
+            tz="UTC",
+        )
+        with (
+            pytest.warns(RuntimeWarning, match="overflow encountered in cast"),
+            pytest.raises(ValueError, match="invalid non-finite or non-positive"),
+        ):
+            DataAdjuster.load_factors(
+                dates=dates_1m,
+                symbols=["sh.600000"],
+                factor_table_id=overflow_tid,
+                dtype=np.float32,
+                reader=reader,
+            )
+
+        with pytest.raises(ValueError, match="invalid null/non-finite/non-positive"):
+            DataAdjuster.load_factors(
+                dates=dates_1m,
+                symbols=["sh.600000", "sz.000001"],
+                factor_table_id=invalid_table,
+                reader=reader,
+            )
+
+        # 验证前置源表校验：null / NaN / inf / -inf 在 ffill 与 fill_value=1.0 之前即显式抛错
+        for idx, bad_val in enumerate([None, float("nan"), float("inf"), float("-inf")]):
+            bad_tid = f"ashare.adj_factor.bad_{idx}"
+            writer.write(
+                table_id=bad_tid,
+                df=pl.DataFrame(
+                    {
+                        "symbol": ["sh.600000", "sh.600000"],
+                        "timestamp": [t1, t2],
+                        "datetime": [ts_to_iso(t1), ts_to_iso(t2)],
+                        "back_adj_factor": [1.5, bad_val],
+                    },
+                    schema={
+                        "symbol": pl.String,
+                        "timestamp": pl.Int64,
+                        "datetime": pl.String,
+                        "back_adj_factor": pl.Float64,
+                    },
+                ),
+                category="events",
+                formats=["parquet"],
+                mode="overwrite",
+                tz="UTC",
+            )
+            with pytest.raises(ValueError, match="invalid null/non-finite/non-positive"):
+                DataAdjuster.load_factors(
+                    dates=dates_1m,
+                    symbols=["sh.600000"],
+                    factor_table_id=bad_tid,
+                    reader=reader,
+                )
+
+    def test_load_factors_empty_window_and_duplicate_symbols(self, temp_dir):
+        """验证合法空时间窗（CSV / 无 schema Hive Parquet）保底 1.0 不误报 KeyError，重复 symbols 显式抛错，schema 缺列仍报 KeyError。"""
+        t2023 = parse_date_to_ts("2023-06-01")
+        t2024 = parse_date_to_ts("2024-06-01")
+        writer = DataWriter(data_dir=temp_dir)
+        reader = DataReader(data_dir=temp_dir)
+        df_f = pl.DataFrame(
+            {
+                "symbol": ["sh.600000"],
+                "timestamp": [t2024],
+                "datetime": [ts_to_iso(t2024)],
+                "back_adj_factor": [1.5],
+            }
+        )
+
+        # 1. 重复 symbols 立即 Fail-Fast，避免前序重复列静默保留 1.0
+        with pytest.raises(ValueError, match="duplicates"):
+            DataAdjuster.load_factors(
+                dates=np.array([t2024], dtype=np.int64),
+                symbols=["sh.600000", "sh.600000"],
+                factor_table_id="ashare.adj_factor.unused",
+                reader=reader,
+            )
+
+        # 2. 合法 CSV 因子表查询早于首年分区的日期窗口 -> 保底 1.0
+        csv_tid = "ashare.adj_factor.csv_early"
+        writer.write(
+            table_id=csv_tid,
+            df=df_f,
+            category="events",
+            formats=["csv"],
+            mode="overwrite",
+            tz="UTC",
+        )
+        fac_csv = DataAdjuster.load_factors(
+            dates=np.array([t2023], dtype=np.int64),
+            symbols=["sh.600000"],
+            factor_table_id=csv_tid,
+            format="csv",
+            reader=reader,
+        )
+        assert fac_csv.daily_factors.tolist() == [[1.0]]
+
+        # 3. 无 schema 元数据的合法 Hive Parquet 查询早于首年分区 -> 保底 1.0
+        noschema_tid = "ashare.adj_factor.pq_noschema"
+        ns_dir = temp_dir / f"{noschema_tid}.parquet"
+        (ns_dir / "year=2024").mkdir(parents=True)
+        df_f.write_parquet(ns_dir / "year=2024" / "part.parquet")
+        (ns_dir / "metadata.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "table_id": noschema_tid,
+                    "category": "events",
+                    "format": "parquet",
+                    "layout": "hive",
+                    "partition": "year",
+                    "timezone": "UTC",
+                    "statistics": {"total_rows": 1},
+                }
+            ),
+            encoding="utf-8",
+        )
+        fac_ns = DataAdjuster.load_factors(
+            dates=np.array([t2023], dtype=np.int64),
+            symbols=["sh.600000"],
+            factor_table_id=noschema_tid,
+            format="parquet",
+            reader=reader,
+        )
+        assert fac_ns.daily_factors.tolist() == [[1.0]]
+
+        # 4. 空时间窗但 metadata.json 声明的 schema 缺失目标列 -> 仍抛 KeyError
+        with pytest.raises(KeyError, match="missing_factor"):
+            DataAdjuster.load_factors(
+                dates=np.array([t2023], dtype=np.int64),
+                symbols=["sh.600000"],
+                factor_table_id=csv_tid,
+                field="missing_factor",
+                format="csv",
+                reader=reader,
+            )
 
     def test_load_factors_missing_or_empty_table_raises(self, temp_dir):
         """验证复权因子表本地未同步或 0 行空表时立即抛错，严禁静默全 1.0 假复权。"""
@@ -627,4 +846,57 @@ class TestAdjustmentFactorsAndMatrixAdjuster:
             reader=reader,
         )
         assert mat["close"][0, 0] == pytest.approx(88.8)
+
+    def test_adjust_and_load_factors_contract_edge_cases(self, temp_dir):
+        """验证空 schema 非法因子表抛错、1970 前负时间戳裁剪及 null timestamp/symbol 显式拦截。"""
+        # 1. 0 行但带非法 schema 的因子表不得在 adjust() 中静默短路
+        df_k = pl.DataFrame({"symbol": ["sh.600000"], "timestamp": [1717225200000], "close": [10.0]})
+        df_bad_empty = pl.DataFrame(schema={"symbol": pl.String, "date": pl.String})
+        with pytest.raises(ValueError, match="missing required columns"):
+            DataAdjuster.adjust(df_k, df_bad_empty)
+
+        # 2. 1970 年前负时间戳不得因 end_bound="" 跳过上界过滤而拉取未来因子
+        t_1969 = -86_400_000
+        t_2024 = parse_date_to_ts("2024-06-03")
+        tid = "ashare.adj_factor.pre1970"
+        DataWriter(data_dir=temp_dir).write(
+            table_id=tid,
+            df=pl.DataFrame(
+                {
+                    "symbol": ["sh.600000"],
+                    "timestamp": [t_2024],
+                    "datetime": [ts_to_iso(t_2024)],
+                    "back_adj_factor": [2.0],
+                }
+            ),
+            category="events",
+            formats=["parquet"],
+            mode="overwrite",
+            tz="UTC",
+        )
+        fac_1969 = DataAdjuster.load_factors(
+            dates=np.array([t_1969], dtype=np.int64),
+            symbols=["sh.600000"],
+            factor_table_id=tid,
+            reader=DataReader(data_dir=temp_dir),
+            tz="UTC",
+        )
+        assert fac_1969.daily_factors.tolist() == [[1.0]]
+
+        # 3. scan_events 若返回 timestamp=null 或 symbol=null 必须立即抛 ValueError
+        class _NullTsReader:
+            def scan_events(self, **_kwargs):
+                return pl.DataFrame(
+                    {"symbol": ["sh.600000"], "timestamp": [None], "back_adj_factor": [1.5]},
+                    schema={"symbol": pl.String, "timestamp": pl.Int64, "back_adj_factor": pl.Float64},
+                ).lazy()
+
+        with pytest.raises(ValueError, match="null values in 'timestamp' or 'symbol'"):
+            DataAdjuster.load_factors(
+                dates=np.array([t_2024], dtype=np.int64),
+                symbols=["sh.600000"],
+                factor_table_id=tid,
+                reader=_NullTsReader(),
+                tz="UTC",
+            )
 

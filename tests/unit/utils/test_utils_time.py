@@ -246,6 +246,10 @@ def test_ts_to_str_microsecond_and_overflow():
     res = ts_to_str(ts, fmt="%Y-%m-%d %H:%M:%S.%f", display_tz="Asia/Shanghai")
     assert res == "2024-06-01 12:00:00.123"
 
+    # 1970 年前负时间戳（Windows CRT fromtimestamp 会抛 OSError，epoch 加减必须稳定转换）
+    assert ts_to_iso(-86_400_000) == "1969-12-31T00:00:00.000+00:00"
+    assert ts_to_iso(-86_400_000, display_tz="America/New_York") == "1969-12-30T19:00:00.000-05:00"
+
     # 极大溢出时间戳
     assert ts_to_str(10**18) == "1970-01-01"
     assert ts_to_iso(10**18) == ""

@@ -45,6 +45,7 @@ from cq.data.provider.em_primitives import (
     BOARD_FIELD_MAP,
     CONS_FIELDS,
     CONS_FIELD_MAP,
+    EM_POST_CLOSE_SHIFT_HOURS,
     INST_COLUMNS,
     INST_FIELD_MAP,
     INST_NUM_COLS,
@@ -252,12 +253,12 @@ class EastMoneyProvider(BaseProvider):
                 pl.col("symbol").map_elements(self._to_standard_symbol, return_dtype=pl.String)
             )
 
-        # 标准化时间轴
+        # 标准化时间轴：盘后常规发布（保守取 18:00 CST，日线 open 撮合配 align_by="day"，分钟线配 "asof"）
         if "trade_date" in df.columns:
             df = DataCleaner.standardize(
                 df, "trade_date", time_fmt="%Y-%m-%d",
                 source_tz=tz, display_tz=tz,
-                time_shift_hours=15,
+                time_shift_hours=EM_POST_CLOSE_SHIFT_HOURS,
             )
 
         return df
@@ -315,12 +316,12 @@ class EastMoneyProvider(BaseProvider):
                 pl.col("symbol").map_elements(self._to_standard_symbol, return_dtype=pl.String)
             )
 
-        # 标准化时间轴
+        # 标准化时间轴：盘后常规发布（保守取 18:00 CST，日线 open 撮合配 align_by="day"，分钟线配 "asof"）
         if "trade_date" in df.columns:
             df = DataCleaner.standardize(
                 df, "trade_date", time_fmt="%Y-%m-%d",
                 source_tz=tz, display_tz=tz,
-                time_shift_hours=15,
+                time_shift_hours=EM_POST_CLOSE_SHIFT_HOURS,
             )
 
         return df

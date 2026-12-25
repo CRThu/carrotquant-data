@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Tuple
 from cq.data.living.events.registry import register_event_source
 from cq.data.living.table_source import EastMoneyScheduledBase
 from cq.data.provider.em_primitives import (
+    EM_POST_CLOSE_SHIFT_HOURS,
     INST_SCHEMA,
     LHB_SCHEMA,
     XDXR_SCHEMA,
@@ -25,8 +26,9 @@ class _EastMoneyEventBase(EastMoneyScheduledBase):
 
 @register_event_source("eastmoney", "ashare.dragon_tiger.eastmoney.living", market="ashare", domain="dragon_tiger")
 class EastMoneyDragonTigerSource(_EastMoneyEventBase):
-    """东财龙虎榜每日明细采集源。"""
+    """东财龙虎榜每日明细采集源（盘后保守对齐至 18:00:00+08:00，与离线表一致）。"""
 
+    close_shift_hours = EM_POST_CLOSE_SHIFT_HOURS
     _table_schema = LHB_SCHEMA
 
     def _fetch_sync(self, trade_date: str) -> Tuple[List[str], List[Dict[str, Any]]]:
@@ -35,8 +37,9 @@ class EastMoneyDragonTigerSource(_EastMoneyEventBase):
 
 @register_event_source("eastmoney", "ashare.inst_trade.eastmoney.living", market="ashare", domain="inst_trade")
 class EastMoneyInstTradeSource(_EastMoneyEventBase):
-    """东财机构买卖每日统计采集源。"""
+    """东财机构买卖每日统计采集源（盘后保守对齐至 18:00:00+08:00，与离线表一致）。"""
 
+    close_shift_hours = EM_POST_CLOSE_SHIFT_HOURS
     _table_schema = INST_SCHEMA
 
     def _fetch_sync(self, trade_date: str) -> Tuple[List[str], List[Dict[str, Any]]]:

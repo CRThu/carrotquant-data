@@ -164,14 +164,14 @@ living:
   events:
     - table: ashare.dragon_tiger.eastmoney.living
       calendar: cn_stock
-      update_at: "17:30"
+      update_at: "18:00"
       # retry_interval: "15m"
       sources:
         - eastmoney
 
     - table: ashare.inst_trade.eastmoney.living
       calendar: cn_stock
-      update_at: "17:30"
+      update_at: "18:00"
       # retry_interval: "15m"
       sources:
         - eastmoney
@@ -270,7 +270,7 @@ living:
 | `living.events` | `list` | `[]` | 每日事件表配置列表（如龙虎榜、机构买卖；纯采集直落 Parquet，仅维护 `metadata.json` `synced_date` 水位并推送轻量 `status` 通知）。 |
 | `events[].table` | `string` | **必填** | 目标事件表标识（如 `ashare.dragon_tiger.eastmoney.living`、`ashare.inst_trade.eastmoney.living`）。 |
 | `events[].calendar` | `string` | `"cn_stock"` | 显式绑定的市场交易日历标识。 |
-| `events[].update_at` | `string` | `"17:30"` | 每日盘后定时拉取时间（`HH:MM`）。 |
+| `events[].update_at` | `string` | **必填** | 每日盘后定时拉取时间（`HH:MM`；龙虎榜/机构表建议配置为 `"18:00"`）。 |
 | `events[].retry_interval` | `string` | `"15m"` | 拉取失败或数据尚未发布时的冷却重试间隔。 |
 | `events[].sources` | `list` | `[]` | 顺位回退数据源列表。 |
 | `living.fields` | `list` | `[]` | 每日缓变维度映射表配置列表（如概念板块、行业板块；平铺全量覆盖落盘，调度统一以 `metadata.json` `synced_date` 水位判定并推送轻量 `status` 通知）。 |
@@ -396,7 +396,7 @@ data/living/
    * 若盘中异常崩溃导致遗留未归档的 `.staging/`，下次 `cqdata living run` 启动准备阶段会自动扫描并合并归档，无需手工介入；
 3. **每日事件表、维度表与定时时序表差异化落盘（纯采集透传）**：
    * 定时表（`events` / `fields` / `timeseries`）**不常驻 `SnapshotCache` 内存副本**，拉取后直接原子落盘至 `data/living` Parquet，并通过 WS 仅广播一条轻量 `status` 更新通知（`reason="refreshed"` 或 `"empty_confirmed"`，携带 `trade_date` / `row_count`）；下游交易端通过独立 `DataReader(data_dir=None, mount_dirs=["data/living"])` 按需读取磁盘权威 Parquet；
-   * `events`（龙虎榜、机构买卖、除权除息 `ashare.xdxr.eastmoney.living`）按 `year=YYYY/month=MM/data.parquet` 月度分区增量合并（按 `timestamp` 幂等覆盖当日，累积月度历史，落盘仅保留 `timestamp`/`datetime` 并剥离 `trade_date`）；全量覆盖类事件表（如复权因子 `ashare.adj_factor.baostock.living`，声明 `overwrite=True`）保留 `timestamp`/`datetime` 时间列并以 `{table}/data.parquet` 平铺单文件覆盖落盘（`layout="flat"`, `partition="none"`）；
+   * `events`（龙虎榜、机构买卖、除权除息 `ashare.xdxr.eastmoney.living`）按 `year=YYYY/month=MM/data.parquet` 月度分区增量合并（按 `timestamp` 幂等覆盖当日，累积月度历史，落盘仅保留 `timestamp`/`datetime` 并剥离 `trade_date`；其中 `dragon_tiger`/`inst_trade` 对齐 `18:00:00+08:00` / `10:00Z`，`xdxr`/`adj_factor` 与 `timeseries` 日线 `ashare.kline.1d.raw.living` 对齐 `15:00:00+08:00` / `07:00Z`，实时 `snapshot.living` 保留真实快照 UTC 时刻）；全量覆盖类事件表（如复权因子 `ashare.adj_factor.baostock.living`，声明 `overwrite=True`）保留 `timestamp`/`datetime` 时间列并以 `{table}/data.parquet` 平铺单文件覆盖落盘（`layout="flat"`, `partition="none"`）；
    * `timeseries`（盘后日线 `ashare.kline.1d.raw.living`）按 `year=YYYY/data.parquet` 年度分区增量合并（`["symbol", "timestamp"]` 排序去重），与离线 `timeseries` 完全兼容，`DataReader.read_matrix` 可直接拉取矩阵；
    * **全部定时表（`events` / `fields` / `timeseries`）统一的跨日与水位契约（单一事实来源）**：
      - 状态机统一维护 `metadata.json["statistics"]["synced_date"]`（磁盘已确认同步的日期，含合法空日）；刷新触发 `needs_refresh` 全部由 `synced_date < today` 且到达 `update_at` 派生，`updated_at` 仅作墙钟审计时间（不参与任何调度判定）；
@@ -506,7 +506,7 @@ data/living/
     "ashare.snapshot.living": { "connected": true, "active_provider": "qmt", "delivery_mode": "push", "symbols": 5350, "in_session": true, "last_update_ts": 1764034253000, "consecutive_failures": 0, "last_error": null }
   },
   "events": {
-    "ashare.dragon_tiger.eastmoney.living": { "kind": "events", "ready": true, "stale": false, "trade_date": "2026-11-26", "fetching": false, "fetching_started_at": null, "progress": null, "active_source": "eastmoney", "row_count": 42, "updated_at": "2026-11-26T17:30:02.000+08:00", "last_update_ts": 1764063000000, "last_error": null }
+    "ashare.dragon_tiger.eastmoney.living": { "kind": "events", "ready": true, "stale": false, "trade_date": "2026-11-26", "fetching": false, "fetching_started_at": null, "progress": null, "active_source": "eastmoney", "row_count": 42, "updated_at": "2026-11-26T18:00:02.000+08:00", "last_update_ts": 1795687202000, "last_error": null }
   },
   "fields": {
     "ashare.concept.eastmoney.living": { "kind": "fields", "ready": true, "stale": false, "trade_date": null, "fetching": false, "fetching_started_at": null, "progress": null, "active_source": "eastmoney", "row_count": 5350, "updated_at": "2026-11-26T08:51:10.000+08:00", "last_update_ts": 1764055800000, "last_error": null }

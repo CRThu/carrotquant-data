@@ -162,11 +162,11 @@ def test_mounts_readonly_and_provider_null_sync_guard(tmp_path, monkeypatch):
     assert len(df) == 1
     assert df["score"][0] == pytest.approx(0.95)
 
-    # 3. 验证 provider=null / 不存在 / 不匹配在 SyncManager 中均记录警告并安全跳过
+    # 3. 验证 provider=null 在 SyncManager 中安全跳过；provider 不存在/不匹配必须显式抛错
     sm = SyncManager(data_dir=str(mount_dir))
     sm.sync("external.alpha.factor", formats=["parquet"])
 
-    # 4. 构造 provider 不存在与 provider 不匹配的表，均应警告跳过不崩溃
+    # 4. 构造 provider 不存在与 provider 不匹配的表，均必须显式抛 ValueError（禁止静默 success=True）
     from cq.data.service.metadata_manager import MetadataManager
 
     unknown_dir = tmp_path / "other" / "unknown.table.parquet"
@@ -175,7 +175,8 @@ def test_mounts_readonly_and_provider_null_sync_guard(tmp_path, monkeypatch):
         unknown_dir / "data.parquet"
     )
     MetadataManager.generate(unknown_dir, category="timeseries", table_id="unknown.table", provider="unknown_src_xyz", timezone="UTC")
-    SyncManager(data_dir=str(tmp_path / "other")).sync("unknown.table", formats=["parquet"])
+    with pytest.raises(ValueError, match="Unsupported data source"):
+        SyncManager(data_dir=str(tmp_path / "other")).sync("unknown.table", formats=["parquet"])
 
     mismatch_dir = tmp_path / "other" / "custom.mismatch.parquet"
     mismatch_dir.mkdir(parents=True)
@@ -183,7 +184,8 @@ def test_mounts_readonly_and_provider_null_sync_guard(tmp_path, monkeypatch):
         mismatch_dir / "data.parquet"
     )
     MetadataManager.generate(mismatch_dir, category="timeseries", table_id="custom.mismatch", provider="baostock", timezone="UTC")
-    SyncManager(data_dir=str(tmp_path / "other")).sync("custom.mismatch", formats=["parquet"])
+    with pytest.raises(ValueError, match="custom.mismatch"):
+        SyncManager(data_dir=str(tmp_path / "other")).sync("custom.mismatch", formats=["parquet"])
 
     # 5. 验证 mounts 按书写顺序优先采用靠前的目录
     cq.data.write(

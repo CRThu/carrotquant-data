@@ -8,15 +8,20 @@ cq/data/service/adjuster.py
 
 from dataclasses import dataclass
 from typing import Any, Callable, List, Literal, Optional, Sequence, Union
-import warnings
 import numpy as np
 import polars as pl
 
 from cq.data.service.models import MatrixData
 from cq.data.service.protocols import DataReaderProtocol, MetadataReaderProtocol
-from cq.data.service.reader import DataReader, get_data_reader, ts_array_to_day_keys, ts_to_local_date_expr
+from cq.data.service.reader import (
+    DataReader,
+    _ffill_matrix_inplace,
+    get_data_reader,
+    ts_array_to_day_keys,
+    ts_to_local_date_expr,
+)
 from cq.data.service.metadata_reader import MetadataReader
-from cq.data.utils.time_utils import DEFAULT_TIMEZONE
+from cq.data.utils.time_utils import DEFAULT_TIMEZONE, ts_to_iso
 
 
 @dataclass(slots=True)
@@ -244,26 +249,21 @@ class DataAdjuster:
             return lf_kline
 
         factor_names = set(lf_factor.collect_schema().names())
-        if "back_adj_factor" not in factor_names or "symbol" not in factor_names:
-            return lf_kline
+        missing_factor_cols = [c for c in ("symbol", "timestamp", "back_adj_factor") if c not in factor_names]
+        if missing_factor_cols:
+            raise ValueError(
+                f"Adjustment factor frame is missing required columns: {missing_factor_cols}."
+            )
+        missing_kline_cols = [c for c in ("symbol", "timestamp") if c not in kline_names]
+        if missing_kline_cols:
+            raise ValueError(
+                f"Kline frame is missing required columns for adjustment: {missing_kline_cols}."
+            )
 
-        if "timestamp" in kline_names and "timestamp" in factor_names:
-            date_expr = ts_to_local_date_expr("timestamp", tz, dtype=pl.Int32)
-            kline_date_expr = date_expr
-            factor_date_expr = date_expr
-        else:
-            def _fallback_date_expr(col_names: Sequence[str]) -> Optional[pl.Expr]:
-                for str_col in ("datetime", "date"):
-                    if str_col in col_names:
-                        return pl.col(str_col).str.slice(0, 10).str.to_date("%Y-%m-%d").cast(pl.Int32)
-                if "timestamp" in col_names:
-                    return ts_to_local_date_expr("timestamp", tz, dtype=pl.Int32)
-                return None
-
-            kline_date_expr = _fallback_date_expr(kline_names)
-            factor_date_expr = _fallback_date_expr(factor_names)
-            if kline_date_expr is None or factor_date_expr is None:
-                return lf_kline
+        # timestamp 为唯一权威时间事实来源（SSOT），禁止回退解析 datetime/date 字符串
+        date_expr = ts_to_local_date_expr("timestamp", tz, dtype=pl.Int32)
+        kline_date_expr = date_expr
+        factor_date_expr = date_expr
 
         lf_k = lf_kline.with_columns(kline_date_expr.alias("_date_key"))
         if preserve_order:
@@ -271,10 +271,14 @@ class DataAdjuster:
         lf_k = lf_k.sort("_date_key")
 
         lf_f = (
-            lf_factor.with_columns(factor_date_expr.alias("_date_key"))
-            .select(["symbol", "_date_key", "back_adj_factor"])
-            .filter(pl.col("back_adj_factor").is_not_null())
-            .unique(subset=["symbol", "_date_key"], keep="last")
+            lf_factor.with_columns(
+                factor_date_expr.alias("_date_key"),
+                pl.lit(True).alias("_has_factor_row"),
+            )
+            .select(["symbol", "timestamp", "_date_key", "back_adj_factor", "_has_factor_row"])
+            .sort(["symbol", "_date_key", "timestamp"])
+            .unique(subset=["symbol", "_date_key"], keep="last", maintain_order=True)
+            .select(["symbol", "_date_key", "back_adj_factor", "_has_factor_row"])
             .sort("_date_key")
         )
 
@@ -286,7 +290,13 @@ class DataAdjuster:
             check_sortedness=False,
         ).drop("_date_key")
 
-        lf_joined = lf_joined.with_columns(pl.col("back_adj_factor").fill_null(1.0))
+        # 仅对“因子表中无任何匹配历史行”的新股/未除权股补 1.0；若匹配到了因子行且其值为 null，则原样保留 null 暴露脏数据
+        lf_joined = lf_joined.with_columns(
+            pl.when(pl.col("_has_factor_row").is_null())
+            .then(1.0)
+            .otherwise(pl.col("back_adj_factor"))
+            .alias("back_adj_factor")
+        ).drop("_has_factor_row")
 
         adjust_exprs = [
             (pl.col(c) * pl.col("back_adj_factor")).alias(c)
@@ -307,6 +317,23 @@ class DataAdjuster:
 
         return lf_result
 
+    @staticmethod
+    def _validate_factor_values(df: pl.DataFrame, field: str, source_label: str) -> None:
+        """校验复权因子列不含 null / NaN / Inf / <=0 非法值，杜绝静默丢行或洗白为 1.0。"""
+        if df.is_empty():
+            return
+        f_col = pl.col(field).cast(pl.Float64, strict=True)
+        bad_df = df.filter(
+            f_col.is_null() | f_col.is_nan() | f_col.is_infinite() | (f_col <= 0.0)
+        )
+        if not bad_df.is_empty():
+            row = bad_df.row(0, named=True)
+            raise ValueError(
+                f"{source_label} contains {bad_df.height} invalid "
+                f"null/non-finite/non-positive values (first at symbol={row.get('symbol')!r}, "
+                f"timestamp={row.get('timestamp')!r}, value={row.get(field)!r})."
+            )
+
     @classmethod
     def adjust(
         cls,
@@ -318,13 +345,17 @@ class DataAdjuster:
     ) -> pl.DataFrame:
         """
         利用 Polars 向量化，将 df_kline 与 df_factor 关联并完成价格列的后复权折算。
-        具备自动 backward asof join、forward_fill、fill_null(1.0)、停牌与多标的分组安全隔离。
+        具备自动 backward asof join、forward_fill、无匹配新股保底 1.0、停牌与多标的分组安全隔离；
+        源因子表含 null/NaN/Inf/<=0 非法值时显式抛出 ValueError。
         """
         if df_kline.is_empty():
             return df_kline
 
-        if df_factor is None or df_factor.is_empty() or "back_adj_factor" not in df_factor.columns:
+        if df_factor is None or (df_factor.is_empty() and not df_factor.columns):
             return df_kline
+
+        if "back_adj_factor" in df_factor.columns:
+            cls._validate_factor_values(df_factor, "back_adj_factor", "Adjustment factor frame")
 
         return cls.adjust_lazy(
             df_kline.lazy(),
@@ -356,6 +387,8 @@ class DataAdjuster:
         """
         target_dates = np.asarray(dates, dtype=np.int64)
         target_symbols = list(symbols)
+        if len(set(target_symbols)) != len(target_symbols):
+            raise ValueError("symbols must not contain duplicates.")
         if len(target_dates) == 0 or len(target_symbols) == 0:
             return AdjustmentFactors(
                 daily_days=np.empty(0, dtype=np.int64),
@@ -395,30 +428,82 @@ class DataAdjuster:
                 "pass explicit 'tz' or provide 'metadata_reader'."
             )
 
+        if target_dates.ndim != 1:
+            raise ValueError(f"dates must be a 1D array, got {target_dates.ndim}D.")
         target_days = ts_array_to_day_keys(target_dates, factor_tz)
-        daily_days, first_idx = np.unique(target_days, return_index=True)
-        daily_ts = target_dates[first_idx]
+        daily_days = np.unique(target_days)
+        d_len, n_len = len(daily_days), len(target_symbols)
+        end_bound = ts_to_iso(int(target_dates.max()), display_tz=factor_tz)[:10]
+        if not end_bound:
+            raise ValueError(
+                f"Cannot derive end_date bound from max timestamp {int(target_dates.max())}."
+            )
+        req_cols = list(dict.fromkeys(["symbol", "timestamp", field]))
 
-        factor_mat = active_reader.read_events_as_matrix(
+        # 单趟扫描原始事件行并前置校验：避免 read_events_as_matrix 的 ffill/fill_value=1.0 掩盖源数据 null/NaN
+        df_factor = active_reader.scan_events(
             table_id=factor_table_id,
-            fields=field,
-            dates=daily_ts,
             symbols=target_symbols,
-            align_by="day",
-            ffill=True,
-            fill_value=1.0,
-            dtype=dtype,
-            order=order,
+            start_date=None,
+            end_date=end_bound,
+            columns=req_cols,
             format=format,
+            sort=True,
             tz=factor_tz,
-        )
-        mat = factor_mat[field]
+        ).collect()
 
-        # 复权因子物理合法性防御：禁止 NaN 或 <= 0 的因子污染价格矩阵
-        invalid = np.isnan(mat) | (mat <= 0.0)
+        # 仅当扫描返回非空列或 metadata.json 声明了非空 schema 时校验列存在，避免合法空时间窗误报 KeyError
+        schema_cols = df_factor.columns
+        if not schema_cols and active_meta is not None:
+            meta_schema = active_meta.get_schema(factor_table_id, format=format)
+            if meta_schema:
+                schema_cols = list(meta_schema.keys())
+        if schema_cols:
+            missing_fields = [c for c in req_cols if c not in schema_cols]
+            if missing_fields:
+                raise KeyError(f"Fields {missing_fields} not found in table '{factor_table_id}'.")
+
+        if df_factor.is_empty():
+            return AdjustmentFactors(
+                daily_days=daily_days,
+                symbols=target_symbols,
+                daily_factors=np.full((d_len, n_len), 1.0, dtype=dtype, order=order),
+                tz=factor_tz,
+            )
+
+        cls._validate_factor_values(
+            df_factor, field, f"Adjustment factor table '{factor_table_id}'"
+        )
+        if df_factor["timestamp"].null_count() > 0 or df_factor["symbol"].null_count() > 0:
+            raise ValueError(
+                f"Adjustment factor table '{factor_table_id}' contains null values in 'timestamp' or 'symbol'."
+            )
+
+        sym_index = {s: idx for idx, s in enumerate(target_symbols)}
+        ev_syms = df_factor["symbol"].to_list()
+        col_idx = np.fromiter((sym_index.get(s, -1) for s in ev_syms), dtype=np.int64, count=len(ev_syms))
+        ev_ts = df_factor["timestamp"].to_numpy().astype(np.int64, copy=False)
+        ev_days = ts_array_to_day_keys(ev_ts, factor_tz)
+        day_idx = np.searchsorted(daily_days, ev_days, side="left")
+        valid = (col_idx >= 0) & (day_idx < d_len)
+
+        mat = np.full((d_len, n_len), np.nan, dtype=dtype, order=order)
+        vals = df_factor[field].to_numpy().astype(dtype, copy=False)[valid]
+        mat[day_idx[valid], col_idx[valid]] = vals
+        _ffill_matrix_inplace(mat)
+        nan_mask = np.isnan(mat)
+        if np.any(nan_mask):
+            mat[nan_mask] = 1.0
+
+        # 复权因子目标 dtype 转型后兜底校验，拦截 float32 溢出为 inf 或下溢为 0.0
+        invalid = ~np.isfinite(mat) | (mat <= 0.0)
         if np.any(invalid):
-            mat = mat.copy()
-            mat[invalid] = 1.0
+            bad_d, bad_s = np.argwhere(invalid)[0]
+            raise ValueError(
+                f"Adjustment factor table '{factor_table_id}' contains {int(np.sum(invalid))} invalid "
+                f"non-finite or non-positive values (first at symbol='{target_symbols[int(bad_s)]}', "
+                f"day_idx={int(bad_d)}, value={mat[int(bad_d), int(bad_s)]!r})."
+            )
 
         return AdjustmentFactors(
             daily_days=daily_days,

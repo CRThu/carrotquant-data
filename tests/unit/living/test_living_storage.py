@@ -1410,7 +1410,7 @@ async def test_dated_empty_confirm_and_restart_lag_skip_by_synced_date(tmp_path:
     cfg = LivingConfig(
         storage=StorageConfig(enabled=True, dir=str(tmp_path)),
         calendars={"cn_stock": CalendarConfig(sources=[], timezone=tz_sh, update_at=None, sessions=["09:30-11:30"])},
-        events=[EventConfig(table=table, calendar="cn_stock", update_at="17:30", sources=[SourceItemConfig(name="eastmoney")])],
+        events=[EventConfig(table=table, calendar="cn_stock", update_at="18:00", sources=[SourceItemConfig(name="eastmoney")])],
     )
     rt = LivingRuntime(
         cfg,

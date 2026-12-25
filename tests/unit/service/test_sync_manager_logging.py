@@ -50,3 +50,17 @@ def test_sync_manager_time_range_logging(tmp_path):
     progress_logs = [m for m in logged_messages if "[PROGRESS]" in m]
     assert len(progress_logs) == 1
     assert "[2025-01-01 -> 2025-01-10]" in progress_logs[0]
+
+
+def test_sync_manager_invalid_table_raises_and_marks_failed(tmp_path):
+    """未注册或非法 table_id 必须抛错并标记 sync_tracker 失败，严禁静默 success=True。"""
+    sm = SyncManager(data_dir=str(tmp_path))
+    table_id = "nonexistent.invalid.table"
+
+    with patch.object(sm.provider_mgr, "get_provider", side_effect=ValueError("unregistered table")), \
+         patch("cq.data.service.sync_manager.sync_tracker.finish_task") as mock_finish:
+        with pytest.raises(ValueError, match="unregistered table"):
+            sm.sync(table_id, formats=["parquet"])
+
+    mock_finish.assert_called_once()
+    assert mock_finish.call_args.kwargs["success"] is False

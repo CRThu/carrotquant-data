@@ -81,7 +81,7 @@ app.include_router(system.router)
 
 try:
     STATIC_DIR = Path(importlib.resources.files("cq.data") / "static")
-except Exception:
+except (ModuleNotFoundError, TypeError):
     STATIC_DIR = Path(__file__).parent.parent / "static"
 
 if STATIC_DIR.exists() and (STATIC_DIR / "index.html").exists():

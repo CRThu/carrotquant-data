@@ -318,16 +318,16 @@ def test_metadata_reader_fallback_time_range_and_reader_missing_tz(tmp_path):
         )
 
 
-def test_adjuster_string_date_fallback_and_provider_normalize_dates():
-    """验证 DataAdjuster 无 timestamp 降级分支（String 日期）及 BaseProvider._normalize_fetch_dates。"""
+def test_adjuster_rejects_string_date_without_timestamp_and_provider_normalize_dates():
+    """验证 DataAdjuster 拒绝无 timestamp 的字符串日期降级及 BaseProvider._normalize_fetch_dates。"""
     from cq.data.service.adjuster import DataAdjuster
     from cq.data.provider.base import BaseProvider
     from cq.data.provider.provider_manager import register_provider, register_table
 
     lf_k = pl.LazyFrame({"symbol": ["sh.600000"], "datetime": ["2024-06-05T15:00:00.000+08:00"], "close": [10.0]})
     lf_f = pl.LazyFrame({"symbol": ["sh.600000"], "date": ["2024-06-05"], "back_adj_factor": [2.0]})
-    out = DataAdjuster.adjust_lazy(lf_k, lf_f, tz="Asia/Shanghai").collect()
-    assert out["close"].to_list() == [20.0]
+    with pytest.raises(ValueError, match="timestamp"):
+        DataAdjuster.adjust_lazy(lf_k, lf_f, tz="Asia/Shanghai")
 
     @register_provider("_tz_test_src", timezone="America/New_York")
     @register_table("us.test.1d", market="us", domain="kline", freq="1d")

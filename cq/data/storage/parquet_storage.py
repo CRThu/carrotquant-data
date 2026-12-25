@@ -340,11 +340,11 @@ class ParquetStorage(StorageManager):
 
         symbols = set()
         for pf in parquet_files:
-            try:
-                df = pl.scan_parquet(str(pf)).select("symbol").unique().collect()
-                symbols.update(df["symbol"].to_list())
-            except Exception:
-                pass
+            lf = pl.scan_parquet(str(pf))
+            if "symbol" not in lf.collect_schema().names():
+                continue
+            df = lf.select("symbol").unique().collect()
+            symbols.update(df["symbol"].to_list())
         return sorted(symbols)
 
     def get_total_rows(self, table_id: str) -> int:
@@ -387,13 +387,10 @@ class ParquetStorage(StorageManager):
 
         unique_ts_set = set()
         for pf in parquet_files:
-            try:
-                lf = pl.scan_parquet(str(pf))
-                if "timestamp" not in lf.collect_schema().names():
-                    continue
-                df = lf.select("timestamp").unique().collect()
-                if not df.is_empty():
-                    unique_ts_set.update(df["timestamp"].to_list())
-            except Exception:
+            lf = pl.scan_parquet(str(pf))
+            if "timestamp" not in lf.collect_schema().names():
                 continue
+            df = lf.select("timestamp").unique().collect()
+            if not df.is_empty():
+                unique_ts_set.update(df["timestamp"].to_list())
         return sorted(unique_ts_set)

@@ -29,6 +29,23 @@ def is_hidden_or_temp(path: Path, root: Path) -> bool:
     return any(part.startswith((".", "_")) for part in rel_parts)
 
 
+def has_data_files(
+    table_dir: Path,
+    fmt: str,
+    *,
+    flat_only: bool = False,
+) -> bool:
+    """短路探测表目录下是否存在至少一个正式落盘的数据文件（避免全树遍历排序）。"""
+    if not table_dir.exists():
+        return False
+    ext = fmt.lower().lstrip(".")
+    pattern = f"*.{ext}" if flat_only else f"**/*.{ext}"
+    return any(
+        p.is_file() and not is_hidden_or_temp(p, table_dir)
+        for p in table_dir.glob(pattern)
+    )
+
+
 def resolve_data_files(
     table_dir: Path,
     fmt: str,

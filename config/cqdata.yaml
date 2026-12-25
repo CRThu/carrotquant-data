@@ -201,13 +201,13 @@ living:
 
     - table: ashare.dragon_tiger.eastmoney.living
       calendar: cn_stock
-      update_at: "17:30"
+      update_at: "18:00"
       sources:
         - eastmoney
 
     - table: ashare.inst_trade.eastmoney.living
       calendar: cn_stock
-      update_at: "17:30"
+      update_at: "18:00"
       sources:
         - eastmoney
 

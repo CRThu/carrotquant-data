@@ -8,7 +8,8 @@
     period1 / period2 (Unix 秒) + interval=1d 拉取完整逐日 K 线；
   - Yahoo period2 为右开区间，请求时自动向后延伸 1 个自然日，拉取后严格按美东交易日
     [start_date, end_date] 闭区间过滤；
-  - 统一通过 DataCleaner.standardize 将美东交易日对齐至当日 00:00:00 (America/New_York)，
+  - 统一通过 DataCleaner.standardize 将美东交易日对齐至当日 17:00:00 (America/New_York)，
+    保守覆盖美股指数 (16:00 ET)、VIX (16:15 ET) 与 DXY (17:00 ET) 常规收盘且避免同表多时刻产生人为 NaN，
     由 zoneinfo 自动处理夏令时 (-04:00) 与冬令时 (-05:00) 切换；
   - 底层复用共享 CurlHttpClient（默认 proxy=False 强制直连，显式 proxy=True 消费顶层 proxy 节点）。
 
@@ -384,11 +385,13 @@ class YahooProvider(BaseProvider):
                 "amount": pl.Float64,
             },
         )
+        # 统一锚定美东 17:00（覆盖股指 16:00 / VIX 16:15 / DXY 17:00 常规收口），避免跨市场泄露及同表多时刻 NaN
         df = DataCleaner.standardize(
             df,
             "trade_date",
             time_fmt="%Y-%m-%d",
             source_tz=tz,
             display_tz=tz,
+            time_shift_hours=17,
         )
         return df.select(list(_EMPTY_KLINE_SCHEMA.keys()))

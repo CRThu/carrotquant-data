@@ -194,7 +194,7 @@ cq.data.configure(
 | Attribute / Method | Type / Shape | Description |
 | :--- | :--- | :--- |
 | `mat.dates` | `np.ndarray` (`int64`, len `T`) | Sorted unique UTC 0 millisecond timestamps |
-| `mat.symbols` | `list[str]` (len `N`) | Aligned symbol list along axis 1 |
+| `mat.symbols` | `list[str]` (len `N`) | Aligned symbol list along axis 1 (explicit `symbols` list preserves input order deduplicated; `None` returns sorted) |
 | `mat.arrays` | `dict[str, np.ndarray]` | Field name -> 2D `(T, N)` array (missing/suspended filled with `fill_value`) |
 | `mat.shape` / `mat.fields` | `(T, N)` / `list[str]` | Grid dimensions and available field names |
 | `mat[field]` / `field in mat` | `np.ndarray` `(T, N)` / `bool` | Direct 2D field access and membership check |
@@ -353,7 +353,8 @@ External Parquet/CSV datasets (US equities, crypto, third-party tables) work ide
 
 ## 6. Research Notes & Common Errors
 
-- **Multi-Source & Adjustment Factor Selection**: When multiple local sources match a semantic query without `source=...`, the first alphabetically sorted `table_id` is selected. Likewise, `adj="adj"` without `factor_source` / `factor_table_id` picks the first alphabetically sorted `adj_factor` table for that market (it does NOT automatically inherit the K-line's `source`) — pass `factor_source=...` explicitly when you need a specific factor provider.
+- **Multi-Source & Adjustment Factor Selection**: When multiple local sources match a semantic query without `source=...`, the first alphabetically sorted `table_id` is selected. For `adj="adj"` without `factor_source` / `factor_table_id`, `timeseries.read()`, `timeseries.scan()`, `timeseries.matrix()`, and `timeseries.iter_matrix()` all route through `query.resolve_factor_table_id()` (`require_unique=True`) and raise `ValueError` whenever multiple `adj_factor` tables exist for that market — always pass `factor_source=...` / `factor_table_id=...` explicitly when multiple factor providers are present. (Only the standalone `DataAdjuster.resolve_matrix()` helper prefers a unique factor table matching `kline_source`.)
+- **Cross-Market Timestamps & Mixed-Calendar `matrix()`**: `usindex.kline.1d.raw.yahoo` stores timestamps at **America/New_York `17:00:00`** (`21:00Z`/`22:00Z`, Beijing next day `05:00`/`06:00 CST`, conservatively covering equity indices `16:00 ET`, `VIX` `16:15 ET`, and `DXY` `17:00 ET` with no extra `offset` needed against A-share bars). `ashare.dragon_tiger.eastmoney` and `ashare.inst_trade.eastmoney` store post-close **`18:00:00+08:00`** (use `align_by="day"` for daily `open` execution, `"asof"` for intraday). **`usrate.1d.fred` stores the observation date at `00:00:00 America/New_York` (NOT release time)** — callers must infer publication lag manually per series (H.15 `US*`/`TIPS*`: next business day `16:15 ET`; `SOFR`: next business day `08:00 ET`; `DFF`: 7-day calendar with weekend carryover, next business day `08:00 ET`, do NOT apply `shift(1)` directly; `DFEDTAR*`: FOMC day `14:00 ET`) and query same-calendar groups separately to avoid mixed-calendar union `NaN` gaps.
 - **Survivorship Bias**: TDX `online` mode excludes delisted stocks; for survivorship-bias-free backtests, prefer local sources that retain delisted history (e.g., `baostock` or TDX `local`).
 - **`FileNotFoundError`**: Table not synced/mounted locally, or `CQDATA_CONFIG` / `mounts` not pointing at the data root.
 - **`ValueError`**: Modality mismatch (e.g., `fields.read` on a `timeseries` table), `adj="adj"` on a factor-less market (e.g., `aindex`), missing `timezone` in `metadata.json`, timezone mismatch between K-line and factor tables, or calling `configure()` with no arguments.

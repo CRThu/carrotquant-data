@@ -13,6 +13,8 @@ import numpy as np
 class MatrixData:
     """
     时间×标的对齐的通用数值矩阵容器（每字段独立 2D ndarray）。
+    注意：``timeseries.matrix()`` / ``iter_matrix()`` 显式传入 ``symbols`` 列表时保序去重，
+    未传（``None``）时按字典序返回；下游仍建议按 ``mat.symbols`` 寻址避免列错位。
     """
 
     dates: np.ndarray

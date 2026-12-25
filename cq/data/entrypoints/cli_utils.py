@@ -54,8 +54,8 @@ def echo_tables_overview(
                 start_dt, end_dt = reader.get_time_range(tid, format=format)
                 span = f"{start_dt[:10]} ~ {end_dt[:10]}" if start_dt and end_dt else "N/A"
                 typer.echo(f"  - {tid:<32} rows={rows:<10,} range={span}")
-            except Exception:
-                typer.echo(f"  - {tid}")
+            except Exception as exc:
+                typer.echo(f"  - {tid:<32} [ERROR: {exc}]")
     typer.echo("=" * (42 + len(title)))
 
 

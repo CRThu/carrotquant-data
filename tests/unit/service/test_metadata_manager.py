@@ -22,25 +22,25 @@ class TestMetadataManagerLoad:
         assert result["table_id"] == "test.table"
         assert result["format"] == "csv"
 
-    def test_load_corrupt_json_returns_empty(self, temp_data_dir):
-        """加载损坏的 JSON 应返回空字典"""
+    def test_load_corrupt_json_raises(self, temp_data_dir):
+        """加载损坏的 JSON 必须显式抛错，严禁静默返回空字典"""
         mgr = MetadataManager(str(temp_data_dir))
         path = mgr._get_metadata_path("test.table", "csv")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("not valid json {{{", encoding="utf-8")
 
-        result = mgr.load("test.table", "csv")
-        assert result == {}
+        with pytest.raises(json.JSONDecodeError):
+            mgr.load("test.table", "csv")
 
-    def test_load_empty_file_returns_empty(self, temp_data_dir):
-        """加载空文件应返回空字典"""
+    def test_load_empty_file_raises(self, temp_data_dir):
+        """加载空文件必须显式抛错，严禁静默返回空字典"""
         mgr = MetadataManager(str(temp_data_dir))
         path = mgr._get_metadata_path("test.table", "csv")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("", encoding="utf-8")
 
-        result = mgr.load("test.table", "csv")
-        assert result == {}
+        with pytest.raises(json.JSONDecodeError):
+            mgr.load("test.table", "csv")
 
 
 class TestMetadataManagerSave:
@@ -200,10 +200,19 @@ class TestMetadataManagerGenerate:
         pl.DataFrame({"symbol": ["sh.600000"], "concept": ["AI"]}).write_parquet(
             table_dir / "data.parquet"
         )
-        # 损坏的 metadata.json 不能推导 table_id
-        (table_dir / "metadata.json").write_text("{broken json", encoding="utf-8")
-        with pytest.raises(ValueError, match="未指定 table_id"):
+        # 损坏的 metadata.json 无论是否显式传 table_id 均应统一抛出 JSONDecodeError
+        meta_path = table_dir / "metadata.json"
+        meta_path.write_text("{broken json", encoding="utf-8")
+        with pytest.raises(json.JSONDecodeError):
             MetadataManager.generate(table_dir, category="fields")
+        with pytest.raises(json.JSONDecodeError):
+            MetadataManager.generate(
+                table_dir,
+                category="fields",
+                table_id="ashare.concept.eastmoney",
+                provider="eastmoney",
+            )
+        meta_path.unlink()
 
         # 显式传入已注册表名时，自动继承 ProviderManager TableSpec.attrs
         from cq.data.provider.provider_manager import ProviderManager
